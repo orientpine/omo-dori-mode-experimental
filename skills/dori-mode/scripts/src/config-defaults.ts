@@ -76,7 +76,7 @@ export const defaultConfig = (home = homedir()): DoriConfig => ({
     models: ["chatgpt-subscription/gpt-6-astra", "anthropic-subscription/claude-fable-5-1", "xai/grok-4.7", "chatgpt-subscription/gpt-6.1-sol", "anthropic-subscription/claude-opus-5-5", "xai/grok-4.6", "chatgpt-subscription/gpt-6-luna"],
     allowSameFamily: false,
     first: "chatgpt-subscription/gpt-6.1-sol",
-    command: ["omo", "-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-context-files", "--omo-senpi-disabled", "--system-prompt", "{system}", "--model", "{model}", "{prompt}"],
+    command: ["omo", "-p", "--no-session", "--no-tools", "--no-extensions", "--no-skills", "--no-context-files", "--system-prompt", "{system}", "--model", "{model}", "{prompt}"],
     minutes: 4,
   },
   scorecard: {
@@ -105,7 +105,7 @@ export const defaultConfig = (home = homedir()): DoriConfig => ({
     treeLines: 6,
     modelsCommand: ["omo", "--list-models"],
     authCommand: ["omo", "auth", "check", "--provider", "{provider}", "--json"],
-    challengeCommand: ["omo", "-p", "--no-session", "--tools", "read,grep,find,ls", "--no-extensions", "--no-skills", "--no-context-files", "--omo-senpi-disabled", "--system-prompt", "{system}", "--model", "{model}", "{prompt}"],
+    challengeCommand: ["omo", "-p", "--no-session", "--tools", "read,grep,find,ls", "--no-extensions", "--no-skills", "--no-context-files", "--system-prompt", "{system}", "--model", "{model}", "{prompt}"],
     challengeMinutes: 10,
     branchCommand: ["omo", "-p", "--no-session", "--model", "{model}", "{prompt}"],
     branchMinutes: 15,

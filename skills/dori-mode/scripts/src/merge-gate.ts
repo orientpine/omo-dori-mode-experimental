@@ -325,7 +325,7 @@ export const reviewPr = async (deps: FlowDeps, pr: PrRef, opts: ReviewOptions): 
   const diff = await prDiff(deps, pr, root, sha);
   if (diff.code !== 0) throw new GateRefusal(`REVIEW_REFUSED cannot read the diff of ${pr.id}: ${why(diff)}`);
   await still("after reading the diff");
-  // always another family, --model too: reviewers.allowSameFamily is for dori challenge only
+  // always another family, --model too: reviewers.allowSameFamily is not for the merge gate
   const own = opts.lane?.model ?? deps.config.defaultModel;
   const candidates = reviewers(own, opts.model ? [opts.model] : deps.config.reviewers.models);
   if (!candidates.length) throw new GateRefusal(opts.model ? `REVIEW_REFUSED --model ${opts.model} is of the lane's own family (${familyOf(own)}); pick another family` : `REVIEW_REFUSED no reviewer in reviewers.models is of another family than ${own} (${familyOf(own)})`);

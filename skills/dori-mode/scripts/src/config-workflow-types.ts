@@ -11,9 +11,9 @@ export type Stuck = { readonly hypothesesAt: number; readonly researchAt: number
 
 // Reviewer models of another family for dori challenge and dori intent-check, in order (best GPT, Claude, Grok, then a
 // second model of each family). Each command takes the first callable one of another family than the lane's.
-// allowSameFamily: dori challenge (and challenge --check) also keeps a model of the lane's family (only the lane's own
-// model is skipped), so an account can have Claude Fable review a Claude Opus lane. intent-check, the directives check,
-// the close summary and the rollover audit still take another family. first: the models id those four try first
+// allowSameFamily: dori challenge (and challenge --check), intent-check, the directives check and the rollover audit also
+// keep a model of the lane's family (only the lane's own model is skipped), so an account with only a Claude login can have
+// Claude Fable review a Claude Opus lane; the merge gate still takes another family (the close summary takes any). first: the models id those four try first
 // (gpt-6.1-sol: on live Korean lane logs the cheaper gpt-6-luna misread a relayed order's scope); command: their argv
 // template ({model}, {prompt}, {system}); minutes: their time limit per call.
 export type Reviewers = { readonly models: readonly string[]; readonly allowSameFamily: boolean; readonly first: string; readonly command: ArgvTemplate; readonly minutes: number };

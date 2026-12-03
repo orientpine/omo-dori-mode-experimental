@@ -44,13 +44,17 @@ export const familyOf = (model: string): string => {
 // the model without its provider and thinking suffix (anthropic-subscription/claude-opus-5-5:medium is claude-opus-5-5)
 const bareModel = (model: string): string => (model.split("/").pop() ?? model).replace(/:[^:]*$/, "").toLowerCase();
 
-// Reviewers of another family than the lane's model, in list order. With sameFamily (reviewers.allowSameFamily, for dori
-// challenge only) a model of the lane's family stays too; only the lane's own model is still skipped.
+// Reviewers of another family than the lane's model, in list order. With sameFamily (reviewers.allowSameFamily; not for
+// the merge gate) a model of the lane's family stays too; only the lane's own model is still skipped.
 export const reviewers = (laneModel: string, candidates: readonly string[], sameFamily = false): string[] =>
   candidates.filter((m) => (sameFamily ? bareModel(m) !== bareModel(laneModel) : familyOf(m) !== familyOf(laneModel)));
 
 // reviewers.models with reviewers.first in front (intent-check, the directives check, the close summary, the rollover audit)
 export const reviewerOrder = (models: readonly string[], first: string): string[] => (first ? [first, ...models.filter((m) => m !== first)] : [...models]);
+
+// The reviewers intent-check, the directives check and the rollover audit try, in order, for a session on model own
+export const orderedReviewers = (own: string, rev: { readonly models: readonly string[]; readonly first: string; readonly allowSameFamily: boolean }): string[] =>
+  reviewers(own, reviewerOrder(rev.models, rev.first), rev.allowSameFamily === true);
 
 export const SECTIONS = ["Reasons this will fail", "Missing alternatives", "Cheapest falsifying test"] as const;
 

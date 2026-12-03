@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { basename, dirname, isAbsolute, join } from "node:path";
 
 import { laneSessionFiles, readLeadRelays, type ReportLine } from "./auto-signals.ts";
-import { checkReviewers, ChallengeError, reviewers } from "./challenge.ts";
+import { checkReviewers, ChallengeError, orderedReviewers } from "./challenge.ts";
 import { runWithPrompt } from "./config.ts";
 import { enforcerGaps } from "./directive-enforced.ts";
 import { lateLine } from "./directive-late.ts";
@@ -230,7 +230,7 @@ const meaningKey = (e: Directive): string => createHash("sha256").update(JSON.st
 type MeaningCache = Record<string, { readonly id: string; readonly model: string; readonly at: string }>;
 export const meaningCachePath = (stateDir: string): string => join(stateDir, "directives", "meaning.json");
 
-// Every owner entry with a prompt, against his words, by a reviewer of another family than the lead's model (reviewers.models,
+// Every owner entry with a prompt, against his words, by a reviewer of another family (reviewers.allowSameFamily: another model) than the lead's model (reviewers.models,
 // reviewers.first first, the reviewers command). A SAME verdict is kept per (id, original, words, prompt) in the state
 // directory, so only a new or changed prompt is read again. Lines: DIRECTIVES_MEANING_OK, DIRECTIVES_BAD (meaning changed),
 // DIRECTIVES_MEANING_FAILED (no reviewer answered: not checked, and the check fails).
@@ -243,14 +243,14 @@ export const checkMeaning = async (deps: Pick<FlowDeps, "run" | "config" | "cloc
   const lines: string[] = todo.filter((e) => cache[meaningKey(e)]).map((e) => `DIRECTIVES_MEANING_OK ${e.id} (read before by ${cache[meaningKey(e)]?.model})`);
   if (!fresh.length) return { lines, ok: true };
   const oc = deps.config.reviewers;
-  const listed = reviewers(deps.config.defaultModel, oc.first ? [oc.first, ...deps.config.reviewers.models.filter((m) => m !== oc.first)] : deps.config.reviewers.models);
+  const listed = orderedReviewers(deps.config.defaultModel, oc);
   let calls: string[] = [];
   try {
     calls = (await checkReviewers(deps as FlowDeps, listed)).flatMap((c) => (c.call ? [c.call] : []));
   } catch (e) {
     if (!(e instanceof ChallengeError)) throw e;
   }
-  if (!calls.length) return { ok: false, lines: [...lines, ...fresh.map((e) => `DIRECTIVES_MEANING_FAILED ${e.id}: no callable reviewer of another family than ${deps.config.defaultModel} in reviewers.models`)] };
+  if (!calls.length) return { ok: false, lines: [...lines, ...fresh.map((e) => `DIRECTIVES_MEANING_FAILED ${e.id}: no callable reviewer ${oc.allowSameFamily ? "other than" : "of another family than"} ${deps.config.defaultModel} in reviewers.models`)] };
   let ok = true;
   // four at a time: a reviewer call takes minutes, and thirty at once trips provider rate limits
   const results: string[] = new Array(fresh.length);
