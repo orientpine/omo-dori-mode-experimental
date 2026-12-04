@@ -1,12 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { defaultConfig } from "../src/config.ts";
 import { areaSignals, formatSignals, laneSignals, oneLine, priorFixLines, readLaneLogs } from "../src/lane-signals.ts";
 import { launchLane } from "../src/launch.ts";
 import type { Lane } from "../src/registry.ts";
-import { computeScorecard, dayWindow, formatScorecard, saveScorecard } from "../src/scorecard.ts";
 import { depsFor, fakeClock, newWorld, withState, type World } from "./fakes.ts";
 
 const T0 = Date.parse("2026-03-02T12:00:00.000Z");
@@ -123,15 +122,3 @@ test("a launch in the same repo or topic gets a Past signals section from the ea
   expect((await areaSignals(await deps.registry.list(), { tags: ["hr9"] }, config)).map((s) => s.lane.key).sort()).toEqual(["hr9-e7", "hr9-e8", "news-rl"]);
 });
 
-test("the scorecard is saved as <date>.json and latest.md, and days past keepDays are removed", async () => {
-  const dir = join(state.dir, "scorecard");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "2026-01-01.json"), "{}");
-  writeFileSync(join(dir, "2026-02-20.json"), "{}");
-  const d = await computeScorecard({ sessionsDir: join(state.dir, "none"), lanes: [], settings: defaultConfig().scorecard, inbox: "", owner: "" }, dayWindow("2026-03-01", "UTC", 0));
-  const text = formatScorecard(d, "en");
-  expect(await saveScorecard(dir, d, text, 30)).toBe(join(dir, "2026-03-01.json"));
-  expect(readdirSync(dir).sort()).toEqual(["2026-02-20.json", "2026-03-01.json", "latest.md"]);
-  expect(await Bun.file(join(dir, "latest.md")).text()).toBe(`${text}\n`);
-  expect(((await Bun.file(join(dir, "2026-03-01.json")).json()) as { text: string; window: { date: string } }).window.date).toBe("2026-03-01");
-});

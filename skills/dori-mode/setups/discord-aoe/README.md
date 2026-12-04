@@ -52,13 +52,13 @@ What you get:
    ```
    The unit files are the source of truth: after changing one, copy it again, `daemon-reload`, and restart that unit.
 
-   **Daily scorecard (optional).** In `~/.dori/config.json` set `scorecard.leadSessions` to the folder holding the Dori's own session files (under `~/.omo/agent/sessions/`), and `scorecard.timeZone`/`language` to the owner's. Run `dori scorecard --date yesterday` once and read it, then:
+   **Daily directive audit (optional).** The unit keeps its old name `dori-scorecard` (the token scorecard was removed, owner Q740):
    ```sh
    cp $S/systemd/dori-scorecard.service $S/systemd/dori-scorecard.timer ~/.config/systemd/user/
    systemctl --user daemon-reload && systemctl --user enable --now dori-scorecard.timer
    systemctl --user list-timers dori-scorecard.timer
    ```
-   The timer saves yesterday's card every morning at 08:30 host time to `~/.dori/state/scorecard/<date>.json` and `latest.md`, for the Dori to read; nothing is posted to the owner. Add `--post` to `ExecStart=` only if the owner wants the card in the channel. The same unit then runs `dori directive-audit --since 24h`: the last day's lane briefs and the owner's messages against the directive ledger, one `[DIRECTIVE_AUDIT]` line to the Dori (and its inbox) when something is missing, nothing when not; a Dori without this timer still gets the audit once a day from the `freshness` loop of `dori-lanes.service`. Put a time zone after the time in `OnCalendar=` (e.g. `08:30:00 Asia/Seoul`) to pin it.
+   Every morning at 08:30 host time it runs `dori directive-audit --since 24h`: the last day's lane briefs and the owner's messages against the directive ledger, one `[DIRECTIVE_AUDIT]` line to the Dori (and its inbox) when something is missing, nothing when not; a Dori without this timer still gets the audit once a day from the `freshness` loop of `dori-lanes.service`. Put a time zone after the time in `OnCalendar=` (e.g. `08:30:00 Asia/Seoul`) to pin it.
 7. **Smoke test.** Write in the channel: the eyes reaction appears within a second and a row lands in `~/.dori/state/discord/inbox.jsonl`. Then `dori ask --text "Smoke test: does the card work?" --option Yes --option No --channel "setup smoke test"` and tap a button: the card folds into `[answered] ... → Yes` and an `answer` row follows in the inbox.
 
 ## Settings per Dori
@@ -73,7 +73,7 @@ Every Dori on a host runs the same fork code (`~/.dori/src`). What makes one Dor
 | This Dori's settings, copied from `config.json` | `~/.dori/config.json`, `~/.second/config.json` | no, local. Ids and paths (lead session name, bot id, directories), no secrets |
 | This Dori's tokens and ids, copied from `dori.env.example` | `~/.dori/dori.env`, `~/.second/dori.env`, mode 600 | never: it holds the bot token. Not in the repo, not in issues, PRs or messages |
 | Login files of optional watchers (`DORI_KAKAO_ACCOUNT_FILE`, zele's own login) | anywhere outside the repo, mode 600 | never |
-| Runtime state: lane registry, inbox, question cards, thread map, scorecards | `stateDir` / `DORI_STATE_DIR` | no |
+| Runtime state: lane registry, inbox, question cards, thread map | `stateDir` / `DORI_STATE_DIR` | no |
 | How this Dori is started: the wrapper (below), installed units and their drop-ins, logs | `~/.second/bin/dori`, `~/.config/systemd/user/` | no; the shipped units in `systemd/` are the starting point |
 
 So the repo holds everything a Dori runs, and nothing that says which Dori it is: no token, no id, no host path. A fresh clone plus a Dori's `config.json` and `dori.env` brings that Dori back, so keep a private backup of those two files; git cannot restore them. The templates carry placeholder values only (`replace-with-...`, `111111111111111111`).
@@ -144,8 +144,8 @@ Every key is optional; the full list with defaults and what reads each one is in
 | `defaultCwd` | this Dori's working directory | Where lanes start; also how `instances` recognises this Dori's directory |
 | `directives.local` | `~/Documents/<dori>/directives.json`, or empty | The host's own directive ledger: the owner's directives for this host and its repos, with links to his messages; `dori launch` reads it with the fork's `references/directives.json` (see SKILL.md). Never commit it to the fork |
 | `launchEnv` | `{"CUDA_VISIBLE_DEVICES": ""}` on a host whose GPU trains, else `{}` | Variables every lane session starts with: the GPU hidden from lanes and all they start; a lane launched with `--use-gpu` (or `dori set-gpu <key> on`) starts without them |
-| `watchLog`, `scorecard.lanesLog` | this Dori's lanes log | Sweep lines, update results, scorecard nudges |
-| `scorecard.sessions`, `scorecard.leadSessions` | this Dori's folder under `~/.omo/agent/sessions/` | `sessions` sets the total-cost scope (empty: every session on the host). `leadSessions` files are filtered by the lead's session ids in `<stateDir>/handover/*.json` (`from.session` and `to.session`, including the persisted current lead); no known ids: the whole folder. This filtering also applies to signals and repeat-check's lead files. |
+| `watchLog`, `scorecard.lanesLog` | this Dori's lanes log | Sweep lines, update results, the nudges `dori signals` counts |
+| `scorecard.leadSessions` | this Dori's folder under `~/.omo/agent/sessions/` | Its files are filtered by the lead's session ids in `<stateDir>/handover/*.json` (`from.session` and `to.session`, including the persisted current lead); no known ids: the whole folder. This filtering also applies to signals and repeat-check's lead files. |
 | `hooks.threadReply`, `hooks.threadDone` | `dori thread reply\|done` as in the template | A lane's close summary and done mark in the owner's thread |
 | `hooks.transcribe` | absolute path of `transcribe.sh` | Voice notes |
 | `discord.botId` | this Dori's bot user id (the template ships it empty: no check until you set it) | Discord writes refuse another bot's token (`DISCORD_BOT_MISMATCH`) |
@@ -169,7 +169,7 @@ The example uses `~/.second`, the name `second` and its own Discord bot; replace
    cp $S/dori.env.example ~/.second/dori.env && chmod 600 ~/.second/dori.env
    cp $S/config.json ~/.second/config.json
    ```
-   In `dori.env` fill in the new bot's token, the guild, its channel, the owner and only the optional variables this Dori uses. In `config.json` set `stateDir` (`~/.second/state`), `defaultCwd` (its own directory, e.g. `~/Documents/second`), `discord.botId`, `scorecard.sessions` and `leadSessions`, its `watchLog` and `scorecard.lanesLog`, and the first Dori's lead in `ignorePanes`. Add the second lead to the first Dori's `ignorePanes` too, so neither Dori's sweeps or session watch report the other's lead.
+   In `dori.env` fill in the new bot's token, the guild, its channel, the owner and only the optional variables this Dori uses. In `config.json` set `stateDir` (`~/.second/state`), `defaultCwd` (its own directory, e.g. `~/Documents/second`), `discord.botId`, `scorecard.leadSessions`, its `watchLog` and `scorecard.lanesLog`, and the first Dori's lead in `ignorePanes`. Add the second lead to the first Dori's `ignorePanes` too, so neither Dori's sweeps or session watch report the other's lead.
 
    The helpers (`kakao-watch.ts`, `google-watch.ts`, `usage-snapshot.ts`) do not take `stateDir` from `config.json`: their default paths are under `DORI_STATE_DIR`, else `~/.dori/state`, the first Dori's. Only `kakao-watch.ts` and `kakao-login.ts` find this Dori by directory (`instances`); `google-watch.ts` and `usage-snapshot.ts` read `~/.dori/dori.env` unless `DORI_ENV_FILE` is set. So run every helper of this Dori with both set, e.g. `env DORI_ENV_FILE=$HOME/.second/dori.env DORI_STATE_DIR=$HOME/.second/state bun $S/kakao-watch.ts` (or the same `Environment=` lines in its unit), or give it absolute paths under its own state in its `dori.env` (`DORI_KAKAO_STATE_DIR`, `DORI_KAKAO_INBOX`, `DORI_GOOGLE_EVENTS`, `DORI_GOOGLE_STATE`).
 3. **Wrapper**, so every `dori` call of this Dori uses its files, `~/.second/bin/dori` (`chmod 700`):
@@ -182,7 +182,7 @@ The example uses `~/.second`, the name `second` and its own Discord bot; replace
    ```
 4. **Instance.** In the first Dori's `~/.dori/config.json` add `"instances": [{ "config": "~/.second/config.json", "envFile": "~/.second/dori.env" }]`. A `dori` command run inside `~/Documents/second` without `DORI_CONFIG` / `DORI_ENV_FILE` (the second Dori's own session and its lanes) now acts as the second Dori.
 5. **Lead session.** `aoe add ~/Documents/second -t second --tool omo`, then put its id and tmux name into `DORI_LEAD_AOE_ID` / `DORI_LEAD_TMUX` and the tmux name into `leadPane`. Start it with its own files: `DORI_CONFIG=~/.second/config.json DORI_ENV_FILE=~/.second/dori.env DORI_STATE_DIR=~/.second/state $S/self-restart.sh --start <aoe-id> <tmux> "Dori mode"`; the script keeps every `DORI_*` out of aoe and tmux.
-6. **Units.** Copy each unit this Dori needs under its own name (`second-inbound.service`, and `second-update.*`, `second-scorecard.*` if wanted), and in each point at its files and its wrapper:
+6. **Units.** Copy each unit this Dori needs under its own name (`second-inbound.service`, and `second-update.*`, `second-scorecard.*` (the directive audit) if wanted), and in each point at its files and its wrapper:
    ```ini
    [Service]
    Environment=DORI_CONFIG=%h/.second/config.json
@@ -483,7 +483,7 @@ Test it without services or real sessions using `bash "$S/test-dori.sh"`.
 
 `dori send discord` shows typing immediately before a new post by default; a failed typing call is logged
 and does not prevent the post. Use `--no-typing` to skip it. Edits do not send typing.
-The scorecard timer remains at 08:30 host time; use an `OnCalendar` drop-in with an explicit time zone
+The directive audit timer (`dori-scorecard.timer`) remains at 08:30 host time; use an `OnCalendar` drop-in with an explicit time zone
 (for example `Asia/Seoul`) when the host zone differs from the owner's.
 
 ## Auto-apply updates

@@ -20,7 +20,6 @@ import { Slack } from "./messenger/slack.ts";
 import { fetchHttp } from "./messenger/http.ts";
 import { doriCore, hcCoreRunning, realClock, run, runtimesOf } from "./run.ts";
 import { canLaunch } from "./routing.ts";
-import { computeScorecard, dayWindow, formatScorecard, saveScorecard } from "./scorecard.ts";
 import { eyesOff } from "./messenger/discord-listener.ts";
 import { transcribe } from "./messenger/voice.ts";
 import type { Command } from "./cli-context.ts";
@@ -70,29 +69,6 @@ const watchCommand: Command = async (context) => {
     for (const line of await watchTick({ ...deps, leadPaneNow: () => leadNow(configPath()) }).catch((e: unknown) => [`LANE_WATCH_WARN ${String(e).slice(0, 200)}`])) console.log(line);
     await Bun.sleep(30_000);
   }
-};
-
-const scorecardCommand: Command = async (context) => {
-  const { opt, config, deps, flags } = context;
-  const { env, discordClient } = makeDiscordDeps(context);
-  const window = dayWindow(opt("date") ?? "today", config.scorecard.timeZone, Date.now());
-  const data = await computeScorecard({
-    stateDir: config.stateDir,
-    sessionsDir: config.scorecard.sessions,
-    lanes: await deps.registry.list(),
-    settings: config.scorecard,
-    inbox: config.scorecard.inbox || process.env["DORI_DISCORD_INBOX"]?.trim() || join(config.stateDir, "discord", "inbox.jsonl"),
-    owner: process.env["DORI_DISCORD_OWNER"]?.trim() ?? "",
-  }, window);
-  const text = formatScorecard(data, config.scorecard.language, Date.now());
-  console.log(text);
-  console.log(`SAVED ${await saveScorecard(join(config.stateDir, "scorecard"), data, text, config.scorecard.keepDays)}`);
-  if (flags.values.post) {
-    const ref = opt("to") || config.scorecard.postTo || `discord:${env("DORI_DISCORD_CHANNEL")}`;
-    const id = /^discord:(\d{5,25})$/.exec(ref)?.[1] ?? die(`scorecard posts to discord:<channel or thread id>, not ${ref}`);
-    console.log(`SENT ${await discordClient().send(id, text)}`);
-  }
-  return;
 };
 
 const signalsCommand: Command = async (context) => {
@@ -202,7 +178,6 @@ export const opsCommands: Readonly<Record<string, Command>> = {
   "eyes": eyesCommand,
   "update": updateCommand,
   "watch": watchCommand,
-  "scorecard": scorecardCommand,
   "signals": signalsCommand,
   "dead-panes": deadPanesCommand,
   "guard": guardCommand,

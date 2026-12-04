@@ -67,6 +67,8 @@ export const migrateOldKeys = (input: Raw): { readonly raw: Raw; readonly warnin
   move("signals", "attemptPattern", "signals", "numberedAttemptPattern");
   move("autoSignals", "attemptPattern", "autoSignals", "inferAttemptPattern");
   move("explore", "challengeModels", "reviewers", "models");
+  // owner Q740 (2026-12-04): the daily token scorecard is gone; what other commands read stays in scorecard
+  for (const key of ["language", "sessions", "inbox", "replyPattern", "postTo", "keepDays"]) drop("scorecard", key, "dori scorecard was removed (owner Q740)");
   // the periodic owner check was removed on 2026-11-02 (owner card Q442): its shared reviewer settings live in reviewers,
   // what intent-check reads in autoSignals.intentCheck, and its schedule keys are no longer read
   const oc = raw["autoSignals"]?.["ownerCheck"] as Record<string, unknown> | undefined;
@@ -149,7 +151,7 @@ export const loadConfig = async (path = configPath(), home = homedir(), warn: (l
     sessionsDir: expandHome(merged.sessionsDir, home),
     // only a nonnegative number is a wait: a string or null would end every launch at its first check
     startupWaitSeconds: typeof raw.startupWaitSeconds === "number" && Number.isFinite(raw.startupWaitSeconds) && raw.startupWaitSeconds >= 0 ? raw.startupWaitSeconds : base.startupWaitSeconds,
-    scorecard: { ...merged.scorecard, sessions: expandHome(merged.scorecard.sessions || merged.sessionsDir, home), lanesLog: expandHome(merged.scorecard.lanesLog || (raw.watchLog ?? join(stateDir, "lanes.log")), home), leadSessions: expandHome(merged.scorecard.leadSessions, home), inbox: expandHome(merged.scorecard.inbox, home) },
+    scorecard: { ...merged.scorecard, lanesLog: expandHome(merged.scorecard.lanesLog || (raw.watchLog ?? join(stateDir, "lanes.log")), home), leadSessions: expandHome(merged.scorecard.leadSessions, home) },
     handover: { ...merged.handover, inbox: expandHome(merged.handover.inbox, home), cwd: expandHome(merged.handover.cwd, home) },
     stateGit: {
       ...merged.stateGit,

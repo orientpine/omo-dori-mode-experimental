@@ -7,7 +7,6 @@ import { defaultConfig } from "../src/config.ts";
 import { logSources, readLaneLogs } from "../src/lane-signals.ts";
 import { leadSessionFiles, leadSessionIds } from "../src/lead-sessions.ts";
 import type { Lane } from "../src/registry.ts";
-import { computeScorecard, dayWindow } from "../src/scorecard.ts";
 import { withState } from "./fakes.ts";
 
 let state: ReturnType<typeof withState>;
@@ -21,11 +20,11 @@ const fileName = (id: string) => `2026-03-01T09-00-00-000Z_${id}.jsonl`;
 const lane: Lane = { key: "work", title: "work", pane: "aoe_work_01234567", thread: "none", brief: "/b.md", done: "tests pass", cwd: "/work", openedAt: "2026-03-01T00:00:00Z" };
 
 test.each([
-  { name: "only the lead when lanes share its folder", ids: [OLD], cost: 1 },
-  { name: "the whole folder when the id set becomes empty", ids: [], cost: 43 },
-  { name: "old and new leads across a handover", ids: [OLD, NEW], cost: 3 },
-])("lead metrics count $name", async ({ ids, cost }) => {
-  // Given: every session has cost, a reply, a re-send and a distinct report.
+  { name: "only the lead when lanes share its folder", ids: [OLD] },
+  { name: "the whole folder when the id set becomes empty", ids: [] },
+  { name: "old and new leads across a handover", ids: [OLD, NEW] },
+])("lead session readers count $name", async ({ ids }) => {
+  // Given: every session has a re-send and a distinct report.
   const dir = join(state.dir, "lead");
   const history = join(state.dir, "handover");
   mkdirSync(dir);
@@ -44,8 +43,6 @@ test.each([
       entry({ role: "user", content: [{ type: "text", text: `[REPORT] work | milestone | result ${id}` }] }),
     ].join("\n"));
   }
-  const inbox = join(state.dir, "inbox.jsonl");
-  writeFileSync(inbox, [OLD, NEW, OTHER].map((id) => JSON.stringify({ id, author_id: "owner", ts: "2026-03-01T09:00:00Z" })).join("\n"));
   const config = { ...defaultConfig(), stateDir: state.dir, sessionsDir: join(state.dir, "sessions"), scorecard: { ...defaultConfig().scorecard, leadSessions: dir } };
   if (ids.length === 0) {
     // Prove identity selection before dropping the only record; this transition
@@ -54,22 +51,16 @@ test.each([
     rmSync(facts);
   }
 
-  // When: all three readers scan the same mixed folder.
+  // When: the readers scan the same mixed folder.
   const files = leadSessionFiles(dir, state.dir);
-  const card = await computeScorecard({ stateDir: state.dir, sessionsDir: dir, settings: config.scorecard, lanes: [lane], inbox, owner: "owner" }, dayWindow("2026-03-01", "UTC", 0));
   const logs = (await readLaneLogs([lane], logSources(config))).get(lane.key);
   const repeatFiles = laneSessionFiles(config, lane);
 
-  // Then: each reader uses the same identities; aggregate cost stays host-wide.
+  // Then: each reader uses the same identities.
   const expected = (ids.length ? ids : [OLD, NEW, OTHER]).map((id) => join(dir, fileName(id))).sort();
   expect([...leadSessionIds(state.dir)].sort()).toEqual([...ids]);
   expect(files.sort()).toEqual(expected);
   expect(repeatFiles.sort()).toEqual(expected);
-  expect(card.cost).toBe(43);
-  expect(card.lead?.cost).toBe(cost);
-  expect(card.lead?.cacheReadCost).toBe(cost / 2);
-  expect(card.reply?.n).toBe(expected.length);
-  expect(card.rework[0]?.sends).toBe(expected.length);
   expect(logs?.sends).toBe(expected.length);
   expect(logs?.mentions.filter((m) => m.via === "report")).toHaveLength(expected.length);
 });

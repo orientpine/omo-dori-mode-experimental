@@ -21,7 +21,6 @@ import { Registry } from "./registry.ts";
 import { ReportError } from "./reports.ts";
 import { useDoriState } from "./hc-pane.ts";
 import { realClock, run, useConfiguredRuntime } from "./run.ts";
-import { ScorecardError } from "./scorecard.ts";
 import { MessengerError, UnsafeMessageError } from "./messenger/http.ts";
 import { openCardIds, QuestionError, QuestionStore } from "./messenger/discord-cards.ts";
 import { discordThreadId, postInThread, threadName, ThreadRefError } from "./messenger/discord-thread.ts";
@@ -202,6 +201,6 @@ try {
   }
 } catch (e) {
   if (e instanceof HeavyAdmissionError) die(e.message); // https://github.com/sisyphuslabs/dori-superagent/pull/264
-  if (e instanceof LeadError || e instanceof LaunchError || e instanceof UnsafeMessageError || e instanceof MessengerError || e instanceof TranscriptionError || e instanceof QuestionError || e instanceof ThreadRefError || e instanceof LaneStateError || e instanceof ScorecardError || e instanceof TreeError || e instanceof ChallengeError || e instanceof GateRefusal || e instanceof ForkError || e instanceof DirectiveError || e instanceof HeavyJobError || e instanceof CheckpointError || e instanceof LessonError || e instanceof WorklogError || e instanceof ReportError || e instanceof TokenFileError) die(e.message);
+  if (e instanceof LeadError || e instanceof LaunchError || e instanceof UnsafeMessageError || e instanceof MessengerError || e instanceof TranscriptionError || e instanceof QuestionError || e instanceof ThreadRefError || e instanceof LaneStateError || e instanceof TreeError || e instanceof ChallengeError || e instanceof GateRefusal || e instanceof ForkError || e instanceof DirectiveError || e instanceof HeavyJobError || e instanceof CheckpointError || e instanceof LessonError || e instanceof WorklogError || e instanceof ReportError || e instanceof TokenFileError) die(e.message);
   throw e;
 }

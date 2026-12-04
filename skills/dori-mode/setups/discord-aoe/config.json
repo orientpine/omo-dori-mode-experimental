@@ -50,11 +50,8 @@
   },
   "scorecard": {
     "timeZone": "UTC",
-    "language": "en",
-    "sessions": "",
     "lanesLog": "~/.dori/dori-lanes.log",
-    "leadSessions": "",
-    "replyPattern": "^(SENT|POSTED) \\d"
+    "leadSessions": ""
   },
   "instances": []
 }
