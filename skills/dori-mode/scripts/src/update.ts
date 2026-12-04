@@ -7,7 +7,6 @@ import { configKeys, knownConfigKeys } from "./config-keys.ts";
 import type { Clock, Runner } from "./run.ts";
 import { restartService } from "./update-ready.ts";
 import { watchLog } from "./watch-log.ts";
-import { announceChange, guidanceFiles, mergeTitles } from "./update-announce.ts";
 
 export type UpdateState = { readonly applied: string; readonly keys: readonly string[] };
 export type UpdateDeps = {
@@ -120,9 +119,6 @@ const applyLocked = async (deps: UpdateDeps, options: UpdateOptions, waited: boo
     const newKeys = keys.filter((key) => !state.keys.includes(key) && !set.has(key));
     const notices = newKeys.map((key) => `CONFIG_NEW_KEY ${key} unset in ${deps.configPath} (default used)`);
     const changed = (await git(["diff", "--name-only", state.applied, head])).split("\n").filter(Boolean);
-    const range = `${state.applied}..${head}`;
-    const titles = mergeTitles(await git(["log", "--merges", "--format=%s%n%b", "-z", range]));
-    const summary = (titles.length ? titles : (await git(["log", "--format=%s", range])).split("\n").filter(Boolean)).join("\n");
     const restarted: string[] = [];
     const failures: string[] = [];
     const results: string[] = [];
@@ -151,7 +147,6 @@ const applyLocked = async (deps: UpdateDeps, options: UpdateOptions, waited: boo
     }
     await save();
     emit(`UPDATED ${state.applied.slice(0, 7)}..${head.slice(0, 7)} changed=${changed.length} restarted=${restarted.join(",") || "-"}`);
-    if (!options.dryRun) await announceChange(deps, { summary: summary || `${state.applied.slice(0, 7)}..${head.slice(0, 7)}`, files: guidanceFiles(changed), keys: newKeys, restarts: results.length ? results : ["No configured services matched changed paths."], shared: true });
     if (failures.length && config.update.alertPane) {
       const text = `[ALERT] dori update: ${[...failures, ...notices].join("; ")}`;
       if (!(await deps.send(config.update.alertPane, text))) emit(`UPDATE_FAIL alert did not reach ${config.update.alertPane}`);

@@ -42,7 +42,7 @@
   "test/send-cli.test.ts": 768,
   "test/slack-watch.test.ts": 595,
   "test/state-git.test.ts": 251,
-  "test/submit.test.ts": 322,
+  "test/submit.test.ts": 309,
   "test/thread-map.test.ts": 414,
   "test/update.test.ts": 286,
   "test/upstream-watch.test.ts": 500

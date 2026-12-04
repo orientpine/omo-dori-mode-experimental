@@ -129,7 +129,6 @@ export const loadConfig = async (path = configPath(), home = homedir(), warn: (l
   const heavyHoldDir: unknown = process.env["DORI_HEAVY_HOLD_DIR"] ?? merged.heavyHoldDir;
   if (typeof heavyHoldDir !== "string" || !heavyHoldDir.startsWith("/")) throw new ConfigError(`${path}: heavyHoldDir (or DORI_HEAVY_HOLD_DIR) must be an absolute path every account on this host shares, not ${JSON.stringify(heavyHoldDir)}`);
   if (!OWNER_SPEECHES.includes(merged.discord.ownerSpeech)) throw new ConfigError(`${path}: discord.ownerSpeech must be "" (follow discord.locale), "casual" or "polite", not ${JSON.stringify(merged.discord.ownerSpeech)}`);
-  if (typeof merged.update.maintainer !== "boolean") throw new ConfigError(`${path}: update.maintainer must be true or false, not ${JSON.stringify(merged.update.maintainer)}`);
   const researchProblem = researchTextProblem(merged.explore.researchText);
   if (researchProblem) throw new ConfigError(`${path}: ${researchProblem}`);
   const env: unknown = merged.launchEnv;

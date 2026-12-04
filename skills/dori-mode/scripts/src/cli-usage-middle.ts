@@ -88,8 +88,6 @@ export const USAGE_MIDDLE = `  challenge <key> --plan FILE [--model M] [--all]
                                        closes with no outcome line gets the --note as one, counted unknown (ROLLOVER_OUTCOME)
   watch                                long-running: emits LANE_* lines every 30 s
   update [--pull] [--dry-run]           apply changed scripts to configured services and report unset new config keys
-  notify-change --summary TEXT [--file PATH ...]
-                                       tell the lead about changed guidance using update.announce
   scorecard [--date YYYY-MM-DD|today|yesterday] [--post] [--to discord:<id>]
                                        the day's token scorecard from session usage, the registry, the lanes log and the
                                        inbox (no model call), saved to <stateDir>/scorecard/<date>.json and latest.md;
