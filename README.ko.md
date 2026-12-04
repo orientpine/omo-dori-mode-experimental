@@ -104,9 +104,9 @@ footer는 레인이 `[REPORT] <key> | <milestone|blocker|question|done> | <text>
 ["tmux", "send-keys", "-t", "=aoe_Dori_0a1b2c3d:", "Enter"]
 ```
 
-`dori freshness`는 리드 화면에서 먼저 보고를 읽고, 없으면 레인 화면을 봅니다. 새 보고는 무응답 시간을 초기화합니다. 기본값으로 15분 뒤 알림을 보내고 20분 뒤 레인의 마지막 보고를 리드 화면으로 보내며(무응답 구간마다 한 번), 스레드에는 아무것도 올리지 않았다고 알립니다. 소유자가 알아야 하면 리드가 쉬운 말 한 줄로 씁니다. 소유자 스레드에는 스스로 아무것도 올리지 않습니다. 레인 상한과 멈춘 듯한 호출도 봅니다(`supervision`, 상한은 기본값 꺼짐). 상한에 닿거나 호출이 멈춘 듯하면 리드에게 한 번 알리고, 레인을 멈추거나 레인에 입력하지는 않습니다. `close`는 레인의 `COST`를 출력합니다.
+`dori freshness`는 리드 화면에서 먼저 보고를 읽고, 없으면 레인 화면을 봅니다. 새 보고는 무응답 시간을 초기화합니다. 기본값으로 15분 뒤 알림을 보냅니다. 소유자 스레드에는 스스로 아무것도 올리지 않습니다. 레인 상한과 멈춘 듯한 호출도 봅니다(`supervision`, 상한은 기본값 꺼짐). 상한에 닿거나 호출이 멈춘 듯하면 리드에게 한 번 알리고, 레인을 멈추거나 레인에 입력하지는 않습니다. `close`는 레인의 `COST`를 출력합니다.
 
-aoe에서 `dori watch`는 working 또는 not-done 레인이 사람을 기다리며 멈추면 `LANE_BLOCKED <key> <waiting|error|question|idle> <pane>`을 출력합니다. `aoe ps --json`과 화면을 함께 확인하며, 턴이 실행 중이면 출력하지 않습니다. idle은 45초간 지속돼야 하고, 모니터나 wake source, 진행 중이거나 예약된 goal을 기다리는 경우는 idle이 아닙니다. 세션이 직접 띄운 분리된 eval 셀, 백그라운드 bash 세션, 백그라운드 task를 기다리는 경우도 idle이 아니며, 감시 로그에 조용한 `BG_WAITING` 줄만 남고 `blockedWaitMin`(기본 60분)이 지나면 `LANE_BLOCKED`가 됩니다. 닫을 때는 aoe 세션을 멈추고 휴지통으로 옮기며 영구 삭제하지 않습니다.
+닫을 때는 aoe 세션을 멈추고 휴지통으로 옮기며 영구 삭제하지 않습니다.
 
 ## 온보딩
 
@@ -168,8 +168,8 @@ watcher는 레인을 닫을 때 셸 없이 이 확인을 직접 다시 돌리고
 | `dori set-thread <key> <adapter>:<id>` | 레인의 작업 스레드를 바꿈; `launch`, `adopt`, `set-thread`는 `discord:`처럼 빈 값이나 틀린 형식을 거부 |
 | `dori sync [--write]` | 레지스트리와 실제 pane 비교, 어긋난 곳 표시 |
 | `dori claim-done` / `object-done` / `close` | 완료 흐름; 쓸 수 있는 스레드가 없으면 스레드 훅을 조용히 건너뛰지 않고 `THREAD_MISSING <key>`를 출력; `DORI_DISCORD_TOKEN`이 있으면 close가 `discord:` 작업 스레드를 완료로 표시하고 보관; 다른 열린 lane이나 열린 질문 카드가 그 스레드를 아직 쓰면 lane 결과만 올리고 스레드 상태는 그대로 |
-| `dori pause <key> <이유>` / `dori resume <key>` | 사람을 기다리는 레인을 멈춰 둠: freshness 알림·게시, `LANE_BLOCKED`, `DEAD_PANE`이 나오지 않고 완료 요청이 와도 자동으로 닫지 않음; aoe에서는 레인 세션의 omo goal도 멈추고 다시 읽어 확인함(`/goal pause`, 확인 안 되면 `PAUSE_UNVERIFIED`, exit 3); `resume`은 멈추기 전 상태와 멈췄던 goal을 되돌림 |
-| `dori watch` | 자동 닫기 watcher와 aoe `LANE_BLOCKED` 이벤트. 지속 모니터로 돌립니다 |
+| `dori pause <key> <이유>` / `dori resume <key>` | 사람을 기다리는 레인을 멈춰 둠: freshness 알림·게시, `DEAD_PANE`이 나오지 않고 완료 요청이 와도 자동으로 닫지 않음; aoe에서는 레인 세션의 omo goal도 멈추고 다시 읽어 확인함(`/goal pause`, 확인 안 되면 `PAUSE_UNVERIFIED`, exit 3); `resume`은 멈추기 전 상태와 멈췄던 goal을 되돌림 |
+| `dori watch` | 자동 닫기 watcher. 지속 모니터로 돌립니다 |
 | `dori freshness [--loop MIN]` | 조용해진 레인을 깨우고, 마지막 보고를 리드에게 넘김(스레드에는 아무것도 올리지 않음) |
 | `dori dead-panes [--loop MIN]` | 멈춘 에이전트 pane 보고 |
 | `dori guard [--loop MIN]` | 부하, 메모리, 디스크, pane 수 경고 |

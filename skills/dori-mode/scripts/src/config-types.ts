@@ -65,7 +65,7 @@ export type DoriConfig = {
   readonly directives: { readonly common: string; readonly local: string; readonly links?: string };
   readonly sessionsDir: string;
   readonly nudgeAfterMin: number;
-  // dori watch: an idle lane waiting on background work it started (BG_WAITING) is LANE_BLOCKED idle after this long
+  // freshness: background work a quiet lane started longer ago than this (a server left running) does not keep it from STALLED
   readonly blockedWaitMin: number;
   // dori watch: how many [LEAD] messages may lift one session's omo auto-turn pause (LANE_AUTOTURN_PAUSED) in 24 hours;
   // past it the pause is only reported, so omo's guard against an endless self-driven run still holds (0: never resume)

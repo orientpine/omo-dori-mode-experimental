@@ -149,7 +149,7 @@ export const freshnessTick = async (deps: FlowDeps, home: string, given: Rollove
     if (!resumed.some((a) => a.detail.startsWith("started")) && !waitingRequest(readRollovers(deps.config.stateDir), lane.key, lane.pane)) acts.push(...(await rolloverDue(deps, hooks, "lane", lane.key, lane.pane, lane.model ?? deps.config.defaultModel, current.rolloverDue, (due) => deps.registry.patch(lane.key, { rolloverDue: due }))));
     const heard = lane.reportProtocol === "jsonl-v1" ? Math.max(lastHeard(lane), progress?.lastReport ? Date.parse(progress.lastReport.at) : 0) : lastHeard(current);
     const silentMin = Math.round((now - heard) / 60_000);
-    const threadQuietMin = lane.reportProtocol === "jsonl-v1" ? Math.round((now - Math.max(lastHeard(lane), lane.lastAutoReplyAt ?? 0)) / 60_000) : silentMin;
+    const threadQuietMin = lane.reportProtocol === "jsonl-v1" ? Math.round((now - lastHeard(lane)) / 60_000) : silentMin;
     const running = !progress || progress.state === "running";
     if (running && silentMin >= deps.config.nudgeAfterMin && (current.lastNudgeAt ?? 0) < heard) {
       const delivered = await sendVerified(deps.run, deps.clock, deps.config, lane.pane, `[LEAD] your work thread has had no update for ${silentMin} min. Post a 1-2 sentence progress line (done since last, next) and keep its status true.`);
@@ -157,30 +157,12 @@ export const freshnessTick = async (deps: FlowDeps, home: string, given: Rollove
       await deps.registry.patch(lane.key, { lastNudgeAt: now });
       acts.push({ kind: delivered ? "nudged" : "nudge-failed", lane: lane.key, detail: delivered ? `${silentMin} min silent` : `${silentMin} min silent; the nudge did not reach pane ${lane.pane}` });
     }
-    // nothing goes to the owner's thread on its own: a line counted from the lane's last report, blind to what the lead
-    // wrote since, told him nothing (owner, 2026-11-04: "시간도 안맞고 말이야 도움도 안돼"); the lead is told, once per silence
-    // (lastAutoReplyAt), with or without hooks.threadReply
-    const due = lane.reportProtocol === "jsonl-v1" ? (current.lastAutoReplyAt ?? 0) <= heard : (current.lastAutoReplyAt ?? 0) < heard;
-    if (progress?.state !== "stalled" && threadQuietMin >= deps.config.postAfterMin && lane.thread !== "none" && due) {
-      // a report seen before still stands once it left the screens; only a lane never heard from is NO-REPORT
+    // nothing goes to the owner's thread or the lead on its own (owner, 2026-11-04: "시간도 안맞고 말이야 도움도 안돼"; owner Q740
+    // removed the note to the lead): only a lane never heard from is NO-REPORT
+    if (progress?.state !== "stalled" && threadQuietMin >= deps.config.postAfterMin && lane.thread !== "none") {
+      // a report seen before still stands once it left the screens
       const known = lane.reportProtocol === "jsonl-v1" ? (progress?.lastReport ? reportLine(progress.lastReport) : null) : report ?? current.lastReport;
-      if (!known) {
-        acts.push({ kind: "no-report", lane: lane.key, detail: lane.reportProtocol === "jsonl-v1" ? "report journal has no report" : "pane has no [REPORT] line" });
-        continue;
-      }
-      const pane = deps.config.leadPane;
-      // a lead not told leaves the lane due, so a lead configured later or a note that arrives on the next sweep still counts
-      if (!pane) {
-        acts.push({ kind: "lead-tell-failed", lane: lane.key, detail: `${silentMin} min silent; leadPane is not configured` });
-        continue;
-      }
-      const note = `[DORI] ${lane.key}: ${silentMin} min without a new report. Nothing was posted in its thread. If the owner needs to know where it stands, tell him in one plain line. Last report: ${known.replace(/`/g, "'").replaceAll("$(", "$ (")}`;
-      if (!(await sendVerified(deps.run, deps.clock, deps.config, pane, note))) {
-        acts.push({ kind: "lead-tell-failed", lane: lane.key, detail: `${silentMin} min silent; the note did not reach pane ${pane}` });
-        continue;
-      }
-      await deps.registry.patch(lane.key, { lastAutoReplyAt: now });
-      acts.push({ kind: "lead-told", lane: lane.key, detail: `${silentMin} min silent; nothing posted in its thread` });
+      if (!known) acts.push({ kind: "no-report", lane: lane.key, detail: lane.reportProtocol === "jsonl-v1" ? "report journal has no report" : "pane has no [REPORT] line" });
     }
   }
   if (dailySnapshot(deps.config, await deps.registry.list(), now)) acts.push({ kind: "trial_daily", lane: "lead", detail: `compaction trial day written to ${dailyFile(deps.config.stateDir)}` });

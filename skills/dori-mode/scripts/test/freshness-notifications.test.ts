@@ -47,17 +47,15 @@ test("a running lane becomes blocked at its cap without a nudge in that sweep", 
     const reports = new Reports(state.dir);
     reports.report(working.key, "milestone", "started", T0);
     const acts = await freshnessTick(deps, "/home/test");
-    expect(acts.map((a) => a.kind)).toEqual(["lane_cap", "lead-told"]);
-    expect(acts.filter((a) => a.kind === "nudged")).toEqual([]);
+    expect(acts.map((a) => a.kind)).toEqual(["lane_cap"]);
     expect(reports.read(working.key)?.state).toBe("blocked");
-    const leadText = typed(world.calls, "lead:p1").join("\n");
-    expect(leadText).toContain("Last report: [REPORT] quiet-lane | blocker | wallMinutes ceiling reached (5)");
-    expect(leadText).not.toContain("Last report: [REPORT] quiet-lane | milestone | started");
+    expect(reports.read(working.key)?.lastReport?.text).toBe("wallMinutes ceiling reached (5)");
+    expect(typed(world.calls, "lead:p1")[0]).toStartWith("[DORI] quiet-lane: wallMinutes ceiling reached (5)");
     expect(typed(world.calls, "w:p7")).toEqual([]);
   } finally { state.done(); }
 });
 
-test("an activity-only journal relays supervision's first blocker with its actual text", async () => {
+test("supervision adds the first blocker report to an activity-only journal without NO-REPORT", async () => {
   const state = withState();
   try {
     const world = newWorld();
@@ -67,13 +65,12 @@ test("an activity-only journal relays supervision's first blocker with its actua
     const reports = new Reports(state.dir);
     reports.append({ type: "activity", key: working.key, at: new Date(T0).toISOString(), state: "running", text: "lane launched in w:p7" });
     const acts = await freshnessTick(deps, "/home/test");
-    expect(acts.map((a) => a.kind)).toEqual(["lane_cap", "lead-told"]);
-    expect(typed(world.calls, "lead:p1").join("\n")).toContain("Last report: [REPORT] quiet-lane | blocker | wallMinutes ceiling reached (5)");
-    expect(reports.read(working.key)?.lastReport?.text).toBe("wallMinutes ceiling reached (5)");
+    expect(acts.map((a) => a.kind)).toEqual(["lane_cap"]);
+    expect(reports.read(working.key)?.lastReport).toMatchObject({ kind: "blocker", text: "wallMinutes ceiling reached (5)" });
   } finally { state.done(); }
 });
 
-test("a running lane becomes stalled without a nudge or relay in that sweep", async () => {
+test("a running lane becomes stalled without a nudge in that sweep", async () => {
   const state = withState();
   try {
     const world = newWorld();

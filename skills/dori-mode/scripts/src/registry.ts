@@ -94,7 +94,6 @@ export type Lane = {
   readonly closedAt?: string;
   readonly lastReplyAt?: number;
   readonly lastNudgeAt?: number;
-  readonly lastAutoReplyAt?: number;
   readonly lastReport?: string | undefined; readonly reportProtocol?: "jsonl-v1"; readonly lastJournalError?: string | undefined;
   readonly fixes?: readonly FixAttempt[];
   // the owner's goal in their own words (dori launch --goal), and the direction dori intent-check recorded before owner Q740
@@ -103,10 +102,6 @@ export type Lane = {
   readonly direction?: { readonly at: string; readonly text: string; readonly next?: string | undefined } | undefined;
   // the lane's sessions start without config launchEnv (dori launch|adopt --use-gpu, dori set-gpu): launch, handover, restart
   readonly useGpu?: boolean;
-  readonly blocked?: string | undefined;
-  readonly idleSince?: number | undefined;
-  // the background jobs (kind:id) an idle lane waits on, as the last BG_WAITING line named them
-  readonly waitingOn?: string | undefined;
   // the last omo auto-turn pause dori watch reported (since: its first engine-turn-limit entry) and when it lifted one
   readonly autoturn?: AutoturnMark;
   // the last ROLLOVER_DUE freshness gave for a measured threshold (context, compactions, age): one per pane, so a lane's new

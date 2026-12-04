@@ -145,7 +145,7 @@ export const claimDone = (deps: FlowDeps, given: Lane, evidence: string, summary
 export const reopenClaim = (deps: FlowDeps, given: Lane, why: string): Promise<string> => withLaneLifecycle(deps, given.key, async () => {
   const lane = (await deps.registry.read(given.key)) ?? given, at = iso(deps.clock);
   if (lane.reportProtocol === "jsonl-v1") new Reports(deps.config.stateDir).append({ type: "activity", key: lane.key, at, state: "running", text: `REOPENED: ${why}` });
-  await deps.registry.write(withStatus(lane, "working", `REOPENED: ${why}`, at, { claim: undefined, idleSince: undefined, blocked: undefined, lastReplyAt: deps.clock.now() }));
+  await deps.registry.write(withStatus(lane, "working", `REOPENED: ${why}`, at, { claim: undefined, lastReplyAt: deps.clock.now() }));
   return `LANE_CLAIM_REOPENED ${lane.key} ${lane.pane ?? "-"} ${why}`;
 });
 
@@ -200,14 +200,14 @@ export const objectDone = async (deps: FlowDeps, lane: Lane, reasons: readonly s
 
 const pausedAt = (lane: Lane): string => lane.history?.findLast((h) => h.status === "paused" && h.note.startsWith("PAUSED:"))?.at ?? "";
 
-// Parks a lane that waits on the owner: freshness, LANE_BLOCKED and dead-pane alerts skip it until it is resumed, and the
+// Parks a lane that waits on the owner: freshness and dead-pane alerts skip it until it is resumed, and the
 // omo goal of its session is paused first, read back, so it starts no turn on its own (goal.ts). A live session whose
 // goal pause is not read back leaves the lane as it was (GoalUnverifiedError, PAUSE_UNVERIFIED).
 export const pauseLane = (deps: FlowDeps, given: Lane, reason: string): Promise<string[]> => withLaneLifecycle(deps, given.key, async () => {
   const lane = (await deps.registry.read(given.key)) ?? given, from = statusOf(lane); // the record now, under the lane's lock: a revive's new pane (#535)
   if (from !== "working" && from !== "not-done") throw new LaneStateError(`lane ${lane.key} is ${from}; only a working or not-done lane can be paused`);
   const goal = await goalLine(deps, lane, "pause");
-  await deps.registry.write(withStatus(lane, "paused", `PAUSED: ${reason}`, iso(deps.clock), { pausedFrom: from, pausedGoal: goal?.changed || undefined, blocked: undefined, idleSince: undefined, waitingOn: undefined }));
+  await deps.registry.write(withStatus(lane, "paused", `PAUSED: ${reason}`, iso(deps.clock), { pausedFrom: from, pausedGoal: goal?.changed || undefined }));
   return [`LANE_PAUSED ${lane.key} (was ${from}) ${reason}`, ...(goal ? [goal.line] : [])];
 });
 

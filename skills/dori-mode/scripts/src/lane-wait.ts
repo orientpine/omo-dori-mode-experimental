@@ -34,7 +34,7 @@ const heavyRuns = async (run: Runner, table: readonly Proc[], shell: number, cwd
   return own.filter((p) => !ids.has(p.ppid)).map((p) => ({ kind: "heavy" as const, id: String(p.pid), at: 0 }));
 };
 
-// What an idle lane still waits on, for the blocked check (done-flow.ts BG_WAITING) and freshness (no STALLED beside it):
+// What an idle lane still waits on, for freshness (no STALLED beside it):
 // the jobs its transcript started and did not end by until (a task whose senpi record says it ended by then is not one), the
 // tasks of its session senpi's record says still run or ended after until (host alive, started in the same window; a task of the shared task host,
 // mode process, outlives an agent restart), and its dori heavy runs. Jobs started before the agent process
@@ -50,7 +50,7 @@ export const laneBackground = async (run: Runner, sessionsDir: string, pane: str
     const r = j.kind === "task" ? taskRecord(home, j.id) : undefined;
     return !r || taskOpen(r) || (r.ended !== undefined && Date.parse(r.ended) > until);
   });
-  // still running (host alive), or ended after until: the caller's snapshot still has it (blockedTick reads 45 s back)
+  // still running (host alive), or ended after until: the caller's snapshot still has it
   const pending = (r: TaskRecord): boolean => (taskOpen(r) ? r.host === undefined || pidAlive(r.host) : r.ended !== undefined && Date.parse(r.ended) > until);
   const inWindow = (r: TaskRecord): boolean => {
     const at = Date.parse(r.at ?? "");

@@ -115,7 +115,7 @@ test("a stalled structured lane still gets compaction recovery without a nudge",
   const acts = await freshnessTick(d, "/home/test");
   expect(acts.map((a) => a.kind)).toContain("stalled");
   expect(acts.map((a) => a.kind)).toContain("reanchored");
-  expect(acts.filter((a) => a.kind === "nudged" || a.kind === "lead-told")).toEqual([]);
+  expect(acts.filter((a) => a.kind === "nudged" || a.kind === "nudge-failed")).toEqual([]);
 });
 
 test("a lane whose cwd is a symlink is read under the real path too, in the sweep and in the trial table; a session with no log is counted as unknown", () => {
