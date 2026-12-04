@@ -27,7 +27,13 @@ done
 [ "$(id -u)" = 0 ] || [ "$dry" = 1 ] || { echo "GATE_INSTALL_FAIL run with sudo" >&2; exit 2; }
 
 if [ "$rollback" = 1 ]; then
-  systemctl disable --now dori-gate-summary.timer dori-gate-summary.service dori-gate-nft.service dori-gate-nft-early.service dori-gate.service 2>/dev/null || true
+  # the removed summary's units on their own: an install without them must not keep the gate's own from stopping, since
+  # systemctl gives up on the whole call when one named unit is missing (review 2 of #563)
+  systemctl disable --now dori-gate-summary.timer dori-gate-summary.service 2>/dev/null || true
+  systemctl disable --now dori-gate-nft.service dori-gate-nft-early.service dori-gate.service 2>/dev/null || true
+  for u in dori-gate.service dori-gate-nft-early.service dori-gate-nft.service; do
+    systemctl is-active --quiet "$u" && { echo "GATE_ROLLBACK_FAIL $u still active; nothing else was changed" >&2; exit 1; }
+  done
   nft delete table inet dori_gate 2>/dev/null || true
   rm -f /etc/sudoers.d/dori-gate
   echo "GATE_ROLLBACK_OK (state /var/lib/dori-gate and code /opt/dori-gate kept)"
