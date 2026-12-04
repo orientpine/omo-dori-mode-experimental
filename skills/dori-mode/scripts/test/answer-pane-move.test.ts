@@ -2,11 +2,10 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { watchTick } from "../src/done-flow.ts";
 import { recordHerdrSession } from "../src/herdr-sessions.ts";
 import { reconcileRows } from "../src/missed-answers.ts";
 import { sessionDirFor } from "../src/session-id.ts";
-import { depsFor, fakeClock, newWorld, sent, withState } from "./fakes.ts";
+import { depsFor, fakeClock, newWorld, withState } from "./fakes.ts";
 
 const at = Date.parse("2026-01-01T12:00:00Z");
 const session = "01a1c440-e7c0-768c-9f01-6b97bfe3e6f4";
@@ -56,25 +55,5 @@ test.each(["moved", "wrong-session", "wrong-cwd", "wrong-header", "unrelated-rec
     expect(await reconcileRows(input)).toEqual(expected);
     expect(answeredCache(f.state.dir)).toEqual(expected.answeredIds);
     expect(await reconcileRows(input)).toEqual(expected);
-  } finally { f.state.done(); }
-});
-
-test("watch after a manual pane move wakes only for the new owner row once", async () => {
-  const f = moveFixture("moved"), world = newWorld(), inbox = join(f.state.dir, "inbox.jsonl");
-  writeFileSync(inbox, [answered, pending].map((row) => JSON.stringify({ ...row, ts: iso(row.at), author_id: "owner", channel_id: row.channel, scope: "channel", content: row.id })).join("\n"));
-  world.panes = [{ pane_id: "w2:p2", workspace_id: "w2", cwd: f.cwd, title: "Revived lead" }];
-  world.ps = `4000 1 -bash\n4001 4000 omo --session-id ${session}\n`;
-  world.agentStart = "Thu Jan 01 12:03:00 2026";
-  world.screen = "❯ \n Claude │ pool\n(OmO) mem:repo just now ◉ watching inbox";
-  const deps = {
-    ...depsFor(world, fakeClock(at + 20 * 60_000), f.state.dir, { backend: "herdr", leadPane: "w2:p2", sessionsDir: f.sessionsDir, leadInboxMin: 0, leadReviveMin: 0 }),
-    readGoal: async () => ({ status: "active" }),
-    ownerInbox: { path: inbox, ownerId: "owner", ownerChannel: "C-OWNER" },
-  };
-  try {
-    expect(await watchTick(deps)).toEqual([`LEAD_OWNER_WAITING w2:p2 1 owner message(s), oldest ${iso(pending.at)} (19 min); woke the lead (SUBMITTED)`]);
-    expect(answeredCache(f.state.dir)).toEqual([answered.id]);
-    expect(sent(world).filter((line) => line.includes("LEAD_OWNER_WAITING"))).toHaveLength(1);
-    expect(await watchTick({ ...deps, clock: fakeClock(at + 21 * 60_000) })).toEqual([]);
   } finally { f.state.done(); }
 });

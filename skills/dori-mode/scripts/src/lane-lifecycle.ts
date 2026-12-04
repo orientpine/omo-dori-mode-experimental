@@ -12,7 +12,7 @@ import type { HistoryEntry, Lane } from "./registry.ts";
 // sections are short (a read, a write, one pane close; a revive's start, seconds), so a busy lock is waited for in real time,
 // up to 240 s: longer than a revive holds it (its agent's start is waited for up to 3 minutes).
 // Each revive writes where a lane's session moved (review 6 of #535): a card answered while the old pane was gone keeps
-// that pane in answers.jsonl, often with no session (dori ask without --session), so the owner-waiting check finds the
+// that pane in answers.jsonl, often with no session (dori ask without --session), so answer reconciliation finds the
 // revived lane through this record, never through a card's metadata.
 export type PaneMove = { readonly key: string; readonly session: string; readonly from: string; readonly to: string; readonly at: string };
 const movesFile = (stateDir: string): string => join(stateDir, "revive", "moved.jsonl");

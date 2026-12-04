@@ -293,22 +293,18 @@ test("an unchanged herdr lead record gets its check time on each read, so the ne
   expect(readHerdrSessions(dir)["w1:p1"]?.at).not.toBe(old);
 });
 
-test("a herdr lead revived after leadReviveMin tells the owner once, as an aoe lead does", async () => {
+test("a herdr lead is revived in the recorded conversation after leadReviveMin", async () => {
   recordHerdrSession(dir, "w1:p1", { session: "11111111-2222-4333-8444-555555555555", cwd: dir, at: new Date(0).toISOString() });
   world.panes = [{ pane_id: "w1:p1", workspace_id: "w1", cwd: dir }];
   world.herdrDead = ["w1:p1"];
-  const posts: string[] = [];
-  const inbox = join(dir, "inbox.jsonl");
-  await Bun.write(inbox, `${JSON.stringify({ ts: new Date(0).toISOString(), author_id: "owner", channel_id: "c1", content: "hi" })}\n`);
-  const at = (ms: number) => ({ ...omo({ leadPane: "w1:p1", leadReviveMin: 5 }), clock: fakeClock(ms), ownerInbox: { path: inbox, ownerId: "owner", ownerChannel: "c1" }, postOwner: async (_c: string, t: string) => (posts.push(t), "m1") });
+  const at = (ms: number) => ({ ...omo({ leadPane: "w1:p1", leadReviveMin: 5 }), clock: fakeClock(ms) });
   expect((await leadDownTick(at(0)))[0]).toStartWith("LEAD_DOWN w1:p1 no live herdr agent");
   // herdr starts omo again during the revive (its pane answers as live from the next process-info)
   const run = at(6 * 60_000).run;
   const deps = { ...at(6 * 60_000), run: async (argv: readonly string[], o?: Parameters<Runner>[1]) => { if (argv[2] === "run") world.herdrDead = []; return run(argv, o); } };
   const lines = await leadDownTick(deps);
-  expect(lines[0]).toStartWith("LEAD_REVIVE_STARTED w1:p1");
-  expect(lines.some((l) => l.startsWith("LEAD_DOWN_NOTICE w1:p1 POSTED"))).toBe(true);
-  expect(posts).toHaveLength(1);
+  expect(lines).toEqual([`LEAD_REVIVE_STARTED w1:p1 down since ${new Date(0).toISOString()}; REVIVE_OK w1:p1 session 11111111-2222-4333-8444-555555555555 (prompt submitted) (1/3)`]);
+  expect(world.herdrDead).toEqual([]);
 });
 
 test("a revive is OK only once an agent runs and draws its own prompt: a ❯ left by the ended agent is no sign, and agentCommand's options stay", async () => {

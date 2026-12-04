@@ -109,7 +109,6 @@ test("a lane whose omo stays stopped reads as stopped once, the lead's own too; 
   expect(await tick(T0 + 30 * S)).toEqual([
     "LANE_SUSPENDED lead lead:p1: agent 300 background (state S, tty foreground group 100, its group 300); its screen is stale, so it reads as stopped, not busy",
     "LEAD_RESUME_FAIL lead:p1 no empty shell prompt under its Stopped line, so nothing was typed; type fg in lead:p1 by hand",
-    "LEAD_RESUME_NOTICE lead:p1 NOT_POSTED no bot token",
     "LANE_SUSPENDED handover-simplify aoe_hs_aaaa1111: agent 200 stopped (state T, tty foreground group 200, its group 200); its screen is stale, so it reads as stopped, not busy",
   ]);
   // nothing goes to the lead's pane and no key or signal reaches any pane

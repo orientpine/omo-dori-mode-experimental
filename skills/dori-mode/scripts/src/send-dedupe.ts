@@ -215,8 +215,7 @@ export const answeredBy = (dir: string, message: Post & { readonly place?: strin
 };
 
 // A post that does not go through sendOnce (a `dori ask` card) is recorded the same way, once Discord returned its id, so
-// answeredBy counts it as a later post in its place or a reply (2026-11-11: ZzangDori answered the owner's "이제 이 스레드랑
-// 레인 닫아도 돼?" with card Q545 in that thread, and LEAD_OWNER_WAITING still woke it 10 minutes later).
+// answeredBy counts it as a later post in its place or a reply.
 export const notePosted = (dir: string, place: string, id: string, opts: { readonly now?: () => number; readonly replyTo?: string | undefined } = {}): void => {
   const at = (opts.now ?? Date.now)(), key = sendKey([place, "posted", id]);
   mkdirSync(dir, { recursive: true });

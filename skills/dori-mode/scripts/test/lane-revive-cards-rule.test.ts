@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { type FlowDeps, watchTick } from "../src/done-flow.ts";
+import type { FlowDeps } from "../src/done-flow.ts";
 import { recordMove } from "../src/lane-lifecycle.ts";
 import { reviveTarget } from "../src/lane-revive.ts";
 import { QuestionStore } from "../src/messenger/discord-cards.ts";
-import { readAnswerHistory } from "../src/missed-answers.ts";
-import { sessionDirFor } from "../src/session-id.ts";
+import { readAnswerHistory, reconcileRows } from "../src/missed-answers.ts";
+import { procTable, sessionDirFor } from "../src/session-id.ts";
 import { depsFor, fakeClock, newWorld, sent, withState } from "./fakes.ts";
 import { laneOf, reviveRig, SESSION, T0 } from "./lane-revive-rig.ts";
 
@@ -77,7 +77,8 @@ const reconcile = async (doubt: Doubt, direct = false): Promise<string[]> => {
   writeFileSync(oldPath, log(old, t - 2 * min, reader === old));
   // a newer same-title log exists only after a /clear
   if (cleared) writeFileSync(currentPath, log(current, t + 2 * min, reader === current));
-  writeFileSync(join(leadDir, `2026-01-01T12-02-00-000Z_${leadId}.jsonl`), `${JSON.stringify({ type: "session", id: leadId, cwd: leadCwd, timestamp: iso(t + 2 * min) })}\n${JSON.stringify({ type: "session_info", name: "Dori" })}\n`);
+  const leadPath = join(leadDir, `2026-01-01T12-02-00-000Z_${leadId}.jsonl`);
+  writeFileSync(leadPath, `${JSON.stringify({ type: "session", id: leadId, cwd: leadCwd, timestamp: iso(t + 2 * min) })}\n${JSON.stringify({ type: "session_info", name: "Dori" })}\n`);
   utimesSync(oldPath, new Date(t + 500), new Date(t + 500));
   if (cleared) utimesSync(currentPath, new Date(t + 2 * min), new Date(t + 2 * min));
   const world = newWorld();
@@ -86,22 +87,21 @@ const reconcile = async (doubt: Doubt, direct = false): Promise<string[]> => {
   world.screen = "❯ \n Claude │ pool\n(OmO) mem:repo just now ◉ watching inbox";
   world.agentStart = new Date(t - 2 * min).toUTCString();
   world.ps = `10 1 /bin/bash\n11 10 /x/senpi/dist/bundle/cli.js --session-id ${leadId}\n20 1 /bin/bash\n21 20 /x/senpi/dist/bundle/cli.js --session-id ${old}\n22 21 /bin/sleep 100\n`;
-  const inbox = join(state.dir, "inbox.jsonl");
-  writeFileSync(inbox, [delivered, pending, ...thirdRow].map((row) => JSON.stringify(row)).join("\n"));
-  const base = depsFor(world, fakeClock(t + 20 * min), state.dir, { backend: "aoe", leadPane: lead, sessionsDir, leadInboxMin: 0 });
+  const base = depsFor(world, fakeClock(t + 20 * min), state.dir, { backend: "aoe", leadPane: lead, sessionsDir });
   const run: FlowDeps["run"] = async (argv, opts) =>
     argv[0] === "tmux" && argv[1] === "display-message" && argv.some((a) => a.includes(pane)) ? { code: 0, out: "20", err: "" }
     : argv[0] === "ps" && argv[1] === "eww" && argv.at(-1) === "22" ? { code: 0, out: `/bin/sleep 100 PI_SESSION_ID=${named} PI_SESSION_FILE=${named === old ? oldPath : currentPath}`, err: "" }
     : base.run(argv, opts);
   await base.registry.write({ key: "asking", title: "Asking", thread: "none", pane, session: old, cwd, brief: "/brief", done: "merged acme/app#1", status: "paused", openedAt: iso(t - 2 * min) });
   recordMove(state.dir, { key: "asking", session: old, from: gone, to: doubt === "broken" ? "aoe_Other_33334444" : pane, at: iso(t + 500) });
-  const out = await watchTick({ ...base, run, readGoal: async () => ({ status: "active" }), ownerInbox: { path: inbox, ownerId: owner, ownerChannel: "C" }, answeredCards: () => store.all(), answerHistory: () => readAnswerHistory(store.answersFile) });
-  const answered = existsSync(join(state.dir, "lead-answered.json")) ? (JSON.parse(readFileSync(join(state.dir, "lead-answered.json"), "utf8")) as string[]) : [];
-  return [...out.map((l) => l.replace(/, oldest .*/, "")), ...answered];
+  const rows = [delivered, pending, ...thirdRow].map((r) => ({ ...r, at: Date.parse(r.ts), channel: r.channel_id }));
+  const deps = { ...base, run, answerHistory: () => readAnswerHistory(store.answersFile) };
+  const result = await reconcileRows({ rows, cards: store.all(), lead: { pane: lead, path: leadPath, title: "Dori" }, sessions: world.aoe, table: await procTable(run), deps });
+  return result.waiting.map((r) => r.id);
 };
 
 test("a proven chain on one session counts the answer the revived pane's session read as delivered", async () => {
-  expect(await reconcile("none")).toEqual(["LEAD_OWNER_WAITING aoe_Dori_0a1b2c3d 1 owner message(s)", "answer-delivered"]);
+  expect(await reconcile("none")).toEqual(["answer-pending"]);
 });
 
 test.each<[string, Doubt]>([
@@ -110,11 +110,11 @@ test.each<[string, Doubt]>([
   ["a card with no session", "no-session"],
   ["a move record that does not reach the lane's pane", "broken"],
 ])("on doubt (%s) the answer is not taken as delivered: it stays waiting for the lead", async (_name, doubt) => {
-  expect(await reconcile(doubt)).toEqual(["LEAD_OWNER_WAITING aoe_Dori_0a1b2c3d 2 owner message(s)"]);
+  expect(await reconcile(doubt)).toEqual(["answer-delivered", "answer-pending"]);
 });
 
 test("a doubtful forwarded answer leaves the revived pane's own transcript as it is for a card asked there", async () => {
   // Given / When: after a /clear the children still name, one card asked from the gone pane (forwarded, then doubt) and one asked from the revived pane itself
   // Then: the gone pane's two wait; the revived pane's own answer counts as read there
-  expect(await reconcile("stale-env", true)).toEqual(["LEAD_OWNER_WAITING aoe_Dori_0a1b2c3d 2 owner message(s)", "answer-third"]);
+  expect(await reconcile("stale-env", true)).toEqual(["answer-delivered", "answer-pending"]);
 });
