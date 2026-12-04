@@ -144,8 +144,8 @@ Every key is optional; the full list with defaults and what reads each one is in
 | `defaultCwd` | this Dori's working directory | Where lanes start; also how `instances` recognises this Dori's directory |
 | `directives.local` | `~/Documents/<dori>/directives.json`, or empty | The host's own directive ledger: the owner's directives for this host and its repos, with links to his messages; `dori launch` reads it with the fork's `references/directives.json` (see SKILL.md). Never commit it to the fork |
 | `launchEnv` | `{"CUDA_VISIBLE_DEVICES": ""}` on a host whose GPU trains, else `{}` | Variables every lane session starts with: the GPU hidden from lanes and all they start; a lane launched with `--use-gpu` (or `dori set-gpu <key> on`) starts without them |
-| `watchLog`, `scorecard.lanesLog` | this Dori's lanes log | Sweep lines, update results, the nudges `dori signals` counts |
-| `scorecard.leadSessions` | this Dori's folder under `~/.omo/agent/sessions/` | Its files are filtered by the lead's session ids in `<stateDir>/handover/*.json` (`from.session` and `to.session`, including the persisted current lead); no known ids: the whole folder. This filtering also applies to signals and repeat-check's lead files. |
+| `watchLog`, `scorecard.lanesLog` | this Dori's lanes log | Sweep lines, update results, the nudges |
+| `scorecard.leadSessions` | this Dori's folder under `~/.omo/agent/sessions/` | Its files are filtered by the lead's session ids in `<stateDir>/handover/*.json` (`from.session` and `to.session`, including the persisted current lead); no known ids: the whole folder. |
 | `hooks.threadReply`, `hooks.threadDone` | `dori thread reply\|done` as in the template | A lane's close summary and done mark in the owner's thread |
 | `hooks.transcribe` | absolute path of `transcribe.sh` | Voice notes |
 | `discord.botId` | this Dori's bot user id (the template ships it empty: no check until you set it) | Discord writes refuse another bot's token (`DISCORD_BOT_MISMATCH`) |
@@ -589,7 +589,7 @@ In the Dori's own session, arm these as persistent monitors (`references/setup.m
 |---|---|---|
 | owner messages and answers | `tail -n 0 -F ~/.dori/state/discord/inbox.jsonl` | `^\{` |
 | sessions waiting on a human | `tail -n 0 -F ~/.dori/state/session-events.jsonl` | `^\{` |
-| lane sweeps | `tail -n 0 -F ~/.dori/dori-lanes.log` | `LANE_\|DEAD_PANE\|HOST_GUARD ALERT\|HOST_GUARD HEAVY_OUTSIDE\|NUDGED\|LEAD-TOLD\|NO-REPORT\|FAIL\|STUCK\|INTENT_CHECK\|ROLLOVER_\|RESEARCH_NOT_STARTED\|NOT_SUBMITTED\|SAME_FIX` |
+| lane sweeps | `tail -n 0 -F ~/.dori/dori-lanes.log` | `LANE_\|DEAD_PANE\|HOST_GUARD ALERT\|HOST_GUARD HEAVY_OUTSIDE\|NUDGED\|LEAD-TOLD\|NO-REPORT\|FAIL\|ROLLOVER_\|NOT_SUBMITTED` |
 | listener health | `tail -n 0 -F ~/.dori/inbound.log ~/.dori/session-watch.log` | `FATAL\|_FAIL\|SESSION-WATCH-FAIL` |
 | KakaoTalk (only with `DORI_KAKAO_SELF_ID`) | `PATH=/absolute/node/bin:$PATH bun <fork>/skills/dori-mode/setups/discord-aoe/kakao-watch.ts` | `KAKAO_(MSG\|NEW_ROOM\|WATCH_OFF\|AUTH_EXPIRED\|[A-Z_]*FAIL)` |
 | Slack as a bot (only with `DORI_SLACK_APP_TOKEN`, or `--wait` until it is set) | `bun <fork>/skills/dori-mode/setups/discord-aoe/slack-watch.ts --wait` | `SLACK_(MSG\|WATCH_OFF\|WATCH_READY\|[A-Z_]*FAIL)` |

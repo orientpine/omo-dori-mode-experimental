@@ -1,22 +1,10 @@
 import type { ArgvTemplate } from "./config-types.ts";
 
-// The stuck ladder (dori fix-attempt, freshness): one count per metric, the failed attempts since the last PASS or
-// --improved, the larger of the tagged count (fix tags, dori fix-attempt) and the inferred one (untagged reports, commits,
-// tree). Rung 2 from hypothesesAt attempts: competing hypotheses with cheap tests before the next patch. Rung 3 from
-// researchAt attempts: ulw research and a dori challenge of the next plan, in the same session, no rollover. Rung 4: a
-// failure after rung 3, the same hypothesis fixatedAfter times, or an intent-check finding that comes back: the lead may
-// roll the lane over. rereadText ({key}, {brief}, {finding}) goes to a lane whose report broke the owner's words, only when
-// the lead confirms it with dori intent-check <key> --reread.
-export type Stuck = { readonly hypothesesAt: number; readonly researchAt: number; readonly fixatedAfter: number; readonly rereadText: string };
-
-// Reviewer models of another family for dori challenge and dori intent-check, in order (best GPT, Claude, Grok, then a
-// second model of each family). Each command takes the first callable one of another family than the lane's.
-// allowSameFamily: dori challenge (and challenge --check) also keeps a model of the lane's family (only the lane's own
-// model is skipped), so an account can have Claude Fable review a Claude Opus lane. intent-check,
-// the close summary and the rollover audit still take another family. first: the models id those four try first
-// (gpt-6.1-sol: on live Korean lane logs the cheaper gpt-6-luna misread a relayed order's scope); command: their argv
-// template ({model}, {prompt}, {system}); minutes: their time limit per call.
-export type Reviewers = { readonly models: readonly string[]; readonly allowSameFamily: boolean; readonly first: string; readonly command: ArgvTemplate; readonly minutes: number };
+// Reviewer models of another family than the lane's, in order (best GPT, Claude, Grok, then a second model of each
+// family): dori review (merge-gate), the close summary and the rollover audit each take the first callable one. first: the
+// models id the close summary and the rollover audit try first (gpt-6.1-sol: on live Korean lane logs the cheaper gpt-6-luna
+// misread a relayed order's scope); command: their argv template ({model}, {prompt}, {system}); minutes: their time limit per call.
+export type Reviewers = { readonly models: readonly string[]; readonly first: string; readonly command: ArgvTemplate; readonly minutes: number };
 
 // dori review / dori merge (src/merge-gate.ts). repos: "<owner>/<repo>" -> ISO time; claim-done refuses a lane whose done
 // signal names a PR of that repo merged at or after that time without dori merge (empty: no repo is checked). testCommand
@@ -25,8 +13,8 @@ export type Reviewers = { readonly models: readonly string[]; readonly allowSame
 export type MergeGate = { readonly repos: Readonly<Record<string, string>>; readonly identities: Readonly<Record<string, { readonly name: string; readonly email: string }>>; readonly testCommand: readonly string[]; readonly testDir: string; readonly testMinutes: number };
 
 // What the removed dori scorecard shared with other commands (owner Q740, 2026-12-04): timeZone (state-git times, the
-// daily compaction rows, the weekly handover audit summary), the lead's session folder and the lanes log that dori signals,
-// intent-check and skill-check read, and the pattern of a lead message to a lane.
+// daily compaction rows, the weekly handover audit summary), the lead's session folder and the lanes log that skill-check
+// reads, and the pattern of a lead message to a lane.
 export type Scorecard = {
   readonly timeZone: string;
   readonly lanesLog: string;
@@ -34,71 +22,17 @@ export type Scorecard = {
   readonly leadSendPattern: string;
 };
 
-// dori signals: the failure record of earlier lanes. launchLanes caps how many lanes the "Past signals" section of a new
-// brief lists. A report or lead message matching numberedAttemptPattern (group 1 = the attempt number) is a numbered fix
-// attempt; one matching rootCausePattern after the first attempt is the switch to a root-cause hunt.
-export type Signals = { readonly launchLanes: number; readonly numberedAttemptPattern: string; readonly rootCausePattern: string };
-
-// Exploration when a lane is stuck (dori fix-attempt, tree, challenge, fork-explore, research-hint).
-// minHypotheses: competing hypotheses, each with a cheap discriminating test, that rung 2 of the stuck ladder asks for.
-// researchText goes to the lane at rung 3 when sendResearchToLane is on ({question}, {n}, {metric}, {key}). It must start
-// with "ulw research " (RESEARCH_PREFIX): omo attaches its ulw-research skill only to typed input that names it, and not
-// when the text starts with a [TAG]. researchVerifyMin: how long after sending the lane's session log may take to show the
-// skill pointer and a read of its SKILL.md before RESEARCH_NOT_STARTED.
-// Before a review each reviewers.models id is checked against modelsCommand (the host's models) and authCommand
-// ({provider}: is it logged in); an id the host cannot call is skipped or moved to a logged-in provider of the same model.
-// challengeCommand / branchCommand: argv templates ({model}, {prompt}, and {system}, the reviewer's system prompt, for
-// challengeCommand); branchMinutes: time limit per fork-explore branch.
+// The reviewer runs of dori review (merge-gate.ts). Before a review each reviewers.models id is checked against
+// modelsCommand (the host's models) and authCommand ({provider}: is it logged in); an id the host cannot call is skipped or
+// moved to a logged-in provider of the same model. challengeCommand: the reviewer's argv template ({model}, {prompt},
+// {system}); challengeMinutes: its time limit. The names stay from the removed dori challenge (owner Q740), so configs keep working.
 export type Explore = {
-  readonly minHypotheses: number;
-  readonly sendResearchToLane: boolean;
-  readonly researchText: string;
-  readonly researchVerifyMin: number;
-  readonly treeLines: number;
   readonly modelsCommand: ArgvTemplate;
   readonly authCommand: ArgvTemplate;
   readonly challengeCommand: ArgvTemplate;
   readonly challengeMinutes: number;
-  readonly branchCommand: ArgvTemplate;
-  readonly branchMinutes: number;
 };
 
-// Signals that need no tag from the lane: the inferred count of the stuck ladder (and what dori intent-check reads). The inferred count is
-// the cycles of "a gate line failed, then a new attempt targets it" on one metric; repeatGapMin: attempts on one
-// metric closer than this are one attempt told twice. failPattern / passPattern: a gate line's verdict; verdictPattern: a
-// prescription's verdict (fails every known metric the text names); inferAttemptPattern: a new attempt (a prescription, an
-// adjustment, a patch; "시작"/"반영" alone are not, they also start evals and record decisions);
-// prescriptionPattern: words that make it an attempt even when the text also reads as a diagnosis (diagnosticPattern).
-// aliases: metric names that mean the same gate ({ "교착": ["deadlock"] }); the key is the name shown. conditionWords: names
-// of conditions a report breaks results down by (soil, seed, depth, cell: "교착 113(양토 1.0 61 ...)"), never a metric.
-// discriminationPattern: a report or tree entry that tells hypotheses apart (dori tree H.., 가설 판별); when it makes no new
-// attempt itself (its result changed the next action), the next attempt on a metric it investigated is not a repeat; one that
-// prescribes again in the same report counts as an attempt. targetScope: an
-// attempt targets a metric named in the same "sentence" (the default: reports name the target a few words from the prescription)
-// or the same "clause" (between commas: quieter, misses more).
-// intentCheck: what dori intent-check's reviewer reads: reports (the newest reports it reads at least), maxReports (at
-// most this many of the reports since the last check, all of them up to that), relays (how many owner [LEAD] relays it
-// reads, and how many of the owner's decisions in the lane's thread: card answers, his messages).
-export type IntentCheck = {
-  readonly reports: number;
-  readonly maxReports: number;
-  readonly relays: number;
-};
-
-export type AutoSignals = {
-  readonly repeatGapMin: number;
-  readonly failPattern: string;
-  readonly passPattern: string;
-  readonly verdictPattern: string;
-  readonly inferAttemptPattern: string;
-  readonly prescriptionPattern: string;
-  readonly diagnosticPattern: string;
-  readonly aliases: Readonly<Record<string, readonly string[]>>;
-  readonly conditionWords: readonly string[];
-  readonly discriminationPattern: string;
-  readonly targetScope: "clause" | "sentence";
-  readonly intentCheck: IntentCheck;
-};
 
 // dori handover: switch the lead to a new agent session. prompt starts the first message of the new session (the note's
 // path follows); title names it (empty: the old title plus MMDDhhmm); model (empty: defaultModel); services are the user
@@ -111,11 +45,10 @@ export type AutoSignals = {
 // Rollover (moving a session to a new one): readyMin is how long a lane's `dori handover ready` mark stays valid. lane* and
 // lead* are the thresholds at which freshness says a rollover is due (ROLLOVER_DUE): context use in percent (status line),
 // compactions in the session log, hours since the session began, thousands of tokens still held after the last compaction
-// (*AfterCompactK); 0 turns one off. A stuck lane is due at rung 4 of the
-// stuck ladder (stuck.*). Nothing switches on a threshold: the lead decides (dori rollover-propose prints proposalText
+// (*AfterCompactK); 0 turns one off. Nothing switches on a threshold: the lead decides (dori rollover-propose prints proposalText
 // for the lead and logs it), runs the handover with --approved-by lead:<reason and signal>, and the handover tells the
 // owner afterwards and logs that message's id. autoRolloverLanes / autoRolloverLead let freshness start it on a measured
-// threshold or at rung 4 of the stuck ladder without asking; off until the owner decides from dori rollover-stats. An
+// threshold without asking; off until the owner decides from dori rollover-stats. An
 // automatic lane start waits up to autoWaitMin minutes for the lane's turn to end and moves it at that idle moment; a lane
 // that stays busy, or runs a chain that would die, is asked to reach a safe point first (again after autoRetryMin), and
 // the move starts again once it is idle or marked ready. There is no last try: a move that failed is started again after

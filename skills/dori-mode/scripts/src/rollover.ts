@@ -14,7 +14,7 @@ import { flat } from "./restatement.ts";
 import { parseWatchLine } from "./watch-log.ts";
 import type { Runner } from "./run.ts";
 
-// stuck: the highest rung of the stuck ladder the lane reached in its current session (rung 4 makes a rollover due);
+// stuck: the highest rung of the stuck ladder a lane reached, written by versions before owner Q740 removed the ladder;
 // repeats: written by older versions (the most attempts of one same fix), still shown by rollover-stats
 // compactionStuck: how often the engine's "compaction did not complete" error stands on the session's screen, set only
 // when that error is the last thing above its input box (lane-handover.ts compactionStuckOn): it can take no turn at all.
@@ -152,8 +152,8 @@ export const crossed = (s: Signals, h: Limits): string[] => [
   ...(h.ageH > 0 && s.ageH !== undefined && s.ageH >= h.ageH ? [`age ${s.ageH.toFixed(1)} h >= ${h.ageH} h`] : []),
 ];
 
-// The reasons a rollover is due: the measured thresholds crossed, and rung 4 of the stuck ladder.
-export const dueReasons = (s: Signals, h: Limits): string[] => [...crossed(s, h), ...(s.stuck && s.stuck.rung >= 4 ? [`stuck rung 4 on ${JSON.stringify(s.stuck.metric)} (${s.stuck.n} attempts)`] : [])];
+// The reasons a rollover is due: the measured thresholds crossed.
+export const dueReasons = (s: Signals, h: Limits): string[] => crossed(s, h);
 
 // The lane's current session began when it moved to its pane (a handover) or, before any move, when it opened.
 export const sessionStart = (lane: Lane): string => lane.history?.findLast((h) => h.note.startsWith("pane moved") && h.note.includes(`-> ${lane.pane} `))?.at ?? lane.openedAt ?? "";
@@ -438,10 +438,9 @@ export const approvalProblem = (ref: string | undefined, card: (id: string) => Q
 
 // A lead's approval names the signal behind the decision; the signal is measured, so it is read from the records instead of
 // typed (owner Q475: 17 of 81 refused handovers were the approval's wording, each typed again within a minute): the
-// lane's top stuck rung, the threshold freshness saw crossed in this session (ROLLOVER_DUE), or the last rollover
+// threshold freshness saw crossed in this session (ROLLOVER_DUE), or the last rollover
 // proposal for this session. The lead still decides and gives the reason; nothing measured, nothing filled.
-export const measuredSignal = (o: { readonly pane: string; readonly stuck?: { readonly metric: string; readonly n: number; readonly rung: number } | undefined; readonly due?: { readonly pane: string; readonly crossed: readonly string[] } | undefined; readonly proposal?: Extract<RolloverEntry, { kind: "proposal" }> | undefined }): string | undefined => {
-  if (o.stuck && o.stuck.rung >= 1) return `STUCK rung ${o.stuck.rung} on ${o.stuck.metric} (${o.stuck.n} failed attempts)`;
+export const measuredSignal = (o: { readonly pane: string; readonly due?: { readonly pane: string; readonly crossed: readonly string[] } | undefined; readonly proposal?: Extract<RolloverEntry, { kind: "proposal" }> | undefined }): string | undefined => {
   if (o.due?.pane === o.pane && o.due.crossed.length) return o.due.crossed.join(", ");
   if (o.proposal?.pane === o.pane && o.proposal.crossed.length) return o.proposal.crossed.join(", ");
   return undefined;

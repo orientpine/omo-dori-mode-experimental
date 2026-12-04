@@ -22,10 +22,8 @@ export type LaunchInput = {
   readonly tags?: readonly string[];
   // launch without the LAUNCH_DONE_WEAK warning
   readonly doneWeakOk?: boolean;
-  // the owner's goal in their own words, kept in the registry for dori intent-check
+  // the owner's goal in their own words, shown in the thread's first message (discord.laneStartText {goal})
   readonly goal?: string | undefined;
-  // big steps the lane must put through dori challenge first
-  readonly challengeBefore?: readonly string[];
   // the lane needs the GPU: its sessions start without config launchEnv
   readonly useGpu?: boolean;
   // started by the backlog pass (dori backlog), the only launch that may use a "bl-" key

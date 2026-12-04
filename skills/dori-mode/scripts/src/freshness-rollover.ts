@@ -51,8 +51,7 @@ export const leadDueFile = (stateDir: string): string => join(stateDir, "handove
 
 // A session past a measured threshold (context, compactions, age) is due for a rollover. Freshness says so once per pane
 // and only suggests: the lead decides and runs the handover with --approved-by lead:<reason and signal>, unless the owner
-// turned the auto key on. A stuck lane's rollover point is rung 4 of the stuck ladder, which has its own STUCK line.
-// With the auto key on, rung 4 of the stuck ladder is a reason too, and a session still in the same pane is started again
+// turned the auto key on. With the auto key on, a session still in the same pane is started again
 // from what the last automatic run left in the rollover log, never on a fixed clock and never given up: a lane that stayed
 // busy is asked to reach a safe point and started again at once (the run waits for its idle moment); a lane whose chain or
 // eval cell would die, or whose background tasks still run, is asked, and started again when it marks ready, when those
@@ -60,14 +59,14 @@ export const leadDueFile = (stateDir: string): string => join(stateDir, "handove
 // move that failed is started again after autoRetryMin, doubling while failures go on (up to 8 times). Only a training or
 // eval chain stops it: the lead moves that lane (the owner's rule). A refusal goes to the watch log only
 // (HANDOVER_REFUSED); the owner hears of a move that happened.
-export const rolloverDue = async (deps: FlowDeps, hooks: RolloverHooks, who: Who, key: string, pane: string, model: string, seen: RolloverDue | undefined, stuck: Signals["stuck"], save: (due: RolloverDue) => Promise<void>): Promise<SweepAct[]> => {
+export const rolloverDue = async (deps: FlowDeps, hooks: RolloverHooks, who: Who, key: string, pane: string, model: string, seen: RolloverDue | undefined, save: (due: RolloverDue) => Promise<void>): Promise<SweepAct[]> => {
   const h = deps.config.handover;
   if (!omoSession(deps.config)) return [];
   const auto = (who === "lane" ? h.autoRolloverLanes : h.autoRolloverLead) ? hooks.auto : undefined;
   const limits = limitsFor(who, h);
   const reasons = async (): Promise<string[]> => {
     const signals: Signals = await hooks.signals(pane, model).catch(() => ({}));
-    return auto ? dueReasons({ ...signals, ...(stuck ? { stuck } : {}) }, limits) : crossed(signals, limits);
+    return auto ? dueReasons(signals, limits) : crossed(signals, limits);
   };
   const now = deps.clock.now();
   const at = new Date(now).toISOString();

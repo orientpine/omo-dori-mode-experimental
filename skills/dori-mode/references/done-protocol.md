@@ -15,7 +15,7 @@ The evidence is for the lead; the summary is what the owner reads in your work t
 
 The key is in your brief's lane footer. If you leave it out, the lane registered for your pane is used.
 
-If your lane was moved to a new session because it was stuck (rung 4 of the stuck ladder), add one line on what you did differently after the move: `--rollover-outcome "<what changed, and whether that solved it>"`, plus `--rollover-unresolved` when the move did not solve it and you finished another way. Without it the claim is refused once (`ROLLOVER_OUTCOME_MISSING`, nothing recorded); claim again with the line.
+If your lane was moved to a new session because it was stuck, add one line on what you did differently after the move: `--rollover-outcome "<what changed, and whether that solved it>"`, plus `--rollover-unresolved` when the move did not solve it and you finished another way. Without it the claim is refused once (`ROLLOVER_OUTCOME_MISSING`, nothing recorded); claim again with the line.
 
 ## What happens next
 
@@ -37,10 +37,9 @@ Before you claim, put each thing where it belongs, once: a standing instruction 
 - A blocker, an impossible task or an ambiguous request is a fine report: `[REPORT] <key> | blocker | <one plain line: what blocks and what you need>`, with what you tried and the evidence on the lines below. Say it plainly instead of retrying or claiming done.
 - Cap your retries: after two or three failed attempts at the same step, report a blocker.
 - Evidence is the real thing: the real screen, the real call, the real output, with a capture, output or file path for [끝난 상태] and for each QA item. A passing test suite alone does not show the result works; keep the repository's tests green as well, and for a code change show with a mutation that they catch the bug.
-- Step 6 of the brief (back to a new plan until [끝난 상태] holds) does not reset the retry cap or the stuck ladder: they count failed attempts per metric, whatever the plan.
+- Step 6 of the brief (back to a new plan until [끝난 상태] holds) does not reset the retry cap: it counts failed attempts, whatever the plan.
 - Inside your brief's [넘으면 안 되는 선], proceed without asking: plan approval is given in advance. Report a `| question |` only to cross a line or for a choice only the owner can make.
-- Tag a report that is a fix attempt for a failing check or metric with `(fix: <metric> / <hypothesis>)`. The lead's stuck ladder counts failed attempts on one metric (untagged ones too): at the 2nd, competing hypotheses before the next patch; at the 3rd you get ulw research and a challenge of your next plan; with one hypothesis tried 3 times after you branched, or a failure after the research, the lead may move you to a new session. Stop patching, reproduce the failure and read the logs for the root cause.
-- If your brief has a "Past signals" section, read it before you plan: it lists what earlier lanes in the same repo or topic tried and what failed. Don't repeat a fix listed there without a new reason.
+- When a fix for a failing check or metric fails again, stop patching, reproduce the failure and read the logs for the root cause.
 - When you make or change a yardstick (a metric, a threshold, a check), write one line on how it could get better while the real goal gets worse.
 
 ## If the Dori objects, or a check fails

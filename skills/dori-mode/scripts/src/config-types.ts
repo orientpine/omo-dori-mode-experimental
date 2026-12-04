@@ -4,7 +4,7 @@ import type { StateGitSettings } from "./state-git.ts";
 import type { SupervisionSettings } from "./supervision.ts";
 import type { HeavyQueue } from "./config-heavy.ts";
 import type { DiscordWords } from "./config-discord.ts";
-import type { Stuck, Reviewers, MergeGate, Scorecard, Signals, Explore, AutoSignals, Handover, BacklogSettings } from "./config-workflow-types.ts";
+import type { Reviewers, MergeGate, Scorecard, Explore, Handover, BacklogSettings } from "./config-workflow-types.ts";
 
 export type UpdateService = {
   readonly unit: string;
@@ -111,13 +111,10 @@ export type DoriConfig = {
   readonly guard: GuardThresholds;
   readonly hooks: Hooks;
   readonly discord: DiscordWords;
-  readonly stuck: Stuck;
   readonly reviewers: Reviewers;
   readonly mergeGate: MergeGate;
   readonly scorecard: Scorecard;
-  readonly signals: Signals;
   readonly explore: Explore;
-  readonly autoSignals: AutoSignals;
   readonly handover: Handover;
   // dori launch --thread new: related open threads shown first (src/related-thread.ts)
   readonly related: RelatedSettings;

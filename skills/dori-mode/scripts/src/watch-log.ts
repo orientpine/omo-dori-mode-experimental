@@ -5,7 +5,7 @@ import type { Clock } from "./run.ts";
 export type WatchEvent = { readonly source: string; readonly line: string };
 
 // One watch-log line, "<iso> <source> <KIND> <key> <detail>", read back: the only parser of this format (scorecard,
-// dori signals and rollover-stats count from it). Undefined for a line that does not start with a time.
+// rollover-stats counts from it). Undefined for a line that does not start with a time.
 export type WatchLine = { readonly at: string; readonly source: string; readonly kind: string; readonly key: string; readonly detail: string };
 
 export const parseWatchLine = (line: string): WatchLine | undefined => {

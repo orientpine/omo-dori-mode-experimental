@@ -1,5 +1,7 @@
-import { isAbsolute, join } from "node:path";
-import { laneSessionFiles } from "./auto-signals.ts";
+import { readdirSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
+import { type DoriConfig, expandHome } from "./config.ts";
+import { sessionDirFor } from "./session-id.ts";
 import { laneSessionFile } from "./compaction-keep.ts";
 import { leadText } from "./directives.ts";
 import type { FlowDeps } from "./done-flow.ts";
@@ -7,6 +9,20 @@ import { leadSessionFiles, leadSessionIds } from "./lead-sessions.ts";
 import type { Lane } from "./registry.ts";
 import { skillRead } from "./skill-read.ts";
 import { watchLog } from "./watch-log.ts";
+
+const jsonl = (dir: string): string[] => {
+  try {
+    return readdirSync(dir).filter((n) => n.endsWith(".jsonl")).map((n) => join(dir, n));
+  } catch {
+    return [];
+  }
+};
+
+// the lane's own session files (its cwd's session folder) and the lead's (scorecard.leadSessions)
+export const laneSessionFiles = (config: Pick<DoriConfig, "sessionsDir" | "defaultCwd" | "scorecard" | "stateDir">, lane: Pick<Lane, "cwd">): string[] => {
+  const cwd = resolve(expandHome(lane.cwd ?? config.defaultCwd));
+  return [...new Set([...jsonl(sessionDirFor(config.sessionsDir, cwd)), ...leadSessionFiles(config.scorecard.leadSessions, config.stateDir)])];
+};
 
 type Block = { type?: string; name?: string; arguments?: unknown; text?: string };
 type Entry = { type?: string; id?: string; customType?: string; timestamp?: string; message?: { role?: string; content?: string | Block[] } };

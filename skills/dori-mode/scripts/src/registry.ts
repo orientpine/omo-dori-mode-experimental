@@ -36,20 +36,9 @@ export type Claim = { readonly at: string; readonly evidence: string; readonly e
 export type ThreadPost = { readonly id: string; readonly at: string; readonly text: string };
 export type Objection = { readonly at: string; readonly reasons: readonly string[] };
 export type HistoryEntry = { readonly at: string; readonly status: LaneStatus; readonly note: string };
-// one fix attempt on a failing metric, from a tagged [REPORT] or from the lead (dori fix-attempt)
-// improved: the attempt before this one moved the metric, so the stuck count (dori fix-attempt --improved) starts again here
+// one fix attempt on a failing metric, recorded by the stuck ladder before owner Q740 removed it; the handover note still
+// lists the ones an older lane has
 export type FixAttempt = { readonly at: string; readonly metric: string; readonly hypothesis: string; readonly via: "report" | "lead"; readonly improved?: boolean };
-// a review of a lane's plan by another model family (dori challenge); file holds the review
-export type ChallengeRecord = { readonly at: string; readonly model: string; readonly plan: string; readonly file: string };
-// one dori fork-explore run: its saved result table
-export type ExplorationRecord = { readonly at: string; readonly metric: string; readonly branches: number; readonly file: string };
-// the last ulw research text sent to the lane: sentAt (ms) and probe (its start) find it in the lane's session log;
-// result is set once the check decided (RESEARCH_STARTED or RESEARCH_NOT_STARTED)
-// signal: the failed attempts on that metric when it was sent (the stuck count at rung 3)
-export type ResearchSent = { readonly at: string; readonly sentAt: number; readonly probe: string; readonly metric: string; readonly signal: number; readonly result?: "started" | "not-started" };
-// the rung one metric (or "@context", the intent check) reached on the stuck ladder, at count n, in the session of pane;
-// report: for "@context", the report the last finding rested on (one report moves the rung once)
-export type StuckMark = { readonly rung: number; readonly n: number; readonly at: string; readonly pane?: string; readonly report?: string };
 
 // live: every new signal read back live when it was set
 export type DoneChange = { readonly at: string; readonly from: string; readonly to: string; readonly reason: string; readonly live: boolean };
@@ -108,16 +97,12 @@ export type Lane = {
   readonly lastAutoReplyAt?: number;
   readonly lastReport?: string | undefined; readonly reportProtocol?: "jsonl-v1"; readonly lastJournalError?: string | undefined;
   readonly fixes?: readonly FixAttempt[];
-  // the owner's goal in their own words (dori launch --goal), and the lane's latest stated direction (dori intent-check)
+  // the owner's goal in their own words (dori launch --goal), and the direction dori intent-check recorded before owner Q740
+  // removed it (the handover note still shows an older lane's)
   readonly goal?: string | undefined;
   readonly direction?: { readonly at: string; readonly text: string; readonly next?: string | undefined } | undefined;
-  // big steps this lane must put through dori challenge first (dori launch --challenge-before)
-  readonly challengeBefore?: readonly string[];
   // the lane's sessions start without config launchEnv (dori launch|adopt --use-gpu, dori set-gpu): launch, handover, restart
   readonly useGpu?: boolean;
-  readonly challenges?: readonly ChallengeRecord[];
-  readonly explorations?: readonly ExplorationRecord[];
-  readonly research?: ResearchSent;
   readonly blocked?: string | undefined;
   readonly idleSince?: number | undefined;
   // the background jobs (kind:id) an idle lane waits on, as the last BG_WAITING line named them
@@ -128,16 +113,6 @@ export type Lane = {
   // session can get its own (auto: written by older versions, not read); autoAt and tries: the last automatic start in this
   // pane and how many there were, the safe-point request, failures in a row, leftToLead for a training or eval chain
   readonly rolloverDue?: RolloverDue;
-  // untagged repeats freshness inferred in the current session: cycles per metric (the inferred half of the stuck count) and
-  // when the reports last showed each metric PASS (the tagged half counts only attempts after that), and the count at the
-  // last --improved of a metric (baseline: only cycles after it count)
-  // cycles: when each counted cycle's attempt was made, per metric, so the ladder sees what the lane did after them
-  readonly inferred?: { readonly at: string; readonly counts: Readonly<Record<string, number>>; readonly cycles?: Readonly<Record<string, readonly string[]>>; readonly passedAt?: Readonly<Record<string, string>>; readonly baseline?: Readonly<Record<string, number>>; readonly lastEventAt?: string };
-  // the stuck ladder: the rung each metric reached, so each rung change alerts once
-  readonly stuck?: Readonly<Record<string, StuckMark>>;
-  // the last dori intent-check: when, up to which report, by which reviewer, what it found (finding: the first finding, for
-  // the re-read the lead may send)
-  readonly intentCheck?: { readonly at: string; readonly lastReportAt: string; readonly model: string; readonly kinds: readonly string[]; readonly finding?: string | undefined; readonly rereadAt?: string } | undefined;
   // lane caps of this lane over the config's (dori launch --wall-minutes/--token-limit/--cost-limit, dori caps), extra files
   // whose change counts as activity (launch --activity-path), and the last supervision failure freshness printed (once)
   readonly budget?: BudgetLimits;
@@ -179,15 +154,6 @@ export const withStatus = (lane: Lane, status: LaneStatus, note: string, at: str
   history: [...(lane.history ?? []), { at, status, note }],
 });
 
-// A lane recorded before 2026-11-02 keeps its last check under ownerCheck (the periodic owner check, removed then; dori
-// intent-check wrote there too): it is read as intentCheck, so a pending finding can still be re-read and a confirmed
-// re-read still makes the next finding rung 4. The old field is not written back.
-export type Recorded = Lane & { readonly ownerCheck?: Lane["intentCheck"] };
-const loaded = (raw: Recorded): Lane => {
-  const { ownerCheck: old, ...lane } = raw;
-  if (!old || lane.intentCheck) return upgradeLane(lane);
-  return upgradeLane({ ...lane, intentCheck: { at: old.at, lastReportAt: old.lastReportAt, model: old.model, kinds: old.kinds, ...(old.finding ? { finding: old.finding.replace(/^OWNER_CHECK /, "INTENT_CHECK ") } : {}), ...(old.rereadAt ? { rereadAt: old.rereadAt } : {}) } });
-};
 
 export class Registry {
   readonly dir: string;
@@ -201,7 +167,7 @@ export class Registry {
 
   async read(key: string): Promise<Lane | null> {
     const f = Bun.file(this.path(key));
-    return (await f.exists()) ? loaded((await f.json()) as Recorded) : null;
+    return (await f.exists()) ? upgradeLane((await f.json()) as Lane) : null;
   }
 
   // temp file + rename so a concurrent reader never sees a half-written lane
@@ -218,9 +184,9 @@ export class Registry {
     });
   }
 
-  async list(): Promise<Lane[]> { return listLanes(this.dir, loaded); }
+  async list(): Promise<Lane[]> { return listLanes(this.dir, upgradeLane); }
 
-  async scan(): Promise<{ lanes: Lane[]; unreadable: string[] }> { return scanLanes(this.dir, loaded); }
+  async scan(): Promise<{ lanes: Lane[]; unreadable: string[] }> { return scanLanes(this.dir, upgradeLane); }
 
   async open(): Promise<Lane[]> {
     return (await this.list()).filter((l) => statusOf(l) !== "closed");

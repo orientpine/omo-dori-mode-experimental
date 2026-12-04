@@ -1,8 +1,8 @@
 import { mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import type { Lane, Recorded } from "./registry.ts";
+import type { Lane } from "./registry.ts";
 
-type Loader = (raw: Recorded) => Lane;
+type Loader = (raw: Lane) => Lane;
 
 const files = (dir: string): string[] => {
   try {
@@ -16,7 +16,7 @@ const files = (dir: string): string[] => {
 export const listLanes = async (dir: string, load: Loader): Promise<Lane[]> => {
   mkdirSync(dir, { recursive: true });
   const lanes: Lane[] = [];
-  for (const f of files(dir)) lanes.push(load((await Bun.file(f).json()) as Recorded));
+  for (const f of files(dir)) lanes.push(load((await Bun.file(f).json()) as Lane));
   return lanes;
 };
 
@@ -27,7 +27,7 @@ export const scanLanes = async (dir: string, load: Loader): Promise<{ lanes: Lan
     try {
       const lane: unknown = await Bun.file(f).json();
       if (typeof lane !== "object" || lane === null || !("key" in lane) || typeof lane.key !== "string") throw new Error("not a lane record");
-      lanes.push(load(lane as Recorded));
+      lanes.push(load(lane as Lane));
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       unreadable.push(f);

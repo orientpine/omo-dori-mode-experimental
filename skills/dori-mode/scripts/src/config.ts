@@ -7,7 +7,7 @@ import type { ArgvTemplate, DoriConfig } from "./config-types.ts";
 import { defaultConfig } from "./config-defaults.ts";
 import { OWNER_SPEECHES } from "./config-discord.ts";
 import { heavyDynamicProblem, heavyQueueProblem } from "./config-heavy.ts";
-import { compactionTrialProblem, ConfigError, researchTextProblem } from "./config-validation.ts";
+import { compactionTrialProblem, ConfigError } from "./config-validation.ts";
 import { configPath, expandHome } from "./config-env.ts";
 
 export * from "./config-heavy.ts";
@@ -20,7 +20,7 @@ export * from "./config-env.ts";
 
 type Raw = Record<string, Record<string, unknown> | undefined>;
 
-// Keys this consolidation replaced (the stuck ladder, one reviewer list, the attempt patterns' names). An old key still
+// Keys a consolidation replaced or a removal left unread (one reviewer list; owner Q740). An old key still
 // works where it has a new home, moved there unless the new key is set too; one with none is ignored. Each gives one
 // CONFIG_OLD_KEY line, so a config can be fixed at leisure.
 export const migrateOldKeys = (input: Raw): { readonly raw: Raw; readonly warnings: readonly string[] } => {
@@ -45,18 +45,8 @@ export const migrateOldKeys = (input: Raw): { readonly raw: Raw; readonly warnin
   const drop = (from: string, key: string, why: string): void => {
     if (take(from, key) !== undefined) warnings.push(`CONFIG_OLD_KEY ${from}.${key} is no longer read: ${why}; remove it from the config`);
   };
-  const hypothesesAt = Number(raw["stuck"]?.["hypothesesAt"] ?? raw["explore"]?.["hypothesesFrom"] ?? 2);
   const userReviewers = "models" in (input["reviewers"] ?? {});
-  move("sameFix", "after", "stuck", "fixatedAfter");
-  drop("sameFix", "sendToLane", "the stuck ladder sends a lane research at rung 3 and a re-read only when the lead confirms it (stuck.rereadText)");
-  drop("sameFix", "laneText", "stuck.rereadText is the text the lead confirms");
-  move("explore", "hypothesesFrom", "stuck", "hypothesesAt");
-  // researchAt counted stuck signals (1 = the first attempt that needed hypotheses); stuck.researchAt counts failed attempts
-  move("explore", "researchAt", "stuck", "researchAt", (v) => Number(v) + hypothesesAt - 1);
-  drop("explore", "driftBelow", "dori intent-check reads the owner's words with a reviewer model instead of counting shared words");
-  // 2026-11-02 (owner card Q442): the periodic owner check is gone; its stage ordering with it
-  drop("explore", "stagePattern", "the periodic check of lane reports it ordered was removed; lanes run dori intent-check at each stage change");
-  drop("handover", "laneRepeats", "a stuck lane is due for a rollover at rung 4 of the stuck ladder");
+  drop("handover", "laneRepeats", "the stuck ladder, dori tree, challenge, fork-explore, research and intent-check were removed (owner Q740)");
   drop("discord", "doneText", "a close posts the lane's own summary for the owner (dori claim-done --summary), and nothing without one");
   // owner 2026-11-04 "이거 뭐야? 시간도 안맞고 말이야 도움도 안돼": freshness posts nothing in the owner's thread on its own
   for (const key of ["quietText", "postRawReports"]) drop("discord", key, "dori freshness posts nothing in the owner's thread on its own; a silent lane's last report goes to the lead, who tells the owner in one plain line if he needs it");
@@ -66,14 +56,11 @@ export const migrateOldKeys = (input: Raw): { readonly raw: Raw; readonly warnin
   drop("directives", "dailyAudit", "the daily directive audit was removed with dori directive-audit (owner Q740)");
   drop("directives", "linkPeers", "the push of ledger links to other Dori was removed with dori directives (owner Q740)");
   drop("handover", "proposalOptions", "dori rollover-propose no longer posts an owner card; the lead decides");
-  drop("autoSignals", "repeatAfter", "the inferred count is one input of the stuck ladder (stuck.researchAt)");
-  move("signals", "attemptPattern", "signals", "numberedAttemptPattern");
-  move("autoSignals", "attemptPattern", "autoSignals", "inferAttemptPattern");
   move("explore", "challengeModels", "reviewers", "models");
   // owner Q740 (2026-12-04): the daily token scorecard is gone; what other commands read stays in scorecard
   for (const key of ["language", "sessions", "inbox", "replyPattern", "postTo", "keepDays"]) drop("scorecard", key, "dori scorecard was removed (owner Q740)");
   // the periodic owner check was removed on 2026-11-02 (owner card Q442): its shared reviewer settings live in reviewers,
-  // what intent-check reads in autoSignals.intentCheck, and its schedule keys are no longer read
+  // and the rest is no longer read
   const oc = raw["autoSignals"]?.["ownerCheck"] as Record<string, unknown> | undefined;
   if (oc && typeof oc === "object") {
     delete section("autoSignals")["ownerCheck"];
@@ -93,12 +80,15 @@ export const migrateOldKeys = (input: Raw): { readonly raw: Raw; readonly warnin
       warnings.push(`CONFIG_OLD_KEY ${old}.models -> reviewers.models (one list) and reviewers.first; rename it in the config`);
     }
     for (const key of ["first", "command", "minutes"]) to(key, section("reviewers"), "reviewers");
-    const autoSignals = section("autoSignals");
-    autoSignals["intentCheck"] ??= {};
-    const intent = autoSignals["intentCheck"] as Record<string, unknown>;
-    for (const key of ["reports", "maxReports", "relays"]) to(key, intent, "autoSignals.intentCheck");
-    for (const key of ["enabled", "minIntervalMin", "maxPerDay", "perTick"]) if (key in oc) warnings.push(`CONFIG_OLD_KEY ${old}.${key} is no longer read: the periodic check of lane reports was removed; remove it from the config`);
+    for (const key of ["reports", "maxReports", "relays", "enabled", "minIntervalMin", "maxPerDay", "perTick"]) if (key in oc) warnings.push(`CONFIG_OLD_KEY ${old}.${key} is no longer read: the periodic check of lane reports was removed; remove it from the config`);
   }
+  // owner Q740 (2026-12-04): the stuck ladder, the hypothesis tree, challenge, fork-explore, research and intent-check
+  for (const name of ["sameFix", "stuck", "signals", "autoSignals"]) {
+    for (const key of Object.keys(raw[name] ?? {})) drop(name, key, "the stuck ladder, dori tree, challenge, fork-explore, research and intent-check were removed (owner Q740)");
+    delete raw[name];
+  }
+  for (const key of ["hypothesesFrom", "researchAt", "driftBelow", "stagePattern", "minHypotheses", "sendResearchToLane", "researchText", "researchVerifyMin", "treeLines", "branchCommand", "branchMinutes"]) drop("explore", key, "the stuck ladder, dori tree, challenge, fork-explore, research and intent-check were removed (owner Q740)");
+  drop("reviewers", "allowSameFamily", "it was for dori challenge, removed with owner Q740");
   return { raw, warnings };
 };
 
@@ -117,7 +107,7 @@ export const loadConfig = async (path = configPath(), home = homedir(), warn: (l
   // https://github.com/sisyphuslabs/dori-superagent/pull/284: the lead must be on a terminal runtime.
   if (leadRuntime !== undefined && !isRuntimeKind(leadRuntime)) throw new ConfigError(`${path}: leadRuntime must be "herdr" or "hc" (unset: follows runtime), not ${JSON.stringify(leadRuntime)}`);
   for (const w of migrated.warnings) warn(`${w} (${path})`);
-  const merged: DoriConfig = { ...base, ...raw, update: { ...base.update, ...raw.update }, guard: { ...base.guard, ...raw.guard }, hooks: { ...base.hooks, ...raw.hooks }, discord: { ...base.discord, ...raw.discord }, stuck: { ...base.stuck, ...raw.stuck }, reviewers: { ...base.reviewers, ...raw.reviewers }, mergeGate: { ...base.mergeGate, ...raw.mergeGate }, scorecard: { ...base.scorecard, ...raw.scorecard }, signals: { ...base.signals, ...raw.signals }, explore: { ...base.explore, ...raw.explore }, autoSignals: { ...base.autoSignals, ...raw.autoSignals, intentCheck: { ...base.autoSignals.intentCheck, ...raw.autoSignals?.intentCheck } }, handover: { ...base.handover, ...raw.handover }, supervision: { ...base.supervision, ...raw.supervision }, compactionTrial: { ...base.compactionTrial, ...raw.compactionTrial }, related: { ...base.related, ...raw.related }, stateGit: { ...base.stateGit, ...raw.stateGit, backup: { ...base.stateGit.backup, ...raw.stateGit?.backup } }, heavyQueue: { ...base.heavyQueue, ...raw.heavyQueue }, backlog: { ...base.backlog, ...raw.backlog } };
+  const merged: DoriConfig = { ...base, ...raw, update: { ...base.update, ...raw.update }, guard: { ...base.guard, ...raw.guard }, hooks: { ...base.hooks, ...raw.hooks }, discord: { ...base.discord, ...raw.discord }, reviewers: { ...base.reviewers, ...raw.reviewers }, mergeGate: { ...base.mergeGate, ...raw.mergeGate }, scorecard: { ...base.scorecard, ...raw.scorecard }, explore: { ...base.explore, ...raw.explore }, handover: { ...base.handover, ...raw.handover }, supervision: { ...base.supervision, ...raw.supervision }, compactionTrial: { ...base.compactionTrial, ...raw.compactionTrial }, related: { ...base.related, ...raw.related }, stateGit: { ...base.stateGit, ...raw.stateGit, backup: { ...base.stateGit.backup, ...raw.stateGit?.backup } }, heavyQueue: { ...base.heavyQueue, ...raw.heavyQueue }, backlog: { ...base.backlog, ...raw.backlog } };
   if (merged.backlog.pairRepairPattern && merged.backlog.writeNeedsOwnerLink) warn(`CONFIG_BACKLOG_REPAIR_EXEMPT backlog.pairRepairPattern and backlog.writeNeedsOwnerLink are both on: #dori-pair repair requests start without an owner message link, because the owner's standing rule that faults of the Dori base go to the maintenance Dori is their approval (${path})`);
   if (raw.runtime !== undefined && !isRuntimeKind(raw.runtime)) throw new ConfigError(`${path}: runtime must be "herdr" or "hc" (unset: detected), not ${JSON.stringify(raw.runtime)}`);
   const supervisionBad = supervisionProblem((raw as { supervision?: unknown }).supervision);
@@ -134,8 +124,6 @@ export const loadConfig = async (path = configPath(), home = homedir(), warn: (l
   const heavyHoldDir: unknown = process.env["DORI_HEAVY_HOLD_DIR"] ?? merged.heavyHoldDir;
   if (typeof heavyHoldDir !== "string" || !heavyHoldDir.startsWith("/")) throw new ConfigError(`${path}: heavyHoldDir (or DORI_HEAVY_HOLD_DIR) must be an absolute path every account on this host shares, not ${JSON.stringify(heavyHoldDir)}`);
   if (!OWNER_SPEECHES.includes(merged.discord.ownerSpeech)) throw new ConfigError(`${path}: discord.ownerSpeech must be "" (follow discord.locale), "casual" or "polite", not ${JSON.stringify(merged.discord.ownerSpeech)}`);
-  const researchProblem = researchTextProblem(merged.explore.researchText);
-  if (researchProblem) throw new ConfigError(`${path}: ${researchProblem}`);
   const env: unknown = merged.launchEnv;
   if (!env || typeof env !== "object" || Array.isArray(env) || Object.values(env).some((v) => typeof v !== "string")) throw new ConfigError(`${path}: launchEnv must map variable names to strings, e.g. {"CUDA_VISIBLE_DEVICES": ""}`);
   const stateDir = expandHome(process.env["DORI_STATE_DIR"] ?? merged.stateDir, home);

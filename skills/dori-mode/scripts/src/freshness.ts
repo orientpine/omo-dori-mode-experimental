@@ -1,10 +1,7 @@
-import { repeatTick } from "./auto-signals.ts";
 import type { FlowDeps } from "./done-flow.ts";
-import { researchCheck, stuckTop } from "./explore.ts";
 import { omoPane, paneTranscript, readScreen, sendVerified } from "./panes.ts";
 import { dailyFile, dailySnapshot } from "./compaction-keep.ts";
 import { type Lane, type RolloverDue, statusOf } from "./registry.ts";
-import { fixTag, recordFix } from "./same-fix.ts";
 import { taskOpen, taskRecord } from "./background.ts";
 import { laneBackground } from "./lane-wait.ts";
 import { onDuty } from "./duty-line.ts";
@@ -39,8 +36,6 @@ const keepLane = async (deps: FlowDeps, key: string, fallback: Lane): Promise<Sw
 };
 
 const lastHeard = (lane: Lane): number => lane.lastReplyAt ?? Date.parse(lane.openedAt);
-
-const stuckAct = (lane: string, line: string): SweepAct => ({ kind: "stuck", lane, detail: line.replace(/^STUCK \S+ /, "") });
 
 // Lanes send [REPORT] lines to the lead pane, so that is where they are read first; the lane's own screen is the fallback.
 // A report not seen before counts as hearing from the lane.
@@ -126,7 +121,7 @@ export const freshnessTick = async (deps: FlowDeps, home: string, given: Rollove
       acts.push(...resumed);
       // a lead's request still waiting holds the lane too: no automatic start beside it (review 320 round 13)
       if (resumed.some((a) => a.detail.startsWith("started")) || waitingRequest(readRollovers(deps.config.stateDir), lane.key, lane.pane)) continue;
-      acts.push(...(await rolloverDue(deps, hooks, "lane", lane.key, lane.pane, lane.model ?? deps.config.defaultModel, lane.rolloverDue, stuckTop(lane), (due) => deps.registry.patch(lane.key, { rolloverDue: due }))));
+      acts.push(...(await rolloverDue(deps, hooks, "lane", lane.key, lane.pane, lane.model ?? deps.config.defaultModel, lane.rolloverDue, (due) => deps.registry.patch(lane.key, { rolloverDue: due }))));
       continue;
     }
     if (statusOf(lane) !== "working") continue;
@@ -134,20 +129,6 @@ export const freshnessTick = async (deps: FlowDeps, home: string, given: Rollove
     if (report && report !== lane.lastReport) {
       current = lane.reportProtocol === "jsonl-v1" ? { ...current, lastReport: report } : { ...current, lastReport: report, lastReplyAt: now };
       await deps.registry.patch(lane.key, lane.reportProtocol === "jsonl-v1" ? { lastReport: report } : { lastReport: report, lastReplyAt: now });
-      // the stuck ladder, from a tagged attempt and from the untagged count (reports, commits, tree): one STUCK line per rung
-      const tag = fixTag(report);
-      if (tag) for (const n of (await recordFix(deps, lane.key, { at: new Date(now).toISOString(), ...tag, via: "report" })).notes) acts.push(stuckAct(lane.key, n));
-      try {
-        for (const line of (await repeatTick(deps, (await deps.registry.read(lane.key)) ?? current)).lines) acts.push(stuckAct(lane.key, line));
-      } catch (e) {
-        watchLog(deps.config.watchLog, deps.clock, { source: "auto-signals", line: `AUTO_SIGNALS_WARN ${lane.key} repeat check failed: ${String(e).slice(0, 200)}` });
-      }
-      current = (await deps.registry.read(lane.key)) ?? current;
-    }
-    // a ulw research text sent to the lane: does its session log show the skill starting (RESEARCH_STARTED / _NOT_STARTED)
-    if (lane.research && !lane.research.result) {
-      const r = await researchCheck(deps, lane);
-      if (r.verdict === "started" || r.verdict === "not-started") acts.push({ kind: r.verdict === "started" ? "research_started" : "research_not_started", lane: lane.key, detail: r.line.replace(/^RESEARCH_\w+ \S+ /, "") });
     }
     acts.push(...(await superviseLane(deps, current)));
     if (lane.reportProtocol === "jsonl-v1") try {
@@ -165,7 +146,7 @@ export const freshnessTick = async (deps: FlowDeps, home: string, given: Rollove
     acts.push(...resumed);
     // the start just made holds the lane: no automatic start beside it in this sweep
     // a lead's request still waiting holds the lane too: no automatic start beside it (review 320 round 13)
-    if (!resumed.some((a) => a.detail.startsWith("started")) && !waitingRequest(readRollovers(deps.config.stateDir), lane.key, lane.pane)) acts.push(...(await rolloverDue(deps, hooks, "lane", lane.key, lane.pane, lane.model ?? deps.config.defaultModel, current.rolloverDue, stuckTop(current), (due) => deps.registry.patch(lane.key, { rolloverDue: due }))));
+    if (!resumed.some((a) => a.detail.startsWith("started")) && !waitingRequest(readRollovers(deps.config.stateDir), lane.key, lane.pane)) acts.push(...(await rolloverDue(deps, hooks, "lane", lane.key, lane.pane, lane.model ?? deps.config.defaultModel, current.rolloverDue, (due) => deps.registry.patch(lane.key, { rolloverDue: due }))));
     const heard = lane.reportProtocol === "jsonl-v1" ? Math.max(lastHeard(lane), progress?.lastReport ? Date.parse(progress.lastReport.at) : 0) : lastHeard(current);
     const silentMin = Math.round((now - heard) / 60_000);
     const threadQuietMin = lane.reportProtocol === "jsonl-v1" ? Math.round((now - Math.max(lastHeard(lane), lane.lastAutoReplyAt ?? 0)) / 60_000) : silentMin;
@@ -208,7 +189,7 @@ export const freshnessTick = async (deps: FlowDeps, home: string, given: Rollove
     const file = leadDueFile(deps.config.stateDir);
     const seen = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as RolloverDue) : undefined;
     const model = deps.config.handover.model || deps.config.defaultModel;
-    acts.push(...(await rolloverDue(deps, hooks, "lead", "lead", lead, model, seen, undefined, async (due) => {
+    acts.push(...(await rolloverDue(deps, hooks, "lead", "lead", lead, model, seen, async (due) => {
       mkdirSync(join(deps.config.stateDir, "handover"), { recursive: true });
       writeFileSync(file, JSON.stringify(due));
     })));

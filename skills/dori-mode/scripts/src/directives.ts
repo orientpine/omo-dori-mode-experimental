@@ -9,7 +9,7 @@ import { type Enforced, enforcedProblems, withEnforcers } from "./directive-enfo
 // (config directives.local) holds the ones for that host and its repos, with links to the owner's messages. A local
 // entry with the id of a fork entry overrides its fields (a link as source, a retirement). dori launch reads neither and
 // puts nothing of it into a brief (owner Q738, 2026-12-04); the ledger is the record the lead's hints (dori inbound,
-// and intent-check reads: a lead directive records what the lead does; a code directive is enforced by a check in the code (directive-enforced.ts).
+// and the rollover audit reads: a lead directive records what the lead does; a code directive is enforced by a check in the code (directive-enforced.ts).
 
 export const DIRECTIVE_MODES = ["inject", "require", "lead", "code"] as const;
 export type DirectiveMode = (typeof DIRECTIVE_MODES)[number];
@@ -17,7 +17,7 @@ export type DirectiveMode = (typeof DIRECTIVE_MODES)[number];
 export const DIRECTIVE_BLOCKS = ["eight-steps", "ui-steps"] as const;
 export type DirectiveBlock = (typeof DIRECTIVE_BLOCKS)[number];
 // what a lead directive checks: the lane opened with a work thread; the owner's standing directives of the window are in the
-// ledger; none: on record for the lead and intent-check, with no machine check
+// ledger; none: on record for the lead, with no machine check
 export const LEAD_CHECKS = ["thread", "ledger", "none"] as const;
 export type LeadCheck = (typeof LEAD_CHECKS)[number];
 

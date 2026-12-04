@@ -1,4 +1,5 @@
-import { fill } from "./config.ts";
+import { type Explore, fill } from "./config.ts";
+import type { FlowDeps } from "./done-flow.ts";
 import type { Runner } from "./run.ts";
 
 // Which reviewer ids this host can call, checked before any review is asked for. Offered: the ids `omo --list-models`
@@ -61,4 +62,42 @@ export const resolveReviewer = (listed: string, host: HostModels): ReviewerCheck
   const why = !provider ? `${id} has no provider` : !host.offered.has(provider) ? `omo knows no provider ${provider}` : !offers(provider) ? `${provider} does not offer ${id}` : `${provider} is not logged in`;
   const other = [...host.offered.keys()].find((p) => p !== provider && offers(p) && host.loggedIn.has(p));
   return other ? { listed, call: `${other}/${id}${level}`, note: `${why}; ${other} serves it` } : { listed, note: `${why}, and no logged-in provider offers ${id}` };
+};
+
+// The reviewer picker that dori review (merge-gate), the close summary and the rollover audit share.
+const FAMILIES: readonly [RegExp, string][] = [
+  [/claude|opus|sonnet|haiku|fable/, "anthropic"],
+  [/gpt|^o\d|codex|davinci/, "openai"],
+  [/grok/, "xai"],
+  [/gemini|gemma/, "google"],
+  [/qwen/, "qwen"],
+  [/kimi|moonshot/, "moonshot"],
+  [/glm|zhipu/, "zhipu"],
+  [/deepseek/, "deepseek"],
+  [/minimax/, "minimax"],
+  [/mistral|pixtral|codestral/, "mistral"],
+  [/nova/, "amazon"],
+  [/llama/, "meta"],
+];
+
+// The model's family from its id, whatever provider serves it (github-copilot/gpt-6.1-sol is openai).
+export const familyOf = (model: string): string => {
+  const id = (model.split("/").pop() ?? model).toLowerCase();
+  return FAMILIES.find(([re]) => re.test(id))?.[1] ?? (model.includes("/") ? (model.split("/")[0] ?? id) : id);
+};
+
+
+// Reviewers of another family than the lane's model, in list order.
+export const reviewers = (laneModel: string, candidates: readonly string[]): string[] => candidates.filter((m) => familyOf(m) !== familyOf(laneModel));
+
+// reviewers.models with reviewers.first in front (the close summary, the rollover audit)
+export const reviewerOrder = (models: readonly string[], first: string): string[] => (first ? [first, ...models.filter((m) => m !== first)] : [...models]);
+
+// The reviewers to call on this host, in order: each listed id resolved by reviewer-models (skipped when the host cannot
+// call it). An empty modelsCommand turns the check off and every id is called as listed.
+export const checkReviewers = async (deps: FlowDeps, listed: readonly string[]): Promise<ReviewerCheck[]> => {
+  const cfg: Explore = deps.config.explore;
+  if (!cfg.modelsCommand.length) return listed.map((m) => ({ listed: m, call: m, note: "not checked (explore.modelsCommand is empty)" }));
+  const host = await hostModels(deps.run, cfg, listed);
+  return listed.map((m) => resolveReviewer(m, host));
 };

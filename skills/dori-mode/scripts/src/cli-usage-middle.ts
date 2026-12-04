@@ -1,12 +1,4 @@
-export const USAGE_MIDDLE = `  challenge <key> --plan FILE [--model M] [--all]
-                                       a model of another family than the lane's reviews the plan in a fresh context,
-                                       with read-only access to the plan's repository: reasons it will fail, missing
-                                       alternatives, the cheapest falsifying test. Saved under <stateDir>/challenges/<key>/
-                                       and recorded on the lane (CHALLENGE_SAVED). Reviewers go in reviewers.models
-                                       order (best GPT, Claude, Grok); the first that writes a review wins, --all asks one
-                                       of each family in turn. Ids this host cannot call are skipped before any call
-  challenge --check [<key>]            each reviewer id: REVIEWER_OK (and the id it is called as) or REVIEWER_SKIP and why
-  review <owner/repo#N> [--dir CHECKOUT] [--model M] [--lane K] [--no-test "<reason>"]
+export const USAGE_MIDDLE = `  review <owner/repo#N> [--dir CHECKOUT] [--model M] [--lane K] [--no-test "<reason>"]
                                        a review receipt pinned to the PR's head commit: CHECKOUT (default: here) must be
                                        that head with no changes; the commit checks run first (REVIEW_CHECKS_FAILED: a
                                        commit's author or committer is not mergeGate.identities[repo], or a fix: commit
@@ -21,41 +13,6 @@ export const USAGE_MIDDLE = `  challenge <key> --plan FILE [--model M] [--all]
                                        local test receipt; then gh pr merge --squash --match-head-commit <head>, read back
                                        as MERGED ... merge=<sha>. A commit pushed after the review has no receipt, so it is
                                        refused until reviewed again
-  fork-explore <key> --metric M --hypotheses H1 --test T1 --hypotheses H2 --test T2 ... [--gpu N ...|--gpu-all]
-               [--mode agent|cmd] [--minutes N] [--model M]
-                                       one time-boxed task per hypothesis, in parallel, all on metric M; GPU branches
-                                       (--gpu <branch number>) wait for a heavy slot. agent: an omo -p run per branch;
-                                       cmd: each --test is a command. Prints a comparison table, feeds the tree
-  research-hint <key> [--send]         a search plan for the lane's stuck symptom (papers, issues, repos), from its records;
-                                       --send types explore.researchText into the lane: "ulw research " and a question
-                                       built from its records, so omo starts its ulw-research skill (RESEARCH_SENT)
-  research-check <key>                 did the last ulw research text start the skill: the lane's session log holds the
-                                       omo-ulw-research:skill-pointer and a read of ulw-research/SKILL.md (RESEARCH_STARTED),
-                                       not yet (RESEARCH_PENDING), or not within explore.researchVerifyMin (RESEARCH_NOT_STARTED,
-                                       exit 6). freshness runs the same check on every tick
-  intent-check <key> [--direction TEXT] [--next TEXT] [--goal "owner words"] | intent-check <key> --reread
-                                       the owner's goal next to the lane's current direction and next step, then a reviewer
-                                       of another family (reviewers.models, reviewers.first first) reads them, the brief,
-                                       the owner's words in it and in the lead's [LEAD] relays, his card answers and
-                                       messages in the lane's thread (dated, the newest wins; in a thread other lanes share,
-                                       only those tied to this lane) and the newest reports: INTENT_CHECK <key> OK, or
-                                       VIOLATION|CONTRADICTION|GOAL_LOSS with quoted evidence as the stuck ladder's context
-                                       rung (STUCK "@context"; again after a confirmed re-read, rung 4). An owner quote not
-                                       in his words is dropped (INTENT_CHECK_UNGROUNDED), one in a shared thread's message
-                                       for another lane too (INTENT_CHECK_SHARED), a report an earlier check read is not
-                                       flagged again (INTENT_CHECK_STALE). --direction/--next record what the lane says it
-                                       does now; --goal sets a missing goal. --reread: you confirmed the last finding, so
-                                       the lane gets stuck.rereadText (its brief and the owner's words to re-read; REREAD_SENT)
-  repeat-check <key> [--since ISO|Nd|Nh] [--until ISO] [--repo DIR ...] [--backtest]
-                                       untagged repeats: a gate line (metric) that failed and was re-targeted by a new
-                                       prescription or patch, from the lane's [REPORT] lines, its branch commits (worktrees,
-                                       cwd, --repo) and tree entries; INFERRED <key> "<metric>" <n> with the evidence from
-                                       stuck.researchAt cycles (the inferred half of the stuck count). Default window: the
-                                       lane's current session. --backtest prints each time a count reached it, with its time
-  signals [--lane K | --cwd DIR | --tag T]
-                                       what earlier lanes tried and how it went: numbered fix attempts and the root-cause
-                                       switch, tagged fixes by metric, rejected done claims, re-sends, nudges, outcome,
-                                       warnings; no option = one SIGNALS line per open lane. Read it before re-instructing
   lesson add <key> --rule TEXT --evidence PATH [--cwd DIR]
                                        keep a rule the lane learned about its repo (the lane's cwd); the next launch there
                                        puts it in the brief under "Lessons for this repo"

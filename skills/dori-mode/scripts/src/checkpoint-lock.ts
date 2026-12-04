@@ -137,9 +137,9 @@ export const takeLock = (lock: string, now: number, what: string, key: string): 
 
 /**
  * Run body while holding the lock, waiting while another holder has it (polled, since a blocking flock would stop the
- * event loop) up to waitMs, after which its CheckpointError stands. The lock file's folder is made first. The lane tree
- * takes it around load, change and save (src/explore.ts updateTree), so two `dori tree add` calls at once never read
- * one tree, hand out one F number twice and overwrite each other's entry (worklog 7d68e5b0: F183 twice).
+ * event loop) up to waitMs, after which its CheckpointError stands. The lock file's folder is made first. A writer takes
+ * it around load, change and save, so two at once never read one file and overwrite each other's entry (worklog 7d68e5b0:
+ * the hypothesis tree, removed with owner Q740, handed out F183 twice that way).
  */
 export const holdLock = async <T>(lock: string, what: string, key: string, body: () => Promise<T>, waitMs = 10_000): Promise<T> => {
   mkdirSync(dirname(lock), { recursive: true });

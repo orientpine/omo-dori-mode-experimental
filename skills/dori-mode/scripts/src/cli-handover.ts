@@ -6,7 +6,6 @@ import { ackHandover, handover, LEAD_SUMMARY_TEMPLATE, windowsDetachRefusal } fr
 import { laneHandover, markReady, paneSignals, SUMMARY_TEMPLATE } from "./lane-handover.ts";
 import { auditHandover, auditSummary, findCommitted, reportGap, sendAuditSummary, summaryWeek } from "./rollover-audit.ts";
 import { appendRollover, AUTO_GRANT_ENV, dueReasons, LEAD_PREFIX, limitsFor, peerStuckLines, readRollovers, rolloverStats, stuckOutcomeLines } from "./rollover.ts";
-import { stuckTop } from "./explore.ts";
 import { realClock, run } from "./run.ts";
 import { watchLog } from "./watch-log.ts";
 import { closeDueFrozen, closeFrozen, frozenLine, readFrozen, thawFrozen } from "./frozen.ts";
@@ -127,14 +126,13 @@ const rolloverProposeCommand: Command = async (context) => {
   const l = who === "lane" ? await lane(key) : undefined;
   const pane = l ? (l.pane ?? die(`lane ${l.key} has no pane`)) : config.leadPane || die("leadPane is not set");
   const model = l ? (l.model ?? config.defaultModel) : config.handover.model || config.defaultModel;
-  const stuck = l ? stuckTop(l) : undefined;
-  const signals = { ...(await paneSignals(laneDepsFor(() => {}), pane, model)), ...(stuck ? { stuck } : {}) };
+  const signals = await paneSignals(laneDepsFor(() => {}), pane, model);
   const h = config.handover;
   const hit = dueReasons(signals, limitsFor(who, h));
   const lines: string[] = [];
   const preview = l ? await laneHandover(laneDepsFor((line) => lines.push(line)), l.key, "", { dryRun: true }) : await handover(leadDepsFor((line) => lines.push(line)), { dryRun: true });
   const blockers = lines.filter((x) => x.startsWith("HANDOVER_REFUSED")).map((x) => x.replace(/^HANDOVER_REFUSED\s*/, "")).join("; ");
-  const shown = [signals.contextPct !== undefined ? `context ${signals.contextPct}%` : "", signals.compactions !== undefined ? `${signals.compactions} compactions` : "", signals.afterCompactK !== undefined ? `${signals.afterCompactK}k after the last compaction` : "", signals.ageH !== undefined ? `${signals.ageH} h old` : "", stuck ? `stuck rung ${stuck.rung} on "${stuck.metric}" (${stuck.n} attempts)` : ""].filter(Boolean).join(", ");
+  const shown = [signals.contextPct !== undefined ? `context ${signals.contextPct}%` : "", signals.compactions !== undefined ? `${signals.compactions} compactions` : "", signals.afterCompactK !== undefined ? `${signals.afterCompactK}k after the last compaction` : "", signals.ageH !== undefined ? `${signals.ageH} h old` : ""].filter(Boolean).join(", ");
   const text = h.proposalText.replaceAll("{who}", l ? `lane ${l.key} (${l.title})` : "the lead").replaceAll("{signals}", hit.length ? `${shown} (${hit.join(", ")})` : `${shown || "no signals"} (no threshold crossed)`).replaceAll("{note}", preview.note ?? "(no note)").replaceAll("{blockers}", blockers ? `. Blocked now: ${blockers}` : "");
   const run = `dori handover ${l ? `--lane ${l.key} ` : ""}--approved-by "${LEAD_PREFIX}<your reason>, ${(hit[0] ?? "<the signal>").replaceAll('"', "'")}"`;
   if (flags.values["dry-run"]) {

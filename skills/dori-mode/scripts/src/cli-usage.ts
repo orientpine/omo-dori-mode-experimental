@@ -15,7 +15,7 @@ const USAGE_START = `dori <command> [options]
                                        gone, or for an open lane whose pane is gone in a new pane that the record then names;
                                        wait for its prompt, type T; REVIVE_OK|REVIVE_FAIL; a live agent: REVIVE_ALREADY_RUNNING
   launch <key> --title T --brief FILE --done "merged o/r#N; closed o/r#M" [--thread REF|new [--why-new "<reason>"] | --no-thread "<reason>"] --cwd DIR [--model M] [--tag T ...] [--done-weak-ok]
-         [--goal "owner words"] [--challenge-before STEP ...] [--use-gpu] [--dry-run]
+         [--goal "owner words"] [--use-gpu] [--dry-run]
          [--wall-minutes N|none] [--token-limit N|none] [--cost-limit N|none] [--activity-path FILE ...]
                                        --thread REF for the open thread the work continues in, --thread new to open one
                                        named T in this Dori's own channel (DORI_DISCORD_CHANNEL; THREAD_OPENED, then the
@@ -29,11 +29,8 @@ const USAGE_START = `dori <command> [options]
                                        nothing opened; pass --thread REF to continue there, or --why-new "<reason>" to
                                        open a new one anyway (LAUNCH_NEW_THREAD_WHY, the reason kept in the registry)
                                        prints LAUNCH_DONE_WEAK (and still launches) when every Done signal only checks
-                                       files or text; --done-weak-ok silences it. The brief gets a "Past signals" section
-                                       from earlier lanes in the same cwd or with a shared tag (the key's first word is one)
-                                       and the area's "Hypothesis tree". --goal keeps the owner's words for intent-check
-                                       (LAUNCH_NO_GOAL without it); --challenge-before makes the lane run dori challenge
-                                       before that step (claim-done is refused until it did); --dry-run prints the brief
+                                       files or text; --done-weak-ok silences it. --goal keeps the owner's words for
+                                       the thread's first message (discord.laneStartText {goal}); --dry-run prints the brief
                                        as the lane would read it and opens nothing. The session starts with config
                                        launchEnv (aoe), e.g. the GPU hidden; --use-gpu starts it without, and the
                                        registry keeps that for handover and restart. The brief is the lead's text: no step
@@ -60,7 +57,7 @@ const USAGE_START = `dori <command> [options]
                                        answers that one question); an entry on hold (보류) waits, one finished or gone on
                                        the dashboard drops its open item. backlog.dayReportAt sends one backlog-day row a day.
                                        tick runs a pass by hand (--force: a sweep now, even when off)
-  adopt  <key> --pane ID --title T --brief FILE --done "..." [--thread REF] [--tag T ...] [--goal G] [--challenge-before STEP ...] [--use-gpu]
+  adopt  <key> --pane ID --title T --brief FILE --done "..." [--thread REF] [--tag T ...] [--goal G] [--use-gpu]
                                        REF is <adapter>:<id> (discord:<thread id>); an empty or malformed REF is refused
   set-thread <key> <adapter>:<id>      point an open lane at another work thread
   done-set <key> --done "<signals>" --reason "<why>"
@@ -106,21 +103,6 @@ const USAGE_START = `dori <command> [options]
                                        GOAL_PAUSED or GOAL_SKIPPED); PAUSE_UNVERIFIED, exit 3, lane unchanged, if not confirmed
   resume <key>                         back to the status it had before the pause, and /goal resume for a goal the pause
                                        paused (RESUME_UNVERIFIED, exit 3, still paused, if not confirmed)
-  fix-attempt <key> --metric M --hypothesis H [--hypotheses H1 --test T1 ...] [--improved] [--no-hypotheses REASON]
-                                       record that you asked the lane for another fix of M on hypothesis H; first prints
-                                       PRIOR_FIX lines (hypotheses already tried on M in this area). One step of the stuck
-                                       ladder (lanes tag reports "(fix: M / H)" for the same count; untagged repeats count
-                                       too): from stuck.hypothesesAt (2) failed attempts on M it refuses (HYPOTHESES_REQUIRED,
-                                       exit 5) unless 3+ competing --hypotheses each have a cheap --test (STUCK_BRANCH, into
-                                       the tree); at stuck.researchAt (3) STUCK rung 3 sends the lane ulw research and a
-                                       challenge of its next plan; after that, or one hypothesis fixatedAfter (3) times,
-                                       STUCK rung 4 (the lead may roll it over). --improved: the last fix moved M, the count
-                                       starts again; --no-hypotheses REASON goes on anyway (HYPOTHESES_OVERRIDE, logged)
-  tree [show|add|falsify|support|close|reopen] [ID] [--lane K | --cwd DIR | --tag T] [--kind K] [--text T] [--test X] [--metric M] [--result R]
-                                       the area's hypothesis tree: open, supported and falsified hypotheses, untried
-                                       directions (--kind direction), findings, research due, attempts tried. add takes
-                                       --kind hypothesis|direction|finding|research --text; falsify/support/close take
-                                       an ID and --result. No area option: this pane's lane, else the current directory
 `;
 
 export const USAGE = USAGE_START + USAGE_MIDDLE + USAGE_END;

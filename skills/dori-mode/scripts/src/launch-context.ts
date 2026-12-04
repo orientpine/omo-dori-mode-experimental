@@ -1,25 +1,6 @@
 import type { FlowDeps } from "./done-flow.ts";
-import type { Lane } from "./registry.ts";
-import { areaLabel, type AreaQuery, areaSignals, pastSignalsSection, tagsOf } from "./lane-signals.ts";
-import { laneArea, loadTree, treeSection } from "./explore.ts";
 import { headingAt } from "./directives.ts";
 import { Lessons } from "./lessons.ts";
-import type { LaunchInput } from "./launch-types.ts";
-
-// Earlier lanes in the same repo (a cwd other than the default one) or with a shared tag, for the new brief.
-export const pastSignals = async (deps: FlowDeps, input: LaunchInput, cwd: string): Promise<string | undefined> => {
-  const q: AreaQuery = { ...(cwd !== deps.config.defaultCwd ? { cwd } : {}), tags: tagsOf({ key: input.key, tags: input.tags }) };
-  const list = await areaSignals(await deps.registry.list(), q, deps.config);
-  return pastSignalsSection(areaLabel(q), list, deps.config.signals.launchLanes);
-};
-
-// The hypothesis trees of the new lane's area (its repo, else its first tag) and of its other tags, in compact form.
-export const treeContext = async (deps: FlowDeps, draft: Lane): Promise<string | undefined> => {
-  const main = laneArea(draft, deps.config);
-  const areas = [main, ...tagsOf(draft).filter((t) => t !== main.tag).map((tag) => ({ tag }))];
-  const trees = await Promise.all(areas.map((a) => loadTree(deps.config.stateDir, a)));
-  return treeSection(trees, deps.config.explore.treeLines, `dori tree --lane ${draft.key}`);
-};
 
 // The lessons (src/lessons.ts, dori lesson add / close --lesson): up to 4 current global rules the lead set for every lane
 // (dori lesson add --global, upstream https://github.com/sisyphuslabs/dori-superagent/pull/97), then up to 8 current rules

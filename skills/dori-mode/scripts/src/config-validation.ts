@@ -19,12 +19,3 @@ export const compactionTrialProblem = (raw: unknown): string | undefined => {
 
 export class ConfigError extends Error {}
 
-// the start of every text typed into a lane for its external-search step: omo's trigger for the ulw-research skill
-export const RESEARCH_PREFIX = "ulw research ";
-
-export const researchTextProblem = (text: string): string | undefined =>
-  !text.startsWith(RESEARCH_PREFIX)
-    ? `explore.researchText must start with "${RESEARCH_PREFIX}" (omo starts its ulw-research skill only for typed text that begins that way here), got "${text.slice(0, 40)}"`
-    : !text.includes("{question}")
-      ? "explore.researchText must contain {question}, where the research question built from the lane's records goes"
-      : undefined;

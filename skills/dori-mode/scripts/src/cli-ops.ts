@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { reviveTarget } from "./lane-revive.ts";
 import { fileLog, installTaskRefusal, serve, serveLoops, spawnLoop, TASK_NAME, taskArgv } from "./serve.ts";
@@ -11,7 +11,6 @@ import { deadPaneTick, newDeadPaneState } from "./dead-panes.ts";
 import { watchTick } from "./done-flow.ts";
 import { leadNow } from "./hc-pane.ts";
 import { guardPass, guardStatePath, outsideLines, readGuardState, sampleHost, sampleOutside } from "./host-guard.ts";
-import { areaLabel, type AreaQuery, areaSignals, formatSignals } from "./lane-signals.ts";
 import { statusOf } from "./registry.ts";
 import { bootCheck, envSlackCheck } from "./boot.ts";
 import { Reports } from "./reports.ts";
@@ -69,19 +68,6 @@ const watchCommand: Command = async (context) => {
     for (const line of await watchTick({ ...deps, leadPaneNow: () => leadNow(configPath()) }).catch((e: unknown) => [`LANE_WATCH_WARN ${String(e).slice(0, 200)}`])) console.log(line);
     await Bun.sleep(30_000);
   }
-};
-
-const signalsCommand: Command = async (context) => {
-  const { opt, tags, openSignals, deps, config } = context;
-  const q: AreaQuery = { ...(opt("lane") ? { lane: opt("lane") } : {}), ...(opt("cwd") ? { cwd: resolve(opt("cwd") ?? "") } : {}), ...(tags().length ? { tags: tags() } : {}) };
-  if (!q.lane && !q.cwd && !q.tags) {
-    const lines = await openSignals();
-    console.log(lines.length ? lines.join("\n") : "SIGNALS none for open lanes");
-    return;
-  }
-  const list = await areaSignals(await deps.registry.list(), q, config);
-  console.log(list.length ? formatSignals(areaLabel(q), list) : `SIGNALS no lane in ${areaLabel(q)}`);
-  return;
 };
 
 const deadPanesCommand: Command = async (context) => {
@@ -178,7 +164,6 @@ export const opsCommands: Readonly<Record<string, Command>> = {
   "eyes": eyesCommand,
   "update": updateCommand,
   "watch": watchCommand,
-  "signals": signalsCommand,
   "dead-panes": deadPanesCommand,
   "guard": guardCommand,
   "can-launch": canLaunchCommand,
