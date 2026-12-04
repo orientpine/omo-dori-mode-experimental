@@ -5,7 +5,7 @@ import { currentTmuxSession } from "./aoe.ts";
 import { configPath, envFilePath } from "./config.ts";
 import { recordThreadPost } from "./done-flow.ts";
 import { ownerSpeechProblem } from "./close-summary.ts";
-import { koreanOwnerProblem, kstOwnerProblem, textRefusal, textWarning } from "./owner-text-warning.ts";
+import { koreanOwnerProblem, textRefusal, textWarning } from "./owner-text-warning.ts";
 import { bareThreadName } from "./messenger/discord-thread.ts";
 import { statusOf } from "./registry.ts";
 import { realClock, run } from "./run.ts";
@@ -83,8 +83,8 @@ export const makeDiscordDeps = (cli: Pick<Cli, "deps" | "config">) => {
   // What dori send, thread and ask post for the owner is in the speech this Dori uses with him (close-summary.ts
   // ownerSpeechProblem), refused before anything is sent; the place is looked up only for a text that fails. Prose with
   // no Hangul is refused too (korean-discord: a warning 2026-11-17..2026-12-01 KST with no false alarm, judged on
-  // 2026-12-01 06:31 KST by lane ledger-checks-promote and confirmed by the lead; refused from this merge on); a UTC time without KST
-  // still only warns (kst-times kept false alarms, ledger-checks-promote REPORT).
+  // 2026-12-01 06:31 KST by lane ledger-checks-promote and confirmed by the lead; refused from this merge on). A UTC time without KST is not checked (its warning was removed,
+  // owner Q740, 2026-12-04).
   // An attached file's exact name is not prose either (`Dockerfile`, `result final.png` as the whole caption): whole
   // names only, longest first, so `Dockerfile` never eats the start of an attached `Dockerfile.prod`.
   const withoutNames = (text: string, names: readonly string[]): string => [...names].sort((a, b) => b.length - a.length)
@@ -92,9 +92,7 @@ export const makeDiscordDeps = (cli: Pick<Cli, "deps" | "config">) => {
   const ownerSpeech = async (text: string, what: string, toOwner: () => Promise<boolean>, fileNames: readonly string[] = []): Promise<void> => {
     const problem = ownerSpeechProblem(text, config.discord.locale, config.discord.ownerSpeech);
     const korean = koreanOwnerProblem(withoutNames(text, fileNames), config.discord.locale);
-    const time = kstOwnerProblem(text, config.discord.locale);
-    if ((problem || korean || time) && await toOwner()) {
-      if (time) textWarning(config.watchLog, what, "OWNER_TIME_NOT_KST", "kst-times", time);
+    if ((problem || korean) && await toOwner()) {
       if (korean) die(textRefusal(config.watchLog, what, "OWNER_NOT_KOREAN", "korean-discord", korean,
         "형에게 가는 글에 한글 문장이 없어서 보내지 않았어. 한국어로 고쳐 다시 보내(코드·인용·링크·식별자·명령 줄은 한글이 없어도 돼)"), 2);
       if (problem) die(`SPEECH_REFUSED ${what}: ${problem}; nothing was sent`, 2);

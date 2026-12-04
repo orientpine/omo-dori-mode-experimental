@@ -15,8 +15,7 @@ import type { Command } from "./cli-context.ts";
 import { die, envSlackToken, every } from "./cli-context.ts";
 import { makeHandoverDeps } from "./cli-deps-handover.ts";
 import { makeDiscordDeps } from "./cli-deps-discord.ts";
-import { pairTextWarnings } from "./pair-text-warning.ts";
-import { textRefusal, textWarning } from "./owner-text-warning.ts";
+import { textRefusal } from "./owner-text-warning.ts";
 import { kakaoRelayProblem } from "../../setups/discord-aoe/kakao-proof.ts";
 
 const sendCommand: Command = async (context) => {
@@ -126,12 +125,6 @@ const sendCommand: Command = async (context) => {
       });
   } else if (platform === "discord") {
     const dc = new Discord(fetchHttp, realClock, checkedDiscordToken(token("DORI_DISCORD_TOKEN")), discordApi());
-    const pair = process.env["DORI_DISCORD_PAIR_CHANNEL"]?.trim();
-    if (pair && (edit ? to : (thread ?? to)) === pair) {
-      // an edit keeps the original message's attachments, which --file never shows; a failed lookup must not stop the edit
-      const existing = edit ? await dc.once().call<{ attachments?: unknown[] }>("GET", `/channels/${to}/messages/${edit}`).then((m) => Array.isArray(m.attachments) && m.attachments.length > 0).catch(() => false) : false;
-      for (const warning of pairTextWarnings(body, discordFiles.length > 0 || existing)) textWarning(config.watchLog, "send", warning.token, warning.id, warning.problem);
-    }
     // A KakaoTalk relay is the gate's owner basis only when it is his quoted words and reference lines alone
     // (kakao-proof.ts kakaoRelayProblem): refused before anything is sent, so the receiving Dori never gets one the gate
     // turns down. What is checked is what goes out - the --status prefix and the --ping mention included (review 1 of
