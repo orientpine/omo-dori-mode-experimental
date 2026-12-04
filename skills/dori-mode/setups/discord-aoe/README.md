@@ -52,13 +52,6 @@ What you get:
    ```
    The unit files are the source of truth: after changing one, copy it again, `daemon-reload`, and restart that unit.
 
-   **Daily directive audit (optional).** The unit keeps its old name `dori-scorecard` (the token scorecard was removed, owner Q740):
-   ```sh
-   cp $S/systemd/dori-scorecard.service $S/systemd/dori-scorecard.timer ~/.config/systemd/user/
-   systemctl --user daemon-reload && systemctl --user enable --now dori-scorecard.timer
-   systemctl --user list-timers dori-scorecard.timer
-   ```
-   Every morning at 08:30 host time it runs `dori directive-audit --since 24h`: the last day's lane briefs and the owner's messages against the directive ledger, one `[DIRECTIVE_AUDIT]` line to the Dori (and its inbox) when something is missing, nothing when not; a Dori without this timer still gets the audit once a day from the `freshness` loop of `dori-lanes.service`. Put a time zone after the time in `OnCalendar=` (e.g. `08:30:00 Asia/Seoul`) to pin it.
 7. **Smoke test.** Write in the channel: the eyes reaction appears within a second and a row lands in `~/.dori/state/discord/inbox.jsonl`. Then `dori ask --text "Smoke test: does the card work?" --option Yes --option No --channel "setup smoke test"` and tap a button: the card folds into `[answered] ... → Yes` and an `answer` row follows in the inbox.
 
 ## Settings per Dori
@@ -483,8 +476,6 @@ Test it without services or real sessions using `bash "$S/test-dori.sh"`.
 
 `dori send discord` shows typing immediately before a new post by default; a failed typing call is logged
 and does not prevent the post. Use `--no-typing` to skip it. Edits do not send typing.
-The directive audit timer (`dori-scorecard.timer`) remains at 08:30 host time; use an `OnCalendar` drop-in with an explicit time zone
-(for example `Asia/Seoul`) when the host zone differs from the owner's.
 
 ## Auto-apply updates
 

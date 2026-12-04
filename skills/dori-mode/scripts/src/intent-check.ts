@@ -329,7 +329,7 @@ export const runIntentCheck = async (deps: FlowDeps, lane: Lane, opts: { readonl
   const decisions = tied.filter((d) => d.to === "lane").slice(-cfg.relays).map((d) => (sharing.length ? { ...d, text: `${d.text} (for this lane: ${d.why})` } : d));
   const shared = tied.filter((d) => d.to !== "lane");
   const context = shared.filter((d) => d.to === "unknown").slice(-cfg.relays);
-  // the directives in scope go to the reviewer as the owner's words (gaps in the brief are dori directive-audit's)
+  // the directives in scope go to the reviewer as the owner's words
   const ledger = launchLedger(deps);
   const blocks = [await eightSteps(), await uiSteps()];
   const directives = await laneDirectiveWords(deps, lane, ledger);

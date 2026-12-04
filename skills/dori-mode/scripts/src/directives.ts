@@ -3,15 +3,13 @@ import { basename, join } from "node:path";
 
 import type { DoriConfig } from "./config.ts";
 import { type Enforced, enforcedLabel, enforcedProblems, withEnforcers } from "./directive-enforced.ts";
-import type { Lane } from "./registry.ts";
 
 // The directive ledger: the owner's standing directives in machine-readable form, in two layers. The fork's
 // references/directives.json holds the directives every Dori shares (no links, names or paths); a host's local file
 // (config directives.local) holds the ones for that host and its repos, with links to the owner's messages. A local
 // entry with the id of a fork entry overrides its fields (a link as source, a retirement). dori launch reads neither and
 // puts nothing of it into a brief (owner Q738, 2026-12-04); the ledger is the record the lead's hints (dori inbound,
-// dori directives hint), intent-check and dori directive-audit read: a lead directive is checked against what the lead
-// did; a code directive is enforced by a check in the code (directive-enforced.ts).
+// dori directives hint) and intent-check read: a lead directive records what the lead does; a code directive is enforced by a check in the code (directive-enforced.ts).
 
 export const DIRECTIVE_MODES = ["inject", "require", "lead", "code"] as const;
 export type DirectiveMode = (typeof DIRECTIVE_MODES)[number];
@@ -80,14 +78,14 @@ export type Ledger = {
   readonly minHits: number;
   // words that name a scope ("노드·GPU"), not work of that kind: left out like directive names
   readonly labels: readonly string[];
-  // a regex for an owner message that sets a standing directive (dori directive-audit)
+  // a regex for an owner message that sets a standing directive (read by nothing since dori directive-audit was removed, Q740)
   readonly standing: string;
   // owner message ids the lead read and judged not a standing directive
   readonly reviewed: readonly string[];
   // words and phrases with no directive in them ("알겠어", "아 그리고", his name for the Dori): words may drop them from original
   readonly fillers: readonly string[];
   readonly files: readonly string[];
-  // a tolerant load (dori directive-audit): the local lines left out and why, one DIRECTIVES_LOCAL_SKIP line each
+  // a tolerant load (the hints): the local lines left out and why, one DIRECTIVES_LOCAL_SKIP line each
   readonly skipped?: readonly string[];
 };
 
@@ -112,7 +110,7 @@ const readLedger = (path: string): RawLedger => {
   }
 };
 
-// A message link or id in a source: what dori directive-audit looks for (unledgered).
+// A message link or id in a source.
 export const LINK_SOURCE = /discord(?:app)?\.com\/channels\/|\d{15,}/;
 
 // The links layer (config directives.links): rows { id, source } another Dori pushed (dori directives links --push). It
@@ -142,7 +140,7 @@ export const retiredError = (path: string, id: unknown): string =>
   `directive ledger ${path}: retired entry ${typeof id === "string" && id ? id : "(no id)"}; a directive the owner dropped is deleted, not kept: delete the entry and move its message ids to the source of the entry that replaced it, or to reviewed with a note`;
 
 // One ledger from the layers: the fork's (common), the pushed links (links: sources only), the host's (local). A local
-// entry with a common id overrides that entry's fields; others are added. tolerant (dori directive-audit): a local line
+// entry with a common id overrides that entry's fields; others are added. tolerant (the hints): a local line
 // that would break the ledger (a source-only line for an id the fork does not have, a field that fails the checks, a
 // line that is no entry) is left out with a DIRECTIVES_LOCAL_SKIP line in skipped, the fork entry it overrode stands,
 // and the rest is read; strict (launch, directives check) keeps every line, so ledgerProblems names it.
@@ -474,77 +472,6 @@ export const textDirectives = (text: string, ledger: Ledger): { readonly e: Dire
 // One line per directive: its tag and the text a brief gets (his prompt, or the lead's rule), on one line.
 export const directiveLine = (e: Directive): string => squashLine(directiveText(e));
 const squashLine = (s: string): string => s.replace(/\s+/g, " ").trim();
-
-// --- the daily audit: the lead's actions and the owner's messages ---
-
-export type Gap = { readonly lane: string; readonly id: string; readonly line: string };
-
-export const leadGaps = (lane: Pick<Lane, "key" | "thread" | "noThread">, ledger: Ledger): Gap[] =>
-  ledger.entries
-    .filter((e) => e.mode === "lead" && e.check === "thread" && (!lane.thread || lane.thread === "none") && !lane.noThread)
-    .map((e) => ({ lane: lane.key, id: e.id, line: `DIRECTIVE_LEAD ${lane.key} ${e.id}: ${e.name}: the lane was launched without a work thread (--thread)` }));
-
-type InboxRow = { ts?: string; id?: string; kind?: string; channel_id?: string; guild_id?: string; author_id?: string; content?: string; transcript?: string | null };
-
-// The owner's messages of the window that read like a standing directive and that no ledger entry cites as its source
-// (by message id) and the lead has not marked reviewed.
-export const unledgered = (inbox: string, ledger: Ledger, owner: string, since: string, guild = ""): Gap[] => {
-  if (!ledger.standing || !owner || !ledger.entries.some((e) => e.mode === "lead" && e.check === "ledger")) return [];
-  const standing = new RegExp(ledger.standing, "i");
-  const cited = ledger.entries.map((e) => e.source).join("\n");
-  const out: Gap[] = [];
-  for (const line of inbox.split("\n")) {
-    if (!line.trim()) continue;
-    let e: InboxRow;
-    try {
-      e = JSON.parse(line) as InboxRow;
-    } catch {
-      continue;
-    }
-    const ms = Date.parse((e.ts ?? "").replace(/(\.\d{3})\d+/, "$1"));
-    if (e.kind || e.author_id !== owner || !e.id || Number.isNaN(ms) || new Date(ms).toISOString() < since) continue;
-    const text = (e.transcript || e.content || "").trim();
-    if (!standing.test(text) || cited.includes(e.id) || ledger.reviewed.includes(e.id)) continue;
-    const g = e.guild_id || guild;
-    const ref = g && e.channel_id ? `https://discord.com/channels/${g}/${e.channel_id}/${e.id}` : `${e.channel_id ?? "?"}/${e.id}`;
-    out.push({ lane: "-", id: e.id, line: `DIRECTIVE_UNLEDGERED ${ref} "${text.replace(/\s+/g, " ").slice(0, 160)}": reads like a standing directive and no ledger entry cites it (directive ledger-same-day); add it to the ledger (owner's words, link) or list its id under reviewed` });
-  }
-  return out;
-};
-
-// The owner's standing directive in two places: a line of the lead's memory (system/ and reference/, where his directives
-// were kept before the ledger) that holds an owner message a ledger entry cites. The ledger is the one place for them, so
-// such a line is only a pointer: it names the entry ("장부:<id>") and does not quote his words again.
-export const POINTER = "장부:";
-export const duplicated = (files: readonly { readonly path: string; readonly text: string }[], ledger: Ledger): Gap[] => {
-  // the message ids a source cites; the guild and channel ids of its links are not messages (a line naming a channel is
-  // not his directive)
-  const places = new Set([...ledger.entries.map((e) => e.source).join("\n").matchAll(/channels\/(\d{15,})\/(\d{15,})\//g)].flatMap((m) => [m[1], m[2]]));
-  const byMessage = new Map<string, Directive[]>();
-  for (const e of ledger.entries) {
-    for (const id of new Set(e.source.match(/\d{15,}/g) ?? [])) if (!places.has(id)) byMessage.set(id, [...(byMessage.get(id) ?? []), e]);
-  }
-  const squash = (s: string): string => s.replace(/\s+/g, " ").trim();
-  const quotes = (line: string, e: Directive): boolean => {
-    // a host line read tolerantly can come without words
-    const w = squash(e.words ?? "");
-    return w.length >= 10 && squash(line).includes(w.slice(0, 30));
-  };
-  const out: Gap[] = [];
-  for (const f of files) {
-    f.text.split("\n").forEach((line, i) => {
-      const entries = [...new Set((line.match(/\d{15,}/g) ?? []).flatMap((id) => byMessage.get(id) ?? []))];
-      if (!entries.length) return;
-      const named = entries.filter((e) => line.includes(`${POINTER}${e.id}`));
-      const bad = named.length ? named.filter((e) => quotes(line, e)) : entries;
-      for (const e of bad) {
-        const why = named.length ? `points at ${POINTER}${e.id} and still quotes his words` : `holds his message that ledger entry ${e.id} cites`;
-        out.push({ lane: "-", id: e.id, line: `DIRECTIVE_DUPLICATE ${f.path}:${i + 1} ${e.id}: the memory line ${why}; the ledger is the one place for it: make the line a pointer "${POINTER}${e.id}" without his words` });
-      }
-    });
-  }
-  return out;
-};
 
 // His words next to the prompt a brief gets for them, one row per owner entry with words: for the owner to read.
 export const promptTable = (ledger: Ledger): string => {

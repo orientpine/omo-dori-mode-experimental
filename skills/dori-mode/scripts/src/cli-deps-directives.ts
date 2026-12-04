@@ -1,8 +1,6 @@
 import { appendInboxRow } from "./inbox-append.ts";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { checkedLedger, DirectiveError, type Ledger } from "./directives.ts";
-import { memoryRepoFor } from "./directive-audit.ts";
 import type { Cli } from "./cli-context.ts";
 import { makeDiscordDeps } from "./cli-deps-discord.ts";
 
@@ -15,10 +13,7 @@ export const makeDirectiveDeps = (cli: Pick<Cli, "config" | "discordToken" | "de
     if (!config.directives.common && !config.directives.local) throw new DirectiveError("no directive ledger is configured (config directives.common and directives.local are empty)");
     return checkedLedger(config, { tolerant: true });
   };
-  // The omo memory repo of this Dori's lead that dori directive-audit reads for DIRECTIVE_DUPLICATE: directives.memory, else
-  // the repo omo keeps for its cwd (handover.cwd, else defaultCwd) under this account's home.
-  const leadMemoryRepo = (): string => config.directives.memory || memoryRepoFor(config.handover.cwd || config.defaultCwd, homedir());
-  // the inbox dori directive-audit reads the owner's messages from and leaves its notices for the lead in
+  // the lead's inbox, where notices for the lead are left
   const auditInbox = (): string => config.handover.inbox || process.env["DORI_DISCORD_INBOX"]?.trim() || join(config.stateDir, "discord", "inbox.jsonl");
   // one row for the lead in that inbox, its kind telling what it is (backlog-start, backlog-ask, ...)
   const leadInbox = (kind: string, id: string, content: string): void => {
@@ -37,5 +32,5 @@ export const makeDirectiveDeps = (cli: Pick<Cli, "config" | "discordToken" | "de
     if (maxAgeMs !== undefined && Date.now() - Date.parse(msg.timestamp ?? "") > maxAgeMs) return `the owner's message is older than ${Math.round(maxAgeMs / 3_600_000)} hours`;
     return undefined;
   };
-  return { hintLedger, leadMemoryRepo, auditInbox, leadInbox, ownerLinkProblem };
+  return { hintLedger, auditInbox, leadInbox, ownerLinkProblem };
 };

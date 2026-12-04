@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { join } from "node:path";
 
-import { runDirectiveAudit } from "../src/directive-audit.ts";
 import { enforcerGone } from "../src/directive-enforced.ts";
 import { COMMON_LEDGER, ledgerProblems, ledgerTable, loadLedger, textDirectives } from "../src/directives.ts";
-import { depsFor, fakeClock, newWorld, withState } from "./fakes.ts";
+import { withState } from "./fakes.ts";
 
 let state: ReturnType<typeof withState>;
 beforeEach(() => {
@@ -68,30 +67,16 @@ test("the ledger table says which check enforces an entry, and that a check is g
   expect(table).toMatch(/\| docs-same-pr \|.*\| 주입 · 코드가 강제함\(DOCS_UNTOUCHED\) \| 포크 \|$/m);
 });
 
-test("dori directive-audit names an entry whose check is gone (DIRECTIVE_ENFORCER_GONE), a code one and one that keeps its mode", async () => {
-  const directives = await ledgerWith("nothing left here");
-  const deps = depsFor(newWorld(), fakeClock(Date.parse("2026-11-17T00:00:00Z")), state.dir, { directives, watchLog: join(state.dir, "watch.log") });
-  const r = await runDirectiveAudit(deps, { since: "2026-11-16T00:00:00.000Z", inbox: join(state.dir, "inbox.jsonl"), owner: "7", dryRun: true });
-  const gone = r.lines.filter((l) => l.startsWith("DIRECTIVE_ENFORCER_GONE"));
-  expect(gone).toEqual([
-    `DIRECTIVE_ENFORCER_GONE kept-check: token KEPT_REFUSED is no longer in ${join(state.dir, "check.ts")} (enforced by ${join(state.dir, "check.ts")}:refuse); it goes into the lead's hints as inject again until the check is back or the ledger names the new one`,
-    `DIRECTIVE_ENFORCER_GONE lost-check: token LOST_REFUSED is no longer in ${join(state.dir, "check.ts")} (enforced by ${join(state.dir, "check.ts")}:refuse); it goes into the lead's hints as inject again until the check is back or the ledger names the new one`,
-  ]);
-});
-
-test("an entry of another mode whose check is gone keeps its mode, and the table and the audit both say the check is gone (review 1 of #493)", async () => {
+test("an entry of another mode whose check is gone keeps its mode, and the table says the check is gone (review 1 of #493)", async () => {
   const check = await write("check.ts", "nothing here");
   const local = { entries: [entry("lead-check", { by: `${check}:refuse`, token: "LEAD_REFUSED" }, "lead")].map((e) => ({ ...e, check: "none" })) };
   const directives = { common: COMMON_LEDGER, local: await write("local.json", JSON.stringify(local)) };
   const loaded = loadLedger({ directives });
   expect(loaded.entries.find((e) => e.id === "lead-check")).toMatchObject({ mode: "lead", gone: { from: "lead" } });
   expect(ledgerTable(loaded)).toMatch(/\| lead-check \|.*\| 리드 행동\(기계 확인 없음, intent-check가 읽음\) · 검사 사라짐\(token LEAD_REFUSED is no longer in .*check\.ts\) \| 로컬 \|$/m);
-  const deps = depsFor(newWorld(), fakeClock(Date.parse("2026-11-17T00:00:00Z")), state.dir, { directives, watchLog: join(state.dir, "watch.log") });
-  const r = await runDirectiveAudit(deps, { since: "2026-11-16T00:00:00.000Z", inbox: join(state.dir, "inbox.jsonl"), owner: "7", dryRun: true });
-  expect(r.lines.filter((l) => l.startsWith("DIRECTIVE_ENFORCER_GONE lead-check:"))[0]).toEndWith("; it keeps mode lead until the check is back or the ledger names the new one");
 });
 
-test("a host line whose enforced is not { by, token } is left out by the tolerant load and the fork entry stands; the audit still runs (review 1 of #493)", async () => {
+test("a host line whose enforced is not { by, token } is left out by the tolerant load and the fork entry stands (review 1 of #493)", async () => {
   const directives = { common: COMMON_LEDGER, local: await write("local.json", JSON.stringify({ entries: [{ id: "docs-same-pr", enforced: null }, { id: "skill-check", enforced: { by: 3, token: "X" } }] })) };
   const loaded = loadLedger({ directives }, { tolerant: true });
   expect(loaded.skipped?.filter((l) => l.includes("enforced"))).toEqual([
@@ -99,9 +84,6 @@ test("a host line whose enforced is not { by, token } is left out by the toleran
     "DIRECTIVES_LOCAL_SKIP skill-check: its local line is left out and the fork entry stands (enforced.by must name the file (and symbol) of the check; enforced.token must be the check's refusal or warning token (letters, digits, _ . -))",
   ]);
   expect(loaded.entries.find((e) => e.id === "docs-same-pr")?.enforced?.token).toBe("DOCS_UNTOUCHED");
-  const deps = depsFor(newWorld(), fakeClock(Date.parse("2026-11-17T00:00:00Z")), state.dir, { directives, watchLog: join(state.dir, "watch.log") });
-  const r = await runDirectiveAudit(deps, { since: "2026-11-16T00:00:00.000Z", inbox: join(state.dir, "inbox.jsonl"), owner: "7", dryRun: true });
-  expect(r.lines.some((l) => l.startsWith("DIRECTIVES_LOCAL_SKIP docs-same-pr:"))).toBe(true);
 });
 
 test("a check path that is a directory or cannot be read does not stop the load: the entry falls back as gone (review 2 of #493)", async () => {
@@ -110,10 +92,6 @@ test("a check path that is a directory or cannot be read does not stop the load:
   const e = loadLedger({ directives }).entries.find((x) => x.id === "dir-check");
   expect(e?.mode).toBe("inject");
   expect(e?.gone?.why).toStartWith(`${state.dir} cannot be read (`);
-  const deps = depsFor(newWorld(), fakeClock(Date.parse("2026-11-17T00:00:00Z")), state.dir, { directives, watchLog: join(state.dir, "watch.log") });
-  const r = await runDirectiveAudit(deps, { since: "2026-11-16T00:00:00.000Z", inbox: join(state.dir, "inbox.jsonl"), owner: "7", dryRun: true });
-  expect(r.failed).toBeUndefined();
-  expect(r.lines.some((l) => l.startsWith("DIRECTIVE_ENFORCER_GONE dir-check: "))).toBe(true);
 });
 
 test("every check the fork ledger names is in this checkout (renaming a token means updating the ledger in the same change)", () => {
