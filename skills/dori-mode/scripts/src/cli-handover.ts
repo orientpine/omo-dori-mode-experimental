@@ -13,8 +13,12 @@ import type { Command } from "./cli-context.ts";
 import { die } from "./cli-context.ts";
 import { makeHandoverDeps } from "./cli-deps-handover.ts";
 
+const HANDOVER_KEYS = new Set(["ack", "frozen", "thaw", "close-frozen", "ready"]);
+
 const handoverCommand: Command = async (context) => {
   const { key, opt, config, flags, lane, rest, cliPath } = context;
+  // any other first word would fall through to the lead handover (audit, gap and audit-summary were removed, owner Q740)
+  if (key !== undefined && !HANDOVER_KEYS.has(key)) die(`HANDOVER_REFUSED unknown subcommand ${key}: dori handover takes ${[...HANDOVER_KEYS].join(", ")}, --lane KEY, or no subcommand for the lead`);
   const { freezeDeps, sendSignal, laneDepsFor, leadDepsFor, passEnv } = makeHandoverDeps(context);
   const here = await currentTmuxSession(run);
   // the one-use grant of a run freshness started (auto hook); kept from the sessions and processes this run starts
