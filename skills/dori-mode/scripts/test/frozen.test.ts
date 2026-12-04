@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 
 import { agentTree, closeDueFrozen, closeFrozen, type FrozenRecord, readFrozen, replacementOf, thawFrozen, writeFrozen } from "../src/frozen.ts";
 import { deadPaneTick, newDeadPaneState } from "../src/dead-panes.ts";
-import { ownerQuiet } from "../src/handover-drain.ts";
+import { ownerQuiet } from "../src/owner-admission.ts";
 import { syncRegistry } from "../src/sync.ts";
 import { depsFor, fakeClock, fakeRunner, newWorld, withState, type World } from "./fakes.ts";
 

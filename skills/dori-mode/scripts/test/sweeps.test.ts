@@ -76,14 +76,13 @@ const omoTail = [
   "(😺 OmO Native by Q Kim) Pursuing goal (22h 12m) goal continues ...",
 ].join("\n");
 const userLine = (at: string, text: string): string => JSON.stringify({ type: "message", timestamp: at, message: { role: "user", content: [{ type: "text", text }] } });
-const noSignals = { signals: async () => ({}) };
 
 test("a lane that reported is not NO-REPORT once its report scrolled off both screens", async () => {
   const deps = (ms: number) => depsFor(world, fakeClock(ms), state.dir, { hooks: { threadReply: ["notify", "{thread}", "{text}"] } });
   await deps(T0).registry.write({ ...working, lastReport: "[REPORT] quiet-lane | milestone | recorder guard holds, PR open" });
   world.screens["w:p7"] = `v6-orig2 is recording.\n${omoTail}`;
   world.screens["lead:p1"] = omoTail;
-  const acts = await freshnessTick(deps(T0 + 21 * MIN), "/home/test", { ...noSignals, leadTranscript: async () => undefined });
+  const acts = await freshnessTick(deps(T0 + 21 * MIN), "/home/test", async () => undefined);
   expect(acts.map((a) => a.kind)).toEqual(["nudged"]);
 });
 
@@ -95,9 +94,9 @@ test("only a lane with a thread is NO-REPORT when neither lane has reported", as
   world.screens["w:p8"] = omoTail;
   world.screens["lead:p1"] = omoTail;
   const transcript = [userLine("2026-01-01T12:05:00.000Z", "[REPORT] other-lane | milestone | not ours"), userLine("2026-01-01T12:06:00.000Z", "[DORI] quiet-lane: 20 min without a new report. Last report: [REPORT] quiet-lane | milestone | quoted, not typed")].join("\n");
-  const before = await freshnessTick(deps(T0 + (deps(T0).config.postAfterMin - 1) * MIN), "/home/test", { ...noSignals, leadTranscript: async () => transcript });
+  const before = await freshnessTick(deps(T0 + (deps(T0).config.postAfterMin - 1) * MIN), "/home/test", async () => transcript);
   expect(before.map((a) => a.kind)).not.toContain("no-report");
-  const acts = await freshnessTick(deps(T0 + 21 * MIN), "/home/test", { ...noSignals, leadTranscript: async () => transcript });
+  const acts = await freshnessTick(deps(T0 + 21 * MIN), "/home/test", async () => transcript);
   expect(acts.filter((a) => a.kind === "no-report").map((a) => [a.lane, a.detail])).toEqual([["quiet-lane", "pane has no [REPORT] line"]]);
   expect(world.calls.some((c) => c[0] === "notify")).toBe(false);
 });
@@ -112,7 +111,7 @@ test("a report typed into the lead is read from its transcript, first line only,
     JSON.stringify({ type: "message", timestamp: "2026-01-01T12:02:00.000Z", message: { role: "assistant", content: [{ type: "text", text: "[REPORT] quiet-lane | done | the lead's own words are not a report" }] } }),
     userLine("2026-01-01T12:14:00.000Z", "[REPORT] quiet-lane | working | replay re-run done, second job waits in the core gate\nevidence: run 21631b1, qa/replay.log"),
   ].join("\n");
-  const acts = await freshnessTick(deps(T0 + 16 * MIN), "/home/test", { ...noSignals, leadTranscript: async () => transcript });
+  const acts = await freshnessTick(deps(T0 + 16 * MIN), "/home/test", async () => transcript);
   expect(acts.map((a) => a.kind)).toEqual([]);
   const lane = await deps(T0).registry.read("quiet-lane");
   expect(lane?.lastReport).toBe("[REPORT] quiet-lane | working | replay re-run done, second job waits in the core gate");
@@ -124,7 +123,7 @@ test("a report wrapped on the lane's screen with a status outside the four words
   await deps(T0).registry.write(working);
   world.screens["lead:p1"] = omoTail;
   world.screens["w:p7"] = ` [REPORT] quiet-lane | working | origin 이동(end-sync 머지: 대회\n c6d071a, 비전 21631b1) 기록\n\n${omoTail}`;
-  const acts = await freshnessTick(deps(T0 + 21 * MIN), "/home/test", { ...noSignals, leadTranscript: async () => undefined });
+  const acts = await freshnessTick(deps(T0 + 21 * MIN), "/home/test", async () => undefined);
   expect(acts.map((a) => a.kind)).toEqual([]);
   expect((await deps(T0).registry.read("quiet-lane"))?.lastReport).toBe("[REPORT] quiet-lane | working | origin 이동(end-sync 머지: 대회 c6d071a, 비전 21631b1) 기록");
 });

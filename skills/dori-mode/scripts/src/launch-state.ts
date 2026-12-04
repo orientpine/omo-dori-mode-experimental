@@ -117,7 +117,7 @@ export const setDone = async (deps: FlowDeps, lane: Lane, done: string, reason: 
 // Marks whether a lane's sessions start without launchEnv. The running session keeps the environment it started with.
 export const setGpu = async (deps: FlowDeps, lane: Lane, on: boolean): Promise<string> => {
   await deps.registry.patch(lane.key, { useGpu: on });
-  return `GPU_SET ${lane.key} ${lane.useGpu ? "on" : "off"} -> ${on ? "on" : "off"}: applies from its next handover or restart; the running session keeps its environment`;
+  return `GPU_SET ${lane.key} ${lane.useGpu ? "on" : "off"} -> ${on ? "on" : "off"}: applies from its next restart; the running session keeps its environment`;
 };
 
 // env(1) arguments that restart a session the way dori opens it (setups/discord-aoe/self-restart.sh): NAME=VALUE for an

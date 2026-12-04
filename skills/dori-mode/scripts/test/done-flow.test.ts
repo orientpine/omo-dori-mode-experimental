@@ -3,7 +3,8 @@ import { claimDone, closeLane, objectDone, watchTick } from "../src/done-flow.ts
 import { sendVerified, UnsafeTextError } from "../src/panes.ts";
 import { SUBMIT_TIMING } from "../src/submit.ts";
 import { type Lane, statusOf } from "../src/registry.ts";
-import { appendRollover, readRollovers } from "../src/rollover.ts";
+import { recordLegacyRollover } from "./legacy-handover-fixtures.ts";
+import { readRollovers } from "../src/rollover-outcomes.ts";
 import { depsFor, fakeClock, newWorld, sent, withState, type World, WT } from "./fakes.ts";
 
 const T0 = Date.parse("2026-01-01T12:00:00.000Z");
@@ -55,7 +56,7 @@ test("five quiet minutes after a claim the lane is closed, its thread marked don
 });
 
 const stuckMove = (key: string, atIso: string, rung = 4) =>
-  appendRollover(state.dir, { kind: "rollover", who: "lane", at: atIso, key, from: "w:p0", to: "w:p1", approvedBy: "auto:handover.autoRolloverLanes", decidedBy: "auto", signals: { stuck: { metric: "dori review #9", n: 4, rung } }, steps: [], result: "done", reasons: [] });
+  recordLegacyRollover(state.dir, { kind: "rollover", who: "lane", at: atIso, key, from: "w:p0", to: "w:p1", approvedBy: "auto:handover.autoRolloverLanes", decidedBy: "auto", signals: { stuck: { metric: "dori review #9", n: 4, rung } }, steps: [], result: "done", reasons: [] });
 
 test("a lane moved for being stuck claims done only with its one outcome line, which lands in the rollover log", async () => {
   // Given: the lane's session came from a stuck (rung 4) rollover
@@ -97,7 +98,7 @@ test("only the move that started the current session is asked about: an earlier 
   const other: Lane = { ...lane, key: "other-lane", pane: "w:p2" };
   await at(T0).registry.write(other);
   stuckMove("other-lane", "2026-01-01T11:00:00.000Z");
-  appendRollover(state.dir, { kind: "rollover", who: "lane", at: "2026-01-01T11:40:00.000Z", key: "other-lane", from: "w:p1", to: "w:p2", signals: { contextPct: 90 }, steps: [], result: "done", reasons: [] });
+  recordLegacyRollover(state.dir, { kind: "rollover", who: "lane", at: "2026-01-01T11:40:00.000Z", key: "other-lane", from: "w:p1", to: "w:p2", signals: { contextPct: 90 }, steps: [], result: "done", reasons: [] });
   expect(await claimDone(at(T0), other, "merged acme/app#3")).toBe("LANE_DONE_CLAIMED other-lane w:p2 merged acme/app#3");
   expect(readRollovers(state.dir).filter((e) => e.kind === "outcome" && e.key === "other-lane")).toEqual([]);
 });

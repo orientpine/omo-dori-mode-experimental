@@ -11,7 +11,7 @@ import { leadReplies, type LeadReply } from "./lead-limit.ts";
 import { readScreen, sendVerified } from "./panes.ts";
 import { join } from "node:path";
 import { LaunchFailed } from "./launch-types.ts";
-import { splitModel } from "./lane-handover.ts";
+import { splitModel } from "./model-ref.ts";
 import { withThinking } from "./lane-model.ts";
 import { startupFailure } from "./launch-screen.ts";
 import { launchDone } from "./launch-finished.ts";

@@ -1,7 +1,8 @@
+import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
-import { LANE_TELL_LEAD_AFTER_MS, laneTellsFile, leadMovedText, noteLaneTell, retryLaneTells } from "../src/lane-tells.ts";
+import { LANE_TELL_LEAD_AFTER_MS, laneTellsFile, leadMovedText, retryLaneTells } from "../src/lane-tells.ts";
 import type { Lane } from "../src/registry.ts";
 import { depsFor, fakeClock, newWorld, sent, withState, type World } from "./fakes.ts";
 
@@ -28,7 +29,9 @@ const setup = async (minutesLater: number, delivered = false) => {
   const clock = fakeClock(Date.parse(AT) + minutesLater * 60_000);
   const base = depsFor(w, clock, state.dir, { backend: "aoe", leadPane: NEW });
   await base.registry.write(lane());
-  noteLaneTell(state.dir, "analytics", PANE, NEW, AT, false);
+  const file = laneTellsFile(state.dir);
+  mkdirSync(join(state.dir, "handover"), { recursive: true });
+  writeFileSync(file, JSON.stringify({ analytics: { pane: PANE, lead: NEW, at: AT, tries: 1 } }));
   return { ...base, delivered: async () => delivered };
 };
 

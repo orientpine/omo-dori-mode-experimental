@@ -1,12 +1,10 @@
-// A lead replaced by dori handover is frozen once the move is committed: SIGSTOP on its agent and every process under it,
-// so it spends no tokens and does nothing, while its pane and its conversation log (JSONL) stay for the next supplement or
-// a look back. One record per frozen pane says what was stopped. dori handover thaw <pane> resumes it (frozen by mistake),
-// dori handover close-frozen closes it, and freshness closes each one handover.frozenCloseH hours after it was frozen.
+// Compatibility for panes frozen before rollover was removed: forward their input and close them when due.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { closeAoeSession, isClosedLine, liveSessions, sessionFor, tmuxPanePid } from "./aoe.ts";
 import { isHerdrPane } from "./herdr.ts";
+import { readJson } from "./read-json.ts";
 import type { Runner } from "./run.ts";
 import { descendants, ended, type Proc, topAgent } from "./session-id.ts";
 
@@ -138,7 +136,7 @@ const resume = (deps: Pick<FreezeDeps, "signal">, rec: FrozenRecord): number => 
 export const thawFrozen = (deps: Pick<FreezeDeps, "signal">, stateDir: string, pane: string): string => {
   // Thaw does not restore ended monitors: the new lead already owns their replacements.
   const rec = readFrozen(stateDir).find((r) => r.pane === pane);
-  if (!rec) return `FROZEN_NONE ${pane}: no frozen session recorded for this pane (dori handover frozen lists them)`;
+  if (!rec) return `FROZEN_NONE ${pane}: no frozen session recorded for this pane`;
   const n = resume(deps, rec);
   rmSync(frozenFile(stateDir, pane), { force: true });
   // running again: texts for it stay with it
@@ -154,7 +152,7 @@ export const closeFrozen = async (deps: FreezeDeps, stateDir: string, rec: Froze
   const due = (): void => {
     if (rec.closeAt) writeFrozen(stateDir, { ...rec, closeAt: new Date(now).toISOString() });
   };
-  const retry = rec.closeAt ? "the next freshness tick tries again" : `dori handover close-frozen ${rec.pane} tries again`;
+  const retry = rec.closeAt ? "the next freshness tick tries again" : "the pane must be closed manually";
   let open: ReturnType<typeof sessionFor>;
   try {
     open = sessionFor(await liveSessions(deps.run, isHerdrPane(rec.pane) && !rec.pane.startsWith("hc:")), rec.pane);
@@ -195,4 +193,9 @@ export const closeDueFrozen = async (deps: FreezeDeps, stateDir: string, now: nu
   return out;
 };
 
-export const frozenLine = (rec: FrozenRecord): string => `FROZEN ${rec.pane} since ${rec.at} (agent ${rec.agentPid}, ${rec.pids.length} processes; ${rec.keepFor?.length ? `closes once the work its monitors started ends (${rec.keepFor.join(",")})` : rec.closeAt ? `closes at ${rec.closeAt}` : "kept until closed by hand"}; replaced by ${rec.to ?? "-"}; log ${rec.oldLog ?? "-"})`;
+// A handover of this lane or the lead runs now: its lock names a live process.
+export const handoverRunning = (stateDir: string, who: "lead" | "lane", key: string, alive: (pid: number) => boolean): boolean =>
+  (who === "lane" ? [join(stateDir, "handover", "lanes", `${key}.lock`)] : [join(stateDir, "handover", "lock")]).some((f) => {
+    const pid = readJson<{ pid?: number }>(f)?.pid;
+    return typeof pid === "number" && pid !== process.pid && alive(pid);
+  });

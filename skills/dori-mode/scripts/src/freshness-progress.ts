@@ -1,7 +1,7 @@
 import type { FlowDeps } from "./done-flow.ts";
 import type { DoriConfig } from "./config.ts";
 import type { Lane } from "./registry.ts";
-import type { SweepAct } from "./freshness-handover.ts";
+import type { SweepAct } from "./freshness.ts";
 import { readScreen, sendVerified } from "./panes.ts";
 import { HUNG_MESSAGE, laneSessionUsage, Supervision } from "./supervision.ts";
 

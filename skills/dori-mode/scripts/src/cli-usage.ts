@@ -33,7 +33,7 @@ const USAGE_START = `dori <command> [options]
                                        the thread's first message (discord.laneStartText {goal}); --dry-run prints the brief
                                        as the lane would read it and opens nothing. The session starts with config
                                        launchEnv (aoe), e.g. the GPU hidden; --use-gpu starts it without, and the
-                                       registry keeps that for handover and restart. The brief is the lead's text: no step
+                                       registry keeps that for restart. The brief is the lead's text: no step
                                        block and no directive of the ledger is added (owner Q738)
   backlog [list [--all]|add <id> --title T --brief FILE --done "..." --cwd DIR [--priority 1-9] [--thread REF|new | --no-thread "<reason>"] [--why-new R] [--goal "owner words"] [--tag T ...] [--ask "<question for the owner>"] [--read-only] [--owner-link URL] [--by owner|lead]|drop <id> [--reason R]|decide <id> [--question Q --hash H] --text "<the owner's answer>"|tick [--force]]
                                        the list of work the owner or the lead put by hand (no GitHub import): with
@@ -66,7 +66,7 @@ const USAGE_START = `dori <command> [options]
                                        the earlier line stays in the lane's doneChanges, the watch log gets DONE_SET, the
                                        brief's footer gets the new line and the lane is told. dori close and the watcher then
                                        read the new line, and every signal still has to read back live
-  set-gpu <key> on|off                 on: the lane's next session (handover, restart) starts without launchEnv; off: with it
+  set-gpu <key> on|off                 on: the lane's next session (restart) starts without launchEnv; off: with it
   launch-env <tmux-session>            env(1) arguments a restart of that session needs to start like dori opens it
                                        (NAME=VALUE for a lane, --unset=NAME for a --use-gpu lane or any other session;
                                        nothing without launchEnv); used by setups/discord-aoe/self-restart.sh

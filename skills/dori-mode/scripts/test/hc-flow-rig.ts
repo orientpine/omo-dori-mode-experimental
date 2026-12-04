@@ -1,6 +1,6 @@
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { shellWords } from "../src/handover.ts";
+import { shellWords } from "../src/shell-words.ts";
 import { run, type Runner } from "../src/run.ts";
 import { FakeHc, type FakeTerminal, terminal } from "./fake-hc.ts";
 import { RUNNING } from "./fakes.ts";

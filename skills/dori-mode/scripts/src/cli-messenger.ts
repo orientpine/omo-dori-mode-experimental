@@ -13,16 +13,15 @@ import { duplicateLine, SEND_DUPLICATE_EXIT, type Sent, sendKey, sendOnce, sentL
 import { realTimers } from "./messenger/typing.ts";
 import type { Command } from "./cli-context.ts";
 import { die, envSlackToken, every } from "./cli-context.ts";
-import { makeHandoverDeps } from "./cli-deps-handover.ts";
+import { guardOwnerCommand } from "./cli-deps-frozen.ts";
 import { makeDiscordDeps } from "./cli-deps-discord.ts";
 import { textRefusal } from "./owner-text-warning.ts";
 import { kakaoRelayProblem } from "../../setups/discord-aoe/kakao-proof.ts";
 
 const sendCommand: Command = async (context) => {
   const { key, onlyOptions, need, opt, flags, postable, textOrFile, config } = context;
-  const { quietGuard } = makeHandoverDeps(context);
   const { checkedDiscordToken, discordApi, ownerSpeech, ownerPlace, notePost, withFileNames } = makeDiscordDeps(context);
-  await quietGuard();
+  await guardOwnerCommand(context);
   const platform = key ?? die("send needs slack, telegram or discord");
   onlyOptions("send", ["to", "text", "text-file", "thread", "edit", "status", "no-typing", "ping", "reply", "again", "file"], 1);
   const to = need("to");

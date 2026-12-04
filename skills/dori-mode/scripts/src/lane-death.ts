@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { paneLife, tmuxPanePid } from "./aoe.ts";
 import { pidAlive } from "./background.ts";
-import { handoverRunning } from "./freshness.ts";
+import { handoverRunning } from "./frozen.ts";
 import { frozenPanes } from "./frozen.ts";
 import { herdrAgentPid, isHerdrPane } from "./herdr.ts";
 import { isHcPane } from "./hc-pane.ts";

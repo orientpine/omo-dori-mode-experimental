@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { loadConfig } from "../src/config.ts";
 import { type Lane, Registry } from "../src/registry.ts";
 import { HUNG_MESSAGE, laneSessionUsage, Supervision, supervisionProblem } from "../src/supervision.ts";
-import { keepSessions } from "../src/lane-handover.ts";
+import { keepSessions } from "./legacy-handover-fixtures.ts";
 import { run } from "../src/run.ts";
 import { withState } from "./fakes.ts";
 import { fixture, lane } from "./supervision-setup.ts";

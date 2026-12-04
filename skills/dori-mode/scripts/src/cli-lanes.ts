@@ -59,7 +59,7 @@ const adoptCommand: Command = async (context) => {
   console.log(`ADOPTED ${l.key} pane=${l.pane} thread=${l.thread}`);
   const reopened = await reopenLaneThread(deps, l);
   if (reopened) console.log(reopened);
-  if (config.backend === "aoe" && Object.keys(config.launchEnv).length) console.log(`ADOPT_ENV ${l.key}: the running session keeps the environment it started with; ${l.useGpu ? "no launchEnv" : "launchEnv"} applies from its next handover or restart`);
+  if (config.backend === "aoe" && Object.keys(config.launchEnv).length) console.log(`ADOPT_ENV ${l.key}: the running session keeps the environment it started with; ${l.useGpu ? "no launchEnv" : "launchEnv"} applies from its next restart`);
   return;
 };
 

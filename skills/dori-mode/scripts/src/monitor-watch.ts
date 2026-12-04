@@ -9,9 +9,8 @@
 // running twice. It trusts the listed programs and options to only read, and the session's environment. What it cannot
 // read (a subshell, a background job, a here-doc, $(( )), ${ }, a comment) is work; a real watch missing here is work
 // too, and the new session arms a watch-only monitor in its place: a manual step, never a second run.
-import { ASSIGN, CLOSE, CONTROL, lex, type Simple, type Word } from "./handover-watch-lex.ts";
+import { ASSIGN, CLOSE, CONTROL, lex, type Simple, type Word } from "./monitor-watch-lex.ts";
 
-export { foregroundOnly } from "./handover-watch-foreground.ts";
 
 // The options each listed program may take (flags: short options alone; vals: short options with a value; num: -N),
 // and what its other words may be. Any other option is work (date -s, grep -r, sort -o are not on the list).

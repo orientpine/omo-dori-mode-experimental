@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { agentPath, captureTmux, herdrAgentArgv, laneEnv, paneLife } from "./aoe.ts";
@@ -7,11 +7,10 @@ import type { FlowDeps } from "./done-flow.ts";
 import { HcStartupError, hcLife, isHcPane } from "./hc-pane.ts";
 import { argvSessionLog, omoInputBox, reviveHerdr, sessionModel } from "./herdr-sessions.ts";
 import { pidAlive } from "./background.ts";
-import { handoverRunning } from "./freshness.ts";
-import { frozenPanes } from "./frozen.ts";
+import { frozenPanes, handoverRunning } from "./frozen.ts";
 import { closeHerdrSession, HerdrStartupError, isHerdrPane, openHerdrSession } from "./herdr.ts";
 import { laneHomeEnv } from "./home-env.ts";
-import { pendingFile, splitModel } from "./lane-handover.ts";
+import { splitModel } from "./model-ref.ts";
 import { sendVerified, submitToPane } from "./panes.ts";
 import type { Question } from "./messenger/discord-cards.ts";
 import { recordMove, withLaneLifecycle } from "./lane-lifecycle.ts";
@@ -59,11 +58,8 @@ export const reviveGoneLane = async (deps: FlowDeps, lane: Lane, prompt: string,
     return await withLaneLifecycle(deps, lane.key, async () => {
     // the lane as it stands now: another revive, a handover or a close may have moved it since it was read
     const moved = (l: Lane | null): string | undefined => (!l ? "not recorded" : statusOf(l) === "closed" || (auto && statusOf(l) === "paused") || l.pane !== gone || l.session !== session ? `${statusOf(l)} in ${l.pane ?? "no pane"}` : undefined);
-    // a handover of the lane (running, one that froze the gone pane, or an interrupted one whose journal is left for its
-    // repair, whose owner may be dead) moves the lane itself: a revive then opens nothing, read again right before the new
-    // pane is written (reviews 4 and 5 of #535)
     const handover = (): string | undefined =>
-      existsSync(pendingFile(config.stateDir, lane.key)) ? `an interrupted handover of the lane is left in ${pendingFile(config.stateDir, lane.key)} for its repair` : frozenPanes(config.stateDir).includes(gone) || handoverRunning(config.stateDir, "lane", lane.key, pidAlive) ? `a handover of the lane is running or holds ${gone}` : undefined;
+      frozenPanes(config.stateDir).includes(gone) || handoverRunning(config.stateDir, "lane", lane.key, pidAlive) ? `a handover of the lane is running or holds ${gone}` : undefined;
     const now = await deps.registry.read(lane.key);
     const moving = handover();
     if (moving) return fail(`${moving}; it moves the lane itself, so nothing was opened`);

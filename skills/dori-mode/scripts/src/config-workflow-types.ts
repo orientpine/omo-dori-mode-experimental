@@ -34,68 +34,8 @@ export type Explore = {
 };
 
 
-// dori handover: switch the lead to a new agent session. prompt starts the first message of the new session (the note's
-// path follows); title names it (empty: the old title plus MMDDhhmm); model (empty: defaultModel); services are the user
-// units restarted after leadPane moves, so long-running sweeps read it again (empty: the update.services units); timers is
-// a regex for `systemctl --user list-timers` lines listed in the note; verifyMin bounds the checks; inbox is the file the
-// inbox probe goes to (empty: DORI_DISCORD_INBOX, else <stateDir>/discord/inbox.jsonl); cwd is where the new session opens
-// (empty: the old lead's path with symlinks resolved); watchers are the watches that are not omo monitors of the old
-// session (a host guard, a separate listener): check is an argv ({pane}, {session} filled in) whose exit 0 means it runs,
-// before the move for the old lead and after it for the new one; arm tells the new session how to start it, if it must.
-// Rollover (moving a session to a new one): readyMin is how long a lane's `dori handover ready` mark stays valid. lane* and
-// lead* are the thresholds at which freshness says a rollover is due (ROLLOVER_DUE): context use in percent (status line),
-// compactions in the session log, hours since the session began, thousands of tokens still held after the last compaction
-// (*AfterCompactK); 0 turns one off. Nothing switches on a threshold: the lead decides (dori rollover-propose prints proposalText
-// for the lead and logs it), runs the handover with --approved-by lead:<reason and signal>, and the handover tells the
-// owner afterwards and logs that message's id. autoRolloverLanes / autoRolloverLead let freshness start it on a measured
-// threshold without asking; off until the owner decides from dori rollover-stats. An
-// automatic lane start waits up to autoWaitMin minutes for the lane's turn to end and moves it at that idle moment; a lane
-// that stays busy, or runs a chain that would die, is asked to reach a safe point first (again after autoRetryMin), and
-// the move starts again once it is idle or marked ready. There is no last try: a move that failed is started again after
-// autoRetryMin minutes, doubling up to 8 times that while failures go on.
-// An automatic start never moves a lane that runs or watches a training or eval chain: one with a tag in trainingTags, or
-// a live monitor whose command, path or description matches trainingWatch (a regex, case-insensitive); the lead moves it.
-// That message to the owner is written by the scripts (rollover.ts ownerRolloverText), one or two plain sentences in
-// discord.locale's language: what moved, why, and that he has nothing to do; it goes in the lane's discord thread or DORI_DISCORD_CHANNEL and carries no
-// pane, config key or link (the watch log does). supplementRounds is how many times a lane handover fills in what the new session's
-// restatement left out (from the note and the old log) and asks again before it rolls back; 0 rolls back at the first gap.
-// A committed lead handover freezes the old lead (SIGSTOP on its agent and every child) instead of closing it; frozenCloseH
-// is how many hours later freshness closes it (0: only by hand, dori handover close-frozen); the owner's message of that
-// rollover says how long the old one is kept, and a lane's says how much context the move took off.
-// statsPeers: "<user>:<absolute path of that Dori's rollover-log.jsonl>" per other Dori on this host, read as that account
-// (sudo -n -u <user> cat) by dori rollover-stats --stuck so one command shows each Dori's stuck rollovers (empty: this one).
-export type HandoverWatcher = { readonly name: string; readonly check: readonly string[]; readonly arm?: string };
-
-export type Handover = {
-  readonly prompt: string;
-  readonly title: string;
-  readonly model: string;
-  readonly services: readonly string[];
-  readonly timers: string;
-  readonly verifyMin: number;
-  readonly inbox: string;
-  readonly cwd: string;
-  readonly watchers: readonly HandoverWatcher[];
-  readonly readyMin: number;
-  readonly laneContextPct: number;
-  readonly laneCompactions: number;
-  readonly laneAgeH: number;
-  readonly laneAfterCompactK: number;
-  readonly leadContextPct: number;
-  readonly leadCompactions: number;
-  readonly leadAgeH: number;
-  readonly leadAfterCompactK: number;
-  readonly autoRolloverLanes: boolean;
-  readonly autoRolloverLead: boolean;
-  readonly autoRetryMin: number;
-  readonly autoWaitMin: number;
-  readonly trainingTags: readonly string[];
-  readonly trainingWatch: string;
-  readonly supplementRounds: number;
-  readonly frozenCloseH: number;
-  readonly proposalText: string;
-  readonly statsPeers: readonly string[];
-};
+// Existing frozen records carry the close time set by this legacy setting.
+export type Handover = { readonly frozenCloseH: number; readonly inbox: string };
 
 // dori backlog: the list the dori-lanes freshness loop starts lanes from (src/backlog.ts); off unless a Dori turns it on
 // hostMaxLanes counts every Dori's backlog lanes on this host (files in hostDir); writeNeedsOwnerLink turns an item added

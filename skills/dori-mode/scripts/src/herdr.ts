@@ -8,12 +8,11 @@ import { powershellData } from "./powershell.ts";
 import { AGENT, type Proc, procTable, topAgent } from "./session-id.ts";
 import { LaunchFailed } from "./launch-types.ts";
 import { hcAgentPid, hcClose, hcLife, hcOpen, hcRead, hcRef, hcSessions, hcShellPid, isHcPane } from "./hc-pane.ts";
-export { paneGroup } from "./hc-pane.ts";
 
 // herdr's side of the session primitives in aoe.ts (dori-mode on herdr, as upstream runs it; ported here for the move of
 // every Dori off aoe/tmux, owner card Q462 2026-11-03). tmux refuses a ":" in a session name and every herdr pane id holds
 // one (w1:p2, measured on herdr 0.9.5), so each primitive there picks the backend from the pane it is given: a lane opened
-// under aoe keeps working after its Dori's config names herdr, and dori handover --lane can move it from one to the other.
+// under aoe keeps working after its Dori's config names herdr.
 // herdr's own agent_status is not used for omo (herdr 0.9.5 has no omo rule and falls back to idle; upstream #62/#63): the
 // state comes from omo's screen, the same marks the aoe side reads (https://github.com/sisyphuslabs/dori-superagent/pull/63,
 // https://github.com/sisyphuslabs/dori-superagent/issues/62).

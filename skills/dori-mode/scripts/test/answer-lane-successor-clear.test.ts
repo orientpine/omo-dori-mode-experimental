@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { sessionFile } from "../src/background.ts";
 import type { FlowDeps } from "../src/done-flow.ts";
 import { readHerdrSessions } from "../src/herdr-sessions.ts";
-import { keepSessions } from "../src/lane-handover.ts";
+import { keepSessions } from "./legacy-handover-fixtures.ts";
 import { QuestionStore } from "../src/messenger/discord-cards.ts";
 import { readAnswerHistory, reconcileRows } from "../src/missed-answers.ts";
 import { procTable, sessionDirFor } from "../src/session-id.ts";
