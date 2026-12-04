@@ -27,7 +27,7 @@ done
 [ "$(id -u)" = 0 ] || [ "$dry" = 1 ] || { echo "GATE_INSTALL_FAIL run with sudo" >&2; exit 2; }
 
 if [ "$rollback" = 1 ]; then
-  systemctl disable --now dori-gate-summary.timer dori-gate-nft.service dori-gate-nft-early.service dori-gate.service 2>/dev/null || true
+  systemctl disable --now dori-gate-summary.timer dori-gate-summary.service dori-gate-nft.service dori-gate-nft-early.service dori-gate.service 2>/dev/null || true
   nft delete table inet dori_gate 2>/dev/null || true
   rm -f /etc/sudoers.d/dori-gate
   echo "GATE_ROLLBACK_OK (state /var/lib/dori-gate and code /opt/dori-gate kept)"
@@ -96,8 +96,9 @@ EOF
 visudo -cf "$tmp" >/dev/null && install -m 0440 "$tmp" /etc/sudoers.d/dori-gate; rm -f "$tmp"
 # 7 the admin's temporary gate (same ports) steps aside
 runuser -u "$admin" -- env XDG_RUNTIME_DIR="/run/user/$admin_uid" systemctl --user disable --now dori-gate-staging.service 2>/dev/null || true
-# the daily summary was removed (owner Q740, 2026-12-04): an older install's timer, units and code go
-systemctl disable --now dori-gate-summary.timer 2>/dev/null || true
+# the daily summary was removed (owner Q740, 2026-12-04): an older install's timer, units and code go; the service is
+# stopped too, since stopping a timer leaves a run it already started going (review 1 of #563)
+systemctl disable --now dori-gate-summary.timer dori-gate-summary.service 2>/dev/null || true
 rm -f /etc/systemd/system/dori-gate-summary.service /etc/systemd/system/dori-gate-summary.timer /opt/dori-gate/summary.py
 systemctl daemon-reload
 systemctl enable --now dori-gate-nft-early.service dori-gate.service dori-gate-nft.service
