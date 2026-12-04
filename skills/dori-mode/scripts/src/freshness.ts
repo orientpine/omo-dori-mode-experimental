@@ -7,7 +7,6 @@ import { laneBackground } from "./lane-wait.ts";
 import { onDuty } from "./duty-line.ts";
 import { waitingRequest } from "./lane-handover.ts";
 import { readRollovers } from "./rollover.ts";
-import { auditDue, weeklyDue, writeMarker } from "./rollover-audit.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { watchLog } from "./watch-log.ts";
@@ -177,16 +176,5 @@ export const freshnessTick = async (deps: FlowDeps, home: string, given: Rollove
     })));
     acts.push(...(await leadStuckAlert(deps, hooks, lead, model, readJson<RolloverDue>(file))));
   }
-  // the audit after each committed handover, once (queued before it starts, so the next sweep does not start a second one),
-  // and the week's summary for the lead
-  if (hooks.audit) {
-    for (const c of auditDue(deps.config.stateDir, now, deps.config.handover)) {
-      writeMarker(c.note, { at: new Date(now).toISOString(), status: "queued" });
-      acts.push({ kind: "rollover_audit", lane: c.key, detail: `${c.stamp}: ${await hooks.audit(c)}` });
-    }
-  }
-  const week = hooks.auditSummary ? weeklyDue(deps.config.stateDir, now, deps.config.scorecard.timeZone, deps.config.handover.auditSummaryAt) : undefined;
-  if (week && hooks.auditSummary) acts.push({ kind: "audit_summary", lane: "lead", detail: hooks.auditSummary(week) });
-  // links first, so a peer's audit later reads what this Dori's ledger holds now
   return acts;
 };

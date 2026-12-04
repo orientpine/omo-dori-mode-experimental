@@ -5,7 +5,6 @@ import { join } from "node:path";
 
 import { launchOf, liveMonitors, missingMonitors, monitorLine } from "../src/handover.ts";
 import { workEnded } from "../src/handover-monitors.ts";
-import { armed } from "../src/rollover-audit.ts";
 
 // port-hc-runtime's lane handover rolled back on 2026-11-08 22:35Z: the old session ran its 4eae ci as a monitor that
 // fed a script to a remote shell (node-dori-do ... ssh ori4eae bash -s < ci.sh > log). launchOf did not see work in it,
@@ -144,17 +143,17 @@ test("a script fed to a shell with combined options or with its output redirecte
   }
 });
 
-// reviews 4, 5 and 7 of #536: the check and the audit take a work monitor's [rearm] replacement when its command is not the
+// reviews 4, 5 and 7 of #536: the check takes a work monitor's [rearm] replacement when its command is not the
 // work's own as sameCommand reads it (the mark is the session's word; a respelling is out of scope); a marked path watch too
-test("the check and the audit count a work monitor's [rearm] replacement as armed, never its own command quoted otherwise", () => {
+test("the check counts a work monitor's [rearm] replacement as armed, never its own command quoted otherwise", () => {
   const job = { description: "job", command: "python3 /tmp/job.py", persistent: true, launch: { why: "a command that is not one of the plain watch shapes", writes: [], detached: false } };
   const as = (e: Record<string, unknown>) => [{ description: "job [rearm]", persistent: true, runtime: { pid: 9 }, ...e }] as never;
-  const both = (e: Record<string, unknown>) => [missingMonitors([job], as(e), () => true, HOME, 0).length === 0, armed(job, as(e), HOME)];
-  expect(both({ command: "until test -e /tmp/job.done; do sleep 2; done; echo DONE" })).toEqual([true, true]);
-  expect(both({ path: "/tmp/job.log", event: "modify" })).toEqual([true, true]);
+  const isArmed = (e: Record<string, unknown>) => missingMonitors([job], as(e), () => true, HOME, 0).length === 0;
+  expect(isArmed({ command: "until test -e /tmp/job.done; do sleep 2; done; echo DONE" })).toBe(true);
+  expect(isArmed({ path: "/tmp/job.log", event: "modify" })).toBe(true);
   // review 7: a plain anchored regex ($ before a closing quote) and a $HOME path are a replacement like any other
-  expect(both({ command: "until grep -Eq '^DONE$' \"$HOME/job.log\"; do sleep 2; done; echo DONE" })).toEqual([true, true]);
-  for (const same of ['python3 "/tmp/job.py"', "python3 '/tmp/job.py'", "python3  /tmp/job.py"]) expect([same, both({ command: same })]).toEqual([same, [false, false]]);
+  expect(isArmed({ command: "until grep -Eq '^DONE$' \"$HOME/job.log\"; do sleep 2; done; echo DONE" })).toBe(true);
+  for (const same of ['python3 "/tmp/job.py"', "python3 '/tmp/job.py'", "python3  /tmp/job.py"]) expect([same, isArmed({ command: same })]).toEqual([same, false]);
 });
 
 // review 6 of #536: a [rearm] monitor re-armed as is keeps matching when only its quoting changed, a $'...' literal in it too

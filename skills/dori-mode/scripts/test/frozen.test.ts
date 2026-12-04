@@ -94,12 +94,12 @@ test("a close that fails stops the old session again and keeps its record, so th
 });
 
 test("a frozen session closed early still forwards texts to the session that replaced it until its close time, through later handovers", async () => {
-  // Given: review #321, a lane's report after the 10-minute audit went to the closed old lead
+  // Given: review #321, a lane's report after an early close went to the closed old lead
   const L2 = "aoe_lead2_5e5e5e5e";
   const L3 = "aoe_lead3_6f6f6f6f";
   writeFrozen(state.dir, rec());
   const deps = { run: fakeRunner(w), procs: async () => [], signal };
-  // When: closed by the audit ten minutes after its handover, then the new lead is itself replaced
+  // When: closed by hand ten minutes after its handover, then the new lead is itself replaced
   const closed = await closeFrozen(deps, state.dir, rec(), Date.parse("2026-10-11T16:45:00Z"));
   writeFrozen(state.dir, rec({ pane: L2, aoeId: "5e5e5e5e00000000", to: L3, at: "2026-10-11T20:00:00.000Z", closeAt: "2026-10-12T20:00:00.000Z" }));
   // Then
@@ -117,7 +117,7 @@ test("a close that failed and a retry that closed still forward texts to the rep
   const base = fakeRunner(w);
   let rmFails = true;
   const deps = { run: async (argv: readonly string[]) => (argv[0] === "aoe" && argv[1] === "rm" && rmFails ? { code: 1, out: "", err: "device busy" } : base(argv)), procs: async () => [], signal };
-  // When: the audit's close fails, the next tick closes it
+  // When: the first close fails, the next tick closes it
   const failed = await closeFrozen(deps, state.dir, rec(), Date.parse("2026-10-11T16:45:00Z"));
   rmFails = false;
   const retried = await closeDueFrozen(deps, state.dir, Date.parse("2026-10-11T16:46:00Z"));

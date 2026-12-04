@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 
 import { launchOf, liveMonitors, missingMonitors } from "../src/handover.ts";
-import { armed } from "../src/rollover-audit.ts";
 
 const HOME = "/home/test";
 const rearmed = (command: string) => [{ description: "w", command, persistent: true, runtime: { pid: 7 } }];
@@ -103,9 +102,6 @@ test("a monitor marked [rearm] is re-armed as is; a work command that takes the 
   const [old] = liveMonitors([{ description: "suite", command: work, persistent: true, runtime: { pid: 7 } }], 0, () => true, HOME);
   expect(old?.launch).toBeDefined();
   expect(missingMonitors([old as never], [{ description: "suite [rearm]", command: work, persistent: true, runtime: { pid: 8 } }], () => true, HOME, 0)).toEqual(["suite (armed again with the command that starts work; arm a watch-only one instead)"]);
-  // the audit after the commit counts the same re-arm as carried, not as a launching command armed again
-  expect(armed(spec as never, [{ ...marked, runtime: { pid: 8 } }] as never, HOME)).toBe(true);
-  expect(armed(old as never, [{ description: "suite [rearm]", command: work, persistent: true, runtime: { pid: 8 } }] as never, HOME)).toBe(false);
   // the mark is the description's last word, not a word inside it
   expect(liveMonitors([{ ...marked, description: "[rearm] h200/kaist inbox" }], 0, () => true, HOME)[0]?.launch).toBeDefined();
 });

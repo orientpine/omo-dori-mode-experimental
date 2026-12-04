@@ -33,7 +33,7 @@ import { iso, openingRuntime, type Runner } from "./run.ts";
 import { AGENT, descendants, ended, type Proc, sessionDirFor } from "./session-id.ts";
 import { commandExecutable } from "./executable.ts";
 import { appendRollover, type OwnerMessage, ownerMessagesFor, approvalProblem, autoReason, type Blocked, clearQuiet, COMMITTED, contextK, decidedBy, heldTyped, inboxMessages, LEAD_PREFIX, lastProposal, leadLines, limitsFor, ownerRolloverText, readRollovers, reportToOwner, rolloverCause, type RolloverEntry, type RolloverRequest, type Said, sessionFile, sessionFixes, filledApproval, measuredSignal, type Signals, sessionSignals, setQuiet, type Sizes, sizePct, type Step, type Supplement, takeAutoGrant, userLines } from "./rollover.ts";
-import { bulletsIn, covered, flat, type Missing, missingHeadings, quoted, quotesIn, section, wholeBullet } from "./restatement.ts";
+import { flat, missingHeadings } from "./restatement.ts";
 import { watchLog } from "./watch-log.ts";
 import { type WorklogFacts, worklogFacts, worklogSection } from "./worklog-notes.ts";
 
@@ -168,26 +168,6 @@ export const SUMMARY_TEMPLATE = [
   "(the exact next action, and the check that tells it worked)",
   "",
 ].join("\n");
-// The headings the new session's restatement needs (written before it acks the probe).
-export const UNDERSTOOD_HEADINGS = ["Goal", "Owner's words", "Decisions", "Next step", "Ruled out", "Questions"] as const;
-
-// What the new session's restatement left out, measured against what the handover holds: the fix ledger and the lane's
-// goal (independent of the summary), and the owner's quoted words and the decisions of the old session's summary.
-export type { Missing };
-
-export const missingFrom = (text: string, facts: LaneFacts): Missing[] => {
-  if (!text.trim()) return [{ kind: "restatement", text: "the restatement file is missing or empty", under: "", source: "the probe" }];
-  const all = flat(text);
-  const ruled = flat(section(text, "Ruled out"));
-  const goal = facts.lane.goal?.trim() ?? "";
-  const out: Missing[] = missingHeadings(text, UNDERSTOOD_HEADINGS).map((h) => ({ kind: "heading", text: `## ${h}`, under: h, source: "the restatement format" }));
-  for (const h of new Set(sessionFixes(facts.lane).map((x) => x.hypothesis))) if (!ruled.includes(flat(h))) out.push({ kind: "tried fix", text: h, under: "Ruled out", source: "the fix ledger (dori fix-attempt), kept apart from the summary" });
-  if (goal && !quoted(all, goal)) out.push({ kind: "owner goal", text: goal, under: "Goal", source: "the lane's registry entry (the owner's words at launch)" });
-  for (const q of quotesIn(section(facts.laneNote, "Owner's words and constraints"))) if (!quoted(all, q) && flat(q) !== flat(goal)) out.push({ kind: "owner's words", text: q, under: "Owner's words", source: "the old session's summary, Owner's words and constraints" });
-  for (const d of bulletsIn(facts.laneNote, "Decisions and why")) if (!covered(all, d)) out.push({ kind: "decision", text: d, under: "Decisions", source: "the old session's summary, Decisions and why", byWords: true, whole: wholeBullet(facts.laneNote, "Decisions and why", d) });
-  return out;
-};
-
 // Written once the new session exists and removed when the run ends either way: a run killed in between (crash, reboot,
 // SIGKILL) leaves it behind, and the next dori handover --lane for that lane repairs the state from it first.
 // fromSession and cwd: the outgoing session and where the new one opens, so a recovery records the lane's sessions too
@@ -439,10 +419,10 @@ export const renderLaneNote = (f: LaneFacts, at: string, stateDir: string): stri
   "",
   "## Do this first",
   "1. Arm every monitor under Monitors again as a persistent monitor, with the same command and filter; one marked LAUNCHES_WORK gets the watch-only monitor its line describes instead, never its own command (its work still runs under the old session or already ended); one marked ENDED is not armed. Take each command, filter and description from its line under Monitors, where they are JSON strings: put them into the tool call as they are (a JSON string is a valid JS string), not retyped and not from the conversation summary, where a copy can differ. Arm each one once, all in one call, and print only how many armed and the ones that failed: each monitor's full reply is context the new session carries to its end. Put every line under Todos into your todo list, word for word: the part before its first \": \" is the phase, the rest without the status in brackets is the task, with that status; the handover checks that your todo list holds each one.",
-  `2. A [LEAD] line with ${PROBE} <id> is a check of this handover: read this whole note and your brief first, then run the dori handover ack command it gives (with its --state) and nothing else for that line. A [LEAD] HANDOVER_SUPPLEMENT <id> line comes from the audit after the commit: it names a file with what you were missing and the old log lines behind it; write those items into the file it names (create it if it is not there) and run the ack command it gives.`,
+  `2. A [LEAD] line with ${PROBE} <id> is a check of this handover: read this whole note and your brief first, then run the dori handover ack command it gives (with its --state) and nothing else for that line.`,
   `3. Read your brief ${f.lane.brief} in full. It still holds: same Done, same footer, and reports still go to the lead.`,
   `4. Until a [LEAD] ${COMMITTED} line arrives, do nothing else: change no file, start no process besides the monitors of step 1, post nothing (your todo list of step 1 is no change). Until then the handover can still roll back and close this session.`,
-  `5. After ${COMMITTED}: ${f.goal ? "register the goal under Goal again with your goal tool, same objective, then continue" : "continue"} the work from where Last reports and the lane's notes leave it. A [LEAD] HANDOVER_SUPPLEMENT line that comes later is the audit after the handover: do what it says and go on. When you find later that the old session knew something this note did not carry and it cost you (you had to ask, redo or guess), run dori handover gap ${f.lane.key} --kind "<owner's words|decision|lead instruction|todo|goal|monitor|tried fix|other>" --text "<one line, no secret values>" and tell the lead.`,
+  `5. After ${COMMITTED}: ${f.goal ? "register the goal under Goal again with your goal tool, same objective, then continue" : "continue"} the work from where Last reports and the lane's notes leave it.`,
   "",
   "## Lane",
   `- Key ${f.lane.key}: ${f.lane.title}. Work thread: ${f.lane.thread}.`,

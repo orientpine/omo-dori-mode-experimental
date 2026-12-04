@@ -1,9 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { backlogTick } from "./backlog.ts";
 import { accountHome, missingWatchers, windowsDetachRefusal } from "./handover.ts";
 import { paneSignals } from "./lane-handover.ts";
-import { type Committed, markerFile, sendAuditSummary } from "./rollover-audit.ts";
 import { AUTO_GRANT_ENV, decidedBy, mintAutoGrant, type RolloverRequest } from "./rollover.ts";
 import { paneTranscriptHas } from "./panes.ts";
 import { retryLaneTells } from "./lane-tells.ts";
@@ -61,20 +60,6 @@ const freshnessCommand: Command = async (context) => {
         const r = await run(["systemd-run", "--user", "--collect", `--unit=${unit}`, "--setenv=DORI_HANDOVER_DETACHED=1", ...(decidedBy(approvedBy) === "auto" ? [`--setenv=${AUTO_GRANT_ENV}=${mintAutoGrant(config.stateDir, "lane", k, Date.now())}`] : []), ...passEnv(), `--property=StandardOutput=append:${log}`, `--property=StandardError=append:${log}`, process.execPath, cliPath, "handover", "--lane", k, "--wait-idle", String(config.handover.autoWaitMin), "--approved-by", approvedBy, ...resumeArgs(request), "--request-at", serves.at, "--request-pane", serves.pane]);
         return r.code === 0 ? { started: true, line: `unit=${unit} log=${log}` } : { started: false, line: `could not start: ${(r.err || r.out).trim().slice(0, 160)}` };
       },
-      // the audit after a committed handover: a detached run, so its supplement round does not hold up the sweep
-      audit: async (c: Committed) => {
-        const refused = windowsDetachRefusal();
-        if (refused) {
-          rmSync(markerFile(c.note), { force: true });
-          return `could not start: ${refused}`;
-        }
-        const unit = `dori-handover-audit-${c.key}-${Date.now()}`;
-        const log = join(config.stateDir, "handover", "run.log");
-        const r = await run(["systemd-run", "--user", "--collect", `--unit=${unit}`, ...passEnv(), `--property=StandardOutput=append:${log}`, `--property=StandardError=append:${log}`, process.execPath, cliPath, "handover", "audit", c.note]);
-        if (r.code !== 0) rmSync(markerFile(c.note), { force: true });
-        return r.code === 0 ? `started unit=${unit} log=${log}` : `could not start: ${(r.err || r.out).trim().slice(0, 160)}`;
-      },
-      auditSummary: (week: string) => sendAuditSummary(deps, laneDeps.inbox ?? join(config.stateDir, "discord", "inbox.jsonl"), week),
     };
     for (const a of await freshnessTick(deps, accountHome(), hooks)) console.log(`${a.kind.toUpperCase()} ${a.lane} ${a.detail}`);
     // a done thread that a post after its close opened again goes back to the archive once quiet (discord.autoArchiveMin)
