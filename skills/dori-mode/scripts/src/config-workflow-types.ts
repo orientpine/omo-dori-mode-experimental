@@ -24,20 +24,14 @@ export type Reviewers = { readonly models: readonly string[]; readonly allowSame
 // identities: "<owner>/<repo>" (any case) -> the name and email every PR commit's author and committer must have (dori review)
 export type MergeGate = { readonly repos: Readonly<Record<string, string>>; readonly identities: Readonly<Record<string, { readonly name: string; readonly email: string }>>; readonly testCommand: readonly string[]; readonly testDir: string; readonly testMinutes: number };
 
-// dori scorecard: where the day's numbers come from and how the card reads. Empty paths leave that line as n/a.
+// What the removed dori scorecard shared with other commands (owner Q740, 2026-12-04): timeZone (state-git times, the
+// daily compaction rows, the weekly handover audit summary), the lead's session folder and the lanes log that dori signals,
+// intent-check and skill-check read, and the pattern of a lead message to a lane.
 export type Scorecard = {
   readonly timeZone: string;
-  readonly language: "en" | "ko";
-  // session files whose cost line ① counts; empty means sessionsDir (every session on the host)
-  readonly sessions: string;
   readonly lanesLog: string;
   readonly leadSessions: string;
-  readonly inbox: string;
-  readonly replyPattern: string;
   readonly leadSendPattern: string;
-  readonly postTo: string;
-  // days of <stateDir>/scorecard/YYYY-MM-DD.json kept; older files are removed when a new one is written
-  readonly keepDays: number;
 };
 
 // dori signals: the failure record of earlier lanes. launchLanes caps how many lanes the "Past signals" section of a new

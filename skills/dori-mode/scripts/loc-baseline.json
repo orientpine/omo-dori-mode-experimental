@@ -17,7 +17,6 @@
   "src/messenger/discord-listener.ts": 599,
   "src/rollover-audit.ts": 580,
   "src/rollover.ts": 847,
-  "src/scorecard.ts": 279,
   "src/state-backup.ts": 428,
   "src/state-git.ts": 356,
   "test/aoe.test.ts": 1416,

@@ -106,29 +106,29 @@ test("alerts and records attempted HEAD when no new ready line appears", async (
 
 test("reports an unset new key when stored code did not know it", async () => {
   // Given
-  baseline(knownConfigKeys().filter((key) => key !== "scorecard.sessions"));
+  baseline(knownConfigKeys().filter((key) => key !== "scorecard.lanesLog"));
   changes = "README.md";
   writeFileSync(deps.configPath, JSON.stringify({ scorecard: { language: "ko" } }));
   // When
   await applyUpdate(deps, options);
   // Then
-  const notice = `CONFIG_NEW_KEY scorecard.sessions unset in ${deps.configPath} (default used)`;
+  const notice = `CONFIG_NEW_KEY scorecard.lanesLog unset in ${deps.configPath} (default used)`;
   expect(lines).toContain(notice);
   expect((await logLines()).some((line) => line.endsWith(notice))).toBe(true);
-  expect((await Bun.file(join(state.dir, "update.json")).json()).keys).toContain("scorecard.sessions");
+  expect((await Bun.file(join(state.dir, "update.json")).json()).keys).toContain("scorecard.lanesLog");
   expect(alerts).toEqual([]);
 });
 
 test("includes new keys in the failure alert but not keys explicitly set", async () => {
   // Given
-  baseline(knownConfigKeys().filter((key) => !["scorecard.sessions", "signals.launchLanes"].includes(key)));
+  baseline(knownConfigKeys().filter((key) => !["scorecard.lanesLog", "signals.launchLanes"].includes(key)));
   writeFileSync(deps.configPath, JSON.stringify({ signals: { launchLanes: 0 } }));
   deps = { ...deps, systemctl: async () => ({ code: 1, out: "", err: "restart refused" }) };
   // When
   await applyUpdate(deps, options);
   // Then
   expect(alerts[0]).toContain("RESTART_FAIL dori-test restart: restart refused");
-  expect(alerts[0]).toContain("CONFIG_NEW_KEY scorecard.sessions");
+  expect(alerts[0]).toContain("CONFIG_NEW_KEY scorecard.lanesLog");
   expect(lines.some((line) => line.includes("CONFIG_NEW_KEY signals.launchLanes"))).toBe(false);
 });
 

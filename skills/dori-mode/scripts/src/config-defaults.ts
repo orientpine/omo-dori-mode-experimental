@@ -78,15 +78,9 @@ export const defaultConfig = (home = homedir()): DoriConfig => ({
   },
   scorecard: {
     timeZone: "UTC",
-    language: "en",
-    sessions: "",
     lanesLog: "",
     leadSessions: "",
-    inbox: "",
-    replyPattern: "^(SENT|POSTED) \\d",
     leadSendPattern: "send-keys\\W+-t\\W+={pane}:\\W+-l|send-text\\W+{pane}\\b|dori\\W+type\\W+{pane}\\b",
-    postTo: "",
-    keepDays: 30,
   },
   related: { recentH: 24, minScore: 0.2, max: 3 },
   signals: {

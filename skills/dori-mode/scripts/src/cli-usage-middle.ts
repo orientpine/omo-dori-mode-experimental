@@ -88,10 +88,6 @@ export const USAGE_MIDDLE = `  challenge <key> --plan FILE [--model M] [--all]
                                        closes with no outcome line gets the --note as one, counted unknown (ROLLOVER_OUTCOME)
   watch                                long-running: emits LANE_* lines every 30 s
   update [--pull] [--dry-run]           apply changed scripts to configured services and report unset new config keys
-  scorecard [--date YYYY-MM-DD|today|yesterday] [--post] [--to discord:<id>]
-                                       the day's token scorecard from session usage, the registry, the lanes log and the
-                                       inbox (no model call), saved to <stateDir>/scorecard/<date>.json and latest.md;
-                                       --post also sends it to scorecard.postTo or DORI_DISCORD_CHANNEL (off by default)
   freshness [--loop MIN]               nudge silent lanes, hand their last report to the lead
   dead-panes [--loop MIN]              print DEAD_PANE <id> for stopped agent panes
   guard [--loop MIN]                   host load, memory, disk and pane-count alerts
