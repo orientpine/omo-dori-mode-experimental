@@ -18,11 +18,6 @@ export type UpdateConfig = {
   readonly services: readonly UpdateService[];
   readonly readyTimeoutSec: number;
   readonly alertPane: string;
-  readonly announce: string;
-  // the maintenance Dori: its [UPDATE] from dori update ends with maintainerAnnounce instead of announce (owner 2026-11-03,
-  // ledger update-notice-once: only it reports an update, once, after every Dori applied it)
-  readonly maintainer: boolean;
-  readonly maintainerAnnounce: string;
 };
 
 export type ArgvTemplate = readonly string[];

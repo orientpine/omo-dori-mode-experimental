@@ -172,7 +172,7 @@ test("prints only UP_TO_DATE when the applied HEAD is unchanged", async () => {
 // setImmediate lets the first run's file reads finish between its tries.
 const waiting = (git: Runner = deps.git): UpdateDeps => ({ ...deps, git, clock: { now: () => 0, sleep: () => new Promise((resolve) => setImmediate(resolve)) } });
 
-test("two updates of one commit at once restart and announce once, the second prints UPDATE_SKIP", async () => {
+test("two updates of one commit at once restart once and send nothing, the second prints UPDATE_SKIP", async () => {
   // Given
   baseline();
   // When
@@ -182,7 +182,7 @@ test("two updates of one commit at once restart and announce once, the second pr
   expect(calls.filter((args) => args.includes("restart"))).toEqual([["systemctl", "--user", "restart", "dori-test"]]);
   const log = await logLines();
   expect(log.filter((line) => line.includes(" UPDATED "))).toHaveLength(1);
-  expect(log.filter((line) => / update ANNOUNCE/.test(line))).toHaveLength(1);
+  expect(alerts).toEqual([]);
   expect(log.filter((line) => line.includes(" UPDATE_SKIP "))).toEqual([`1970-01-01T00:00:00.000Z update UPDATE_SKIP ${next.slice(0, 7)} already applied by the dori update this run waited for`]);
   expect(existsSync(join(state.dir, "update.lock"))).toBe(false);
 });

@@ -7,7 +7,6 @@ import { findLead } from "./lead.ts";
 import { configPath } from "./config.ts";
 import { sendVerified } from "./panes.ts";
 import { applyUpdate } from "./update.ts";
-import { announceChange } from "./update-announce.ts";
 import { deadPaneTick, newDeadPaneState } from "./dead-panes.ts";
 import { watchTick } from "./done-flow.ts";
 import { leadNow } from "./hc-pane.ts";
@@ -29,13 +28,6 @@ import { die, every } from "./cli-context.ts";
 import { makeDiscordDeps } from "./cli-deps-discord.ts";
 import { makeDirectiveDeps } from "./cli-deps-directives.ts";
 import { CheckpointError, takeLock } from "./checkpoint-lock.ts";
-
-const notifyChangeCommand: Command = async (context) => {
-  const { flags, config, need } = context;
-  const files = flags.values.file;
-  process.exitCode = await announceChange({ config, clock: realClock, send: (pane, text) => sendVerified(run, realClock, config, pane, text), print: (line) => console.log(line) }, { summary: need("summary"), files: Array.isArray(files) ? files.filter((file): file is string => typeof file === "string") : [] }) ? 0 : 1;
-  return;
-};
 
 const eyesCommand: Command = async (context) => {
   const { key, onlyOptions, flags, config } = context;
@@ -209,7 +201,6 @@ const transcribeCommand: Command = async (context) => {
 
 export const opsCommands: Readonly<Record<string, Command>> = {
   "boot": bootCommand,
-  "notify-change": notifyChangeCommand,
   "eyes": eyesCommand,
   "update": updateCommand,
   "watch": watchCommand,
