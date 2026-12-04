@@ -61,12 +61,12 @@ const settle = async (deps: FlowDeps, lane: Lane, evidence: string): Promise<str
       return [running];
     }
     const current = (await deps.registry.read(lane.key)) ?? verified;
-    // no summary, or it did not go out: the lead gets the line, and the lane (still idle in its session) is told how to claim again
-    const gate = result.lines.find((l) => l.startsWith("CLOSE_SUMMARY_MISSING ") || l.startsWith("CLOSE_SUMMARY_NOT_SENT "));
-    if (gate) return [gate, await objectDone(deps, current, [`${gate.startsWith("CLOSE_SUMMARY_MISSING ") ? "no summary for the owner's thread" : "the summary did not reach the owner's thread"} (${gate.split(": ").slice(1).join(": ").slice(0, 300)}); claim again with dori claim-done ${lane.key} --evidence \"...\" --summary \"<2 to 5 plain lines in the owner's language: what changed, what is left, when it reaches where it is used>\"`])];
+    // a summary refused, or one that did not go out: the lead gets the line, and the lane (still idle in its session) is told how to claim again
+    const gate = result.lines.find((l) => l.startsWith("CLOSE_SUMMARY_REFUSED ") || l.startsWith("CLOSE_SUMMARY_NOT_SENT "));
+    if (gate) return [gate, await objectDone(deps, current, [`${gate.startsWith("CLOSE_SUMMARY_REFUSED ") ? "the summary is not fit for the owner's thread" : "the summary did not reach the owner's thread"} (${gate.split(": ").slice(1).join(": ").slice(0, 300)}); claim again with dori claim-done ${lane.key} --evidence \"...\" --summary \"<2 to 5 plain lines in the owner's language: what changed, what is left, when it reaches where it is used>\"`])];
     return [await objectDone(deps, current, result.lines.filter((l) => l.startsWith("SIGNAL NOT")))];
   }
-  return [...result.lines.filter((l) => l.startsWith("CLOSE_SUMMARY ") || l.startsWith("COST ") || l.startsWith("THREAD_MISSING ") || l.startsWith("THREAD_DONE_WARN ") || l.startsWith("THREAD_STATUS_WARN ") || l.startsWith("DORI_SCRATCH_LEFT ")), `LANE_CLOSED ${lane.key} ${result.lines.at(-1)?.split(" ").slice(2).join(" ") ?? ""}`];
+  return [...result.lines.filter((l) => l.startsWith("CLOSE_SUMMARY ") || l.startsWith("CLOSE_SUMMARY_NONE ") || l.startsWith("COST ") || l.startsWith("THREAD_MISSING ") || l.startsWith("THREAD_DONE_WARN ") || l.startsWith("THREAD_STATUS_WARN ") || l.startsWith("DORI_SCRATCH_LEFT ")), `LANE_CLOSED ${lane.key} ${result.lines.at(-1)?.split(" ").slice(2).join(" ") ?? ""}`];
 };
 
 // dori watch outlives a handover that moves leadPane (it restarts only handover.services), and the frozen record and the

@@ -78,8 +78,8 @@ export const USAGE_MIDDLE = `  challenge <key> --plan FILE [--model M] [--all]
                                        last answer, a tool call running) is waited for, up to 2 min (CLOSE_WAITED), and one
                                        still busy then is CLOSE_WAITING_LANE, exit 2, nothing changed; --force cuts it off.
                                        A lane with a work thread first posts
-                                       its summary for the owner there (--summary, the claim's, else one a model writes from
-                                       its last report and REPORT.md): none is CLOSE_SUMMARY_MISSING, a post that failed is
+                                       its own summary for the owner there (--summary, else the claim's; none posts nothing,
+                                       CLOSE_SUMMARY_NONE): one not fit for him is CLOSE_SUMMARY_REFUSED, a post that failed is
                                        CLOSE_SUMMARY_NOT_SENT, exit 2 and nothing changed. Then a discord:<id> thread is set
                                        done and archived when DORI_DISCORD_TOKEN is set; a thread another open lane or an
                                        open card uses only gets the summary posted. With the result already in the thread

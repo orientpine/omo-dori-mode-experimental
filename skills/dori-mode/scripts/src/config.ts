@@ -57,7 +57,7 @@ export const migrateOldKeys = (input: Raw): { readonly raw: Raw; readonly warnin
   // 2026-11-02 (owner card Q442): the periodic owner check is gone; its stage ordering with it
   drop("explore", "stagePattern", "the periodic check of lane reports it ordered was removed; lanes run dori intent-check at each stage change");
   drop("handover", "laneRepeats", "a stuck lane is due for a rollover at rung 4 of the stuck ladder");
-  drop("discord", "doneText", "a close posts the lane's own summary for the owner (dori claim-done --summary, or one a model writes from its last report and REPORT.md), and a lane with a thread does not close without one");
+  drop("discord", "doneText", "a close posts the lane's own summary for the owner (dori claim-done --summary), and nothing without one");
   // owner 2026-11-04 "이거 뭐야? 시간도 안맞고 말이야 도움도 안돼": freshness posts nothing in the owner's thread on its own
   for (const key of ["quietText", "postRawReports"]) drop("discord", key, "dori freshness posts nothing in the owner's thread on its own; a silent lane's last report goes to the lead, who tells the owner in one plain line if he needs it");
   // owner 2026-10-20 "이건 왜 아직 기계적 구문 생성이 남아있어?": the rollover message is written, not filled in

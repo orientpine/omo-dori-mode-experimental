@@ -354,16 +354,14 @@ test("dori close posts the summary in the thread before it sets the done mark an
   expect({ code: closed.code, after }).toEqual({ code: 0, after: [`POST /channels/${ID}/typing`, `POST /channels/${ID}/messages ${SUMMARY}`, `GET /channels/${ID}`, `PATCH /channels/${ID} ✅ fix login`, `PATCH /channels/${ID} archived=true`] });
 });
 
-// owner 2026-10-19 23:53 KST "왜 안알려주고 닫아?": a close with nothing for the owner is refused and changes nothing
-test("dori close without a summary is CLOSE_SUMMARY_MISSING: exit 2, nothing posted, the thread keeps its mark and stays open", async () => {
+// owner Q740 (2026-12-04): a close without the lane's own summary posts nothing and still finishes the thread
+test("dori close without a summary posts nothing, then marks the thread done and archives it", async () => {
   await cli("open", "fix login", "--first", "Start");
   closable("lane-a");
   const before = http().calls.length;
   const closed = await dori("close", "lane-a");
-  expect({ code: closed.code, missing: closed.out.split("\n").at(-1), calls: http().calls.length - before, name: http().name, archived: http().archived }).toEqual({
-    code: 2, missing: "CLOSE_SUMMARY_MISSING lane-a: no report, claim or REPORT.md to write one from", calls: 0, name: "🔄 fix login", archived: false,
-  });
-  expect(JSON.parse(readFileSync(join(state.dir, "lanes", "lane-a.json"), "utf8")).closedAt).toBeUndefined();
+  const posts = http().calls.slice(before).filter((c) => c.method === "POST" && c.path.endsWith("/messages")).length;
+  expect({ code: closed.code, posts, name: http().name, archived: http().archived }).toEqual({ code: 0, posts: 0, name: "✅ fix login", archived: true });
 });
 
 test("a summary for the owner with a path, a commit hash or backticks is refused before anything happens", async () => {

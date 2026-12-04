@@ -116,8 +116,7 @@ const USAGE_START = `dori <command> [options]
                                        it the claim is ROLLOVER_OUTCOME_MISSING, exit 2, nothing recorded
                                        (what changed, what is left, when it reaches where it is used), posted before the close
                                        marks the thread done; paths, commit hashes, backticks or report heads are refused
-                                       (SUMMARY_REFUSED, exit 2). Without it the close has a model write one from the lane's
-                                       last report and REPORT.md
+                                       (SUMMARY_REFUSED, exit 2). Without it the close posts nothing in the thread
   object-done <key> --reason TEXT [--reason TEXT ...]
   pause  <key> <reason>                park a lane that waits on a human: no freshness nudge or post, LANE_BLOCKED or
                                        DEAD_PANE for it, and a done claim does not close it; the reason goes in its history.

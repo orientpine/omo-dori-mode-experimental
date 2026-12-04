@@ -11,13 +11,15 @@ import { isRepeat } from "./send-dedupe.ts";
 export const postCloseThread = async (deps: FlowDeps, lane: Lane, already: string | undefined, threadText: string, holders: readonly string[], cleanup: string[], warnings: string[]): Promise<string | undefined> => {
   const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, 160);
   const hook = deps.config.hooks.threadDone;
-  if (already) {
-    if (holders.length) cleanup.push(`thread left open: ${holders.join("; ")}; result already posted (${already})`);
-    else if (deps.markThreadDone && lane.thread.startsWith("discord:")) cleanup.push(`result already posted (${already})`);
+  // nothing to post: the result is already there, or the lane gave no summary (owner Q740)
+  const quiet = already ? `result already posted (${already})` : hasThread(lane) && !threadText ? "no summary from the lane, nothing posted" : undefined;
+  if (quiet) {
+    if (holders.length) cleanup.push(`thread left open: ${holders.join("; ")}; ${quiet}`);
+    else if (deps.markThreadDone && lane.thread.startsWith("discord:")) cleanup.push(quiet);
     else {
       // without a Discord token only the threadDone hook marks a thread done, and it posts a text: posting nothing wins
-      warnings.push(`THREAD_DONE_WARN ${lane.key} ${lane.thread}: result already posted (${already}) and no Discord token to mark the thread done without a post; mark it by hand`);
-      cleanup.push(`result already posted (${already}); thread not marked done`);
+      warnings.push(`THREAD_DONE_WARN ${lane.key} ${lane.thread}: ${quiet} and no Discord token to mark the thread done without a post; mark it by hand`);
+      cleanup.push(`${quiet}; thread not marked done`);
     }
   } else if (holders.length) {
     const text = `${lane.title}: ${threadText}`;

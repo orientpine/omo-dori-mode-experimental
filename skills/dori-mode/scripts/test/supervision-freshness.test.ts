@@ -160,15 +160,15 @@ describe("supervision in the freshness sweep and the close", () => {
     } finally { state.done(); }
   });
 
-  test("a close refused after its Done signals (no summary for a thread) records no cost; the close that goes through takes the reading then", async () => {
+  test("a close refused after its Done signals (a summary not fit for the owner) records no cost; the close that goes through takes the reading then", async () => {
     const state = withState();
     try {
       const world = newWorld();
       const deps = depsFor(world, fakeClock(T0), state.dir);
       const threaded = { ...working, thread: "discord:1566844859174756462" };
       await deps.registry.write(threaded);
-      const refused = await closeLane(deps, threaded, "verified");
-      expect(refused.closed).toBe(false);
+      const refused = await closeLane(deps, threaded, "verified", "see ~/.dori/qa/quiet-lane/REPORT.md");
+      expect([refused.closed, refused.lines.at(-1)?.startsWith("CLOSE_SUMMARY_REFUSED quiet-lane: ")]).toEqual([false, true]);
       expect(refused.lines.some((l) => l.startsWith("COST "))).toBe(false);
       expect(existsSync(join(state.dir, "lane-state", "quiet-lane", "cost.jsonl"))).toBe(false);
       const closed = await deps.registry.write(working).then(() => closeLane(deps, working, "verified")); // thread taken off its record
