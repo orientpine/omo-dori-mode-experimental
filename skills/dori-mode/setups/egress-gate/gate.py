@@ -1826,8 +1826,10 @@ class Gate:
             self.kakao_facts[link] = dict(kakao=kakao[1])
         if call is not None:
             self.call_facts[link] = call[1]
-        # The cache must not extend the original message's age allowance.
-        self.cache[("proof", reference)] = (time.monotonic() + min(600, maximum - age), link)
+        # The cache must not extend the original message's age allowance. A call handoff is checked afresh on every
+        # write: the relay can still edit it, and its last edit must stay inside the call (review 3 of #556).
+        if call is None:
+            self.cache[("proof", reference)] = (time.monotonic() + min(600, maximum - age), link)
         return link
 
     async def order_proof(self, headers: dict) -> str:

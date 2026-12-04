@@ -168,7 +168,7 @@ and needs that very call id back, `connection: STREAM` (the bridge's media strea
 `status` reads `ANSWERED` for every outbound call, so it is not used), and the other party (`fromNumber`
 of an inbound call, `toNumber` of an outbound one) equal to `OWNER_PHONE`, a Korean mobile number. The post's time (its
 message id) must lie between a minute before the call began and its end plus `grace_seconds` (a call not yet `ANSWERED` counts
-as `call_seconds` long, an ended call without a duration as none), and so must its last edit (`edited_timestamp`:
+as `call_seconds` long, an ended call without a duration as none), and so must its last edit (`edited_timestamp`, checked afresh on every write: a call handoff's proof is not cached;
 the bot edits a handoff only to add the phone-reply mark while he talks, and a later edit could turn any post of
 that call into an order), and within `owner_proof.max_age_hours`. Anything else, another number, a post without that last line or with a
 second one, a KAT error or a missing setting, refuses with `owner-message-required`. Use the post's own `channel_id/message_id`

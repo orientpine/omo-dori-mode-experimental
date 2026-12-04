@@ -652,6 +652,16 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         status, _ = await self.request(origin="20/" + post["id"])
         self.assertEqual(status, 200)
 
+    async def test_owner_phone_call_is_checked_again_after_a_pass_so_a_later_edit_is_refused(self):
+        started = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        post = self.phone_call(callPhase="ANSWERED", duration=30, createdAt=started)
+        status, _ = await self.request(origin="20/" + post["id"])
+        self.assertEqual(status, 200)
+        post["edited_timestamp"] = dt.datetime.now(dt.timezone.utc).isoformat()  # after the call, cache kept
+        status, body = await self.request(origin="20/" + post["id"])
+        self.assertEqual((status, json.loads(body)["error"]), (403, "owner-message-required"))
+        self.assertEqual(len(self.kat_requests), 2)
+
     async def test_owner_phone_call_takes_a_second_relay_for_a_voice_bot_on_another_dori(self):
         post = self.phone_call()
         relay = self.config["owner_proof"]["owner_call"][0]
