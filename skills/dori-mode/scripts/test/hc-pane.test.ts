@@ -167,7 +167,7 @@ test.each(["handover", "rollover-propose", "rollover-stats"])("the retired %s co
     const child = Bun.spawn([process.execPath, join(import.meta.dir, "..", "src", "cli.ts"), command], { env, stdout: "pipe", stderr: "pipe" });
     const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     expect({ code, err }).toEqual({ code: 1, err: "" });
-    expect(out).toContain("compaction-trial");
+    expect(out).not.toContain("compaction-trial");
     expect(out).not.toContain(`\n  ${command} `);
     expect(existsSync(marker)).toBe(false);
   } finally {

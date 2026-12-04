@@ -40,7 +40,6 @@ import { messengerCommands } from "./cli-messenger.ts";
 import { inboundCommands } from "./cli-inbound.ts";
 import { cardsCommands } from "./cli-cards.ts";
 import { threadCommands } from "./cli-thread.ts";
-import { compactionTrialCommands } from "./cli-compaction-trial.ts";
 import { journalCommands } from "./cli-journal.ts";
 import { imageCommands } from "./image.ts";
 
@@ -176,7 +175,6 @@ const commands: Readonly<Record<string, Command>> = {
   ...inboundCommands,
   ...cardsCommands,
   ...threadCommands,
-  ...compactionTrialCommands,
   ...journalCommands,
   ...imageCommands,
 };

@@ -7,7 +7,7 @@ import type { ArgvTemplate, DoriConfig } from "./config-types.ts";
 import { defaultConfig } from "./config-defaults.ts";
 import { OWNER_SPEECHES } from "./config-discord.ts";
 import { heavyDynamicProblem, heavyQueueProblem } from "./config-heavy.ts";
-import { compactionTrialProblem, ConfigError } from "./config-validation.ts";
+import { ConfigError } from "./config-validation.ts";
 import { configPath, expandHome } from "./config-env.ts";
 
 export * from "./config-heavy.ts";
@@ -48,6 +48,10 @@ export const migrateOldKeys = (input: Raw): { readonly raw: Raw; readonly warnin
   const removedLeadAlerts = "the lead wake and owner alerts were removed (owner Q740)";
   for (const key of ["leadWakeMin", "leadInboxMin"]) if (Object.hasOwn(raw, key)) { delete raw[key]; warnings.push(`CONFIG_OLD_KEY ${key} is no longer read: ${removedLeadAlerts}; remove it from the config`); }
   for (const key of ["leadLimitText", "leadLimitNoTimeText", "leadBackText", "leadDownText", "leadResumedText", "leadResumeFailText"]) drop("discord", key, removedLeadAlerts);
+  if (Object.hasOwn(raw, "compactionTrial")) {
+    delete raw["compactionTrial"];
+    warnings.push("CONFIG_OLD_KEY compactionTrial is no longer read: the early-compaction trial and automatic early compaction were removed (owner Q743); remove it from the config");
+  }
   const userReviewers = "models" in (input["reviewers"] ?? {});
   drop("handover", "laneRepeats", "the stuck ladder, dori tree, challenge, fork-explore, research and intent-check were removed (owner Q740)");
   for (const key of ["prompt", "title", "model", "services", "timers", "verifyMin", "cwd", "watchers", "readyMin", "laneContextPct", "laneCompactions", "laneAgeH", "laneAfterCompactK", "leadContextPct", "leadCompactions", "leadAgeH", "leadAfterCompactK", "autoRolloverLanes", "autoRolloverLead", "autoRetryMin", "autoWaitMin", "trainingTags", "trainingWatch", "supplementRounds", "proposalText", "statsPeers"]) drop("handover", key, "lead and lane rollover was removed (owner Q740)");
@@ -112,13 +116,11 @@ export const loadConfig = async (path = configPath(), home = homedir(), warn: (l
   // https://github.com/sisyphuslabs/dori-superagent/pull/284: the lead must be on a terminal runtime.
   if (leadRuntime !== undefined && !isRuntimeKind(leadRuntime)) throw new ConfigError(`${path}: leadRuntime must be "herdr" or "hc" (unset: follows runtime), not ${JSON.stringify(leadRuntime)}`);
   for (const w of migrated.warnings) warn(`${w} (${path})`);
-  const merged: DoriConfig = { ...base, ...raw, update: { ...base.update, ...raw.update }, guard: { ...base.guard, ...raw.guard }, hooks: { ...base.hooks, ...raw.hooks }, discord: { ...base.discord, ...raw.discord }, reviewers: { ...base.reviewers, ...raw.reviewers }, mergeGate: { ...base.mergeGate, ...raw.mergeGate }, scorecard: { ...base.scorecard, ...raw.scorecard }, explore: { ...base.explore, ...raw.explore }, handover: { ...base.handover, ...raw.handover }, supervision: { ...base.supervision, ...raw.supervision }, compactionTrial: { ...base.compactionTrial, ...raw.compactionTrial }, related: { ...base.related, ...raw.related }, stateGit: { ...base.stateGit, ...raw.stateGit, backup: { ...base.stateGit.backup, ...raw.stateGit?.backup } }, heavyQueue: { ...base.heavyQueue, ...raw.heavyQueue }, backlog: { ...base.backlog, ...raw.backlog } };
+  const merged: DoriConfig = { ...base, ...raw, update: { ...base.update, ...raw.update }, guard: { ...base.guard, ...raw.guard }, hooks: { ...base.hooks, ...raw.hooks }, discord: { ...base.discord, ...raw.discord }, reviewers: { ...base.reviewers, ...raw.reviewers }, mergeGate: { ...base.mergeGate, ...raw.mergeGate }, scorecard: { ...base.scorecard, ...raw.scorecard }, explore: { ...base.explore, ...raw.explore }, handover: { ...base.handover, ...raw.handover }, supervision: { ...base.supervision, ...raw.supervision }, related: { ...base.related, ...raw.related }, stateGit: { ...base.stateGit, ...raw.stateGit, backup: { ...base.stateGit.backup, ...raw.stateGit?.backup } }, heavyQueue: { ...base.heavyQueue, ...raw.heavyQueue }, backlog: { ...base.backlog, ...raw.backlog } };
   if (merged.backlog.pairRepairPattern && merged.backlog.writeNeedsOwnerLink) warn(`CONFIG_BACKLOG_REPAIR_EXEMPT backlog.pairRepairPattern and backlog.writeNeedsOwnerLink are both on: #dori-pair repair requests start without an owner message link, because the owner's standing rule that faults of the Dori base go to the maintenance Dori is their approval (${path})`);
   if (raw.runtime !== undefined && !isRuntimeKind(raw.runtime)) throw new ConfigError(`${path}: runtime must be "herdr" or "hc" (unset: detected), not ${JSON.stringify(raw.runtime)}`);
   const supervisionBad = supervisionProblem((raw as { supervision?: unknown }).supervision);
   if (supervisionBad) throw new ConfigError(`${path}: invalid ${supervisionBad}`);
-  const trialBad = compactionTrialProblem((raw as { compactionTrial?: unknown }).compactionTrial);
-  if (trialBad) throw new ConfigError(`${path}: invalid ${trialBad}`);
   // dori state-git loop sleeps everyMin: Bun.sleep(NaN) and any Bun.sleep under 1 ms return at once, so it would commit back
   // to back (the --loop check of upstream #131/#134, https://github.com/sisyphuslabs/dori-superagent/pull/134)
   const everyMin: unknown = merged.stateGit.everyMin;

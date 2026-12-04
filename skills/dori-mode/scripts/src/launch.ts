@@ -9,7 +9,6 @@ import { omoSession, readScreen } from "./panes.ts";
 import type { Lane } from "./registry.ts";
 import { Reports } from "./reports.ts";
 import { watchLog } from "./watch-log.ts";
-import { assignArm } from "./compaction-keep.ts";
 import { type LaunchInput, LaunchError, LaunchFailed, NEW_THREAD, ThreadMissingError } from "./launch-types.ts";
 import { failureOf, startupGoal, openHerdr, openAoe } from "./launch-startup.ts";
 import { validateLaunch, threadGate, relatedGate, doneWeakWarning } from "./launch-gates.ts";
@@ -92,8 +91,7 @@ export const launchLane = async (deps: FlowDeps, input: LaunchInput, warn: (line
     }
     throw e instanceof LaunchFailed && openedThread ? new LaunchFailed(e.message, openedThread) : e;
   });
-  const arm = assignArm(deps.config, input.key, draft.tags ?? [], deps.clock.now());
-  const lane: Lane = { ...draft, model, reportProtocol: "jsonl-v1", pane: opened.pane, ...(opened.tab ? { tab: opened.tab } : {}), ...(opened.session ? { session: opened.session, sessionVia: "launch" } : {}), ...(arm ? { trialArm: arm } : {}) };
+  const lane: Lane = { ...draft, model, reportProtocol: "jsonl-v1", pane: opened.pane, ...(opened.tab ? { tab: opened.tab } : {}), ...(opened.session ? { session: opened.session, sessionVia: "launch" } : {}) };
   // merged onto the record as it is now, under the lane's lock: what a sweep wrote while the agent started is kept
   await writeOnFresh(deps, lane);
   if (!registered) new Reports(deps.config.stateDir).append({ type: "activity", key: lane.key, at: new Date(deps.clock.now()).toISOString(), state: "running", text: `lane launched in ${lane.pane ?? "unknown"}` });

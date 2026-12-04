@@ -1,6 +1,6 @@
 import type { FlowDeps } from "./done-flow.ts";
 import { omoPane, paneTranscript, readScreen, sendVerified } from "./panes.ts";
-import { dailyFile, dailySnapshot, type KeepAct, keepTick } from "./compaction-keep.ts";
+import { type KeepAct, keepTick } from "./compaction-keep.ts";
 import { type Lane, statusOf } from "./registry.ts";
 import { laneBackground } from "./lane-wait.ts";
 import { onDuty } from "./duty-line.ts";
@@ -11,12 +11,11 @@ import { superviseLane } from "./freshness-progress.ts";
 import { lastReportLine, transcriptReport } from "./freshness-reports.ts";
 import { type Progress, ReportError, reportLine, Reports } from "./reports.ts";
 
-export type SweepAct = { readonly kind: "nudged" | "nudge-failed" | "no-report" | "journal-error" | "stuck" | "research_started" | "research_not_started" | "lane_cap" | "stalled" | "usage_unknown" | "supervision_error" | KeepAct["kind"] | "trial_daily"; readonly lane: string; readonly detail: string };
+export type SweepAct = { readonly kind: "nudged" | "nudge-failed" | "no-report" | "journal-error" | "stuck" | "research_started" | "research_not_started" | "lane_cap" | "stalled" | "usage_unknown" | "supervision_error" | KeepAct["kind"]; readonly lane: string; readonly detail: string };
 
 export * from "./freshness-reports.ts";
 
-// the re-anchor and the early-compaction trial (compaction-keep.ts), for working and not-done lanes alike; a failure is
-// one watch-log line, never the end of the sweep
+// Re-anchor working and not-done lanes alike; a failure is one watch-log line, never the end of the sweep.
 const keepLane = async (deps: FlowDeps, key: string, fallback: Lane): Promise<SweepAct[]> => {
   try {
     return await keepTick(deps, (await deps.registry.read(key)) ?? fallback);
@@ -140,6 +139,5 @@ export const freshnessTick = async (deps: FlowDeps, home: string, leadTranscript
       if (!known) acts.push({ kind: "no-report", lane: lane.key, detail: lane.reportProtocol === "jsonl-v1" ? "report journal has no report" : "pane has no [REPORT] line" });
     }
   }
-  if (dailySnapshot(deps.config, await deps.registry.list(), now)) acts.push({ kind: "trial_daily", lane: "lead", detail: `compaction trial day written to ${dailyFile(deps.config.stateDir)}` });
   return acts;
 };
