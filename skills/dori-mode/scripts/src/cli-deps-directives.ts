@@ -20,7 +20,7 @@ export const makeDirectiveDeps = (cli: Pick<Cli, "config" | "discordToken" | "de
   const leadMemoryRepo = (): string => config.directives.memory || memoryRepoFor(config.handover.cwd || config.defaultCwd, homedir());
   // the inbox dori directive-audit reads the owner's messages from and leaves its notices for the lead in
   const auditInbox = (): string => config.handover.inbox || process.env["DORI_DISCORD_INBOX"]?.trim() || join(config.stateDir, "discord", "inbox.jsonl");
-  // one row for the lead in that inbox, its kind telling what it is (backlog-start, backlog-ask, host-guard, ...)
+  // one row for the lead in that inbox, its kind telling what it is (backlog-start, backlog-ask, ...)
   const leadInbox = (kind: string, id: string, content: string): void => {
     appendInboxRow(auditInbox(), { ts: new Date().toISOString(), id, kind, content });
   };
