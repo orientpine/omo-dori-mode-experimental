@@ -2,14 +2,14 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
 import type { DoriConfig } from "./config.ts";
-import { type Enforced, enforcedLabel, enforcedProblems, withEnforcers } from "./directive-enforced.ts";
+import { type Enforced, enforcedProblems, withEnforcers } from "./directive-enforced.ts";
 
 // The directive ledger: the owner's standing directives in machine-readable form, in two layers. The fork's
 // references/directives.json holds the directives every Dori shares (no links, names or paths); a host's local file
 // (config directives.local) holds the ones for that host and its repos, with links to the owner's messages. A local
 // entry with the id of a fork entry overrides its fields (a link as source, a retirement). dori launch reads neither and
 // puts nothing of it into a brief (owner Q738, 2026-12-04); the ledger is the record the lead's hints (dori inbound,
-// dori directives hint) and intent-check read: a lead directive records what the lead does; a code directive is enforced by a check in the code (directive-enforced.ts).
+// and intent-check reads: a lead directive records what the lead does; a code directive is enforced by a check in the code (directive-enforced.ts).
 
 export const DIRECTIVE_MODES = ["inject", "require", "lead", "code"] as const;
 export type DirectiveMode = (typeof DIRECTIVE_MODES)[number];
@@ -48,7 +48,6 @@ export type Directive = {
   readonly drops?: readonly string[]; // phrases of original (after fixes) with no directive in them, for this entry only
   // what goes into a brief for an owner entry with words: the lead's rewrite of his words as a directive (imperative or
   // declarative, no question, no spoken filler), with every condition, target and strength of his words and nothing added.
-  // words and original stay on record; dori directives check has a reviewer of another family compare prompt with original
   readonly prompt?: string | undefined;
   readonly trigger?: string;
   // why the entry is owner or lead: the context of his message, one line
@@ -92,7 +91,7 @@ export type Ledger = {
 export class DirectiveError extends Error {}
 
 export const COMMON_LEDGER = join(import.meta.dir, "../../references/directives.json");
-// the sections dori launch and dori directives apply wrote into briefs launched before owner Q738 (leadText cuts them)
+// the sections dori launch and dori directives apply (both removed) wrote into briefs launched before owner Q738 (leadText cuts them)
 export const DIRECTIVES_HEADING = "## 형 지침 (지침 장부에서 dori launch가 넣음)";
 export const APPLIED_HEADING = "## 추가 지침(리드, launch 뒤)";
 
@@ -110,10 +109,7 @@ const readLedger = (path: string): RawLedger => {
   }
 };
 
-// A message link or id in a source.
-export const LINK_SOURCE = /discord(?:app)?\.com\/channels\/|\d{15,}/;
-
-// The links layer (config directives.links): rows { id, source } another Dori pushed (dori directives links --push). It
+// The links layer (config directives.links): rows { id, source } another Dori pushed (before owner Q740 removed that push). It
 // only sets the source of an entry the fork ledger already has; any other field, or an id this checkout does not have
 // yet (the fork entry is not merged here), is left alone. It never stops a load: a file that is not there or not JSON is
 // a skipped line.
@@ -143,7 +139,7 @@ export const retiredError = (path: string, id: unknown): string =>
 // entry with a common id overrides that entry's fields; others are added. tolerant (the hints): a local line
 // that would break the ledger (a source-only line for an id the fork does not have, a field that fails the checks, a
 // line that is no entry) is left out with a DIRECTIVES_LOCAL_SKIP line in skipped, the fork entry it overrode stands,
-// and the rest is read; strict (launch, directives check) keeps every line, so ledgerProblems names it.
+// and the rest is read; strict (launch) keeps every line, so ledgerProblems names it.
 export const loadLedger = (cfg: Pick<DoriConfig, "directives">, opts: { readonly tolerant?: boolean } = {}): Ledger => {
   const files: string[] = [];
   const skipped: string[] = [];
@@ -295,7 +291,7 @@ const compiles = (re: string): boolean => {
   }
 };
 
-// Everything that would make the ledger mean something else than it says: checked at every launch and by dori directives check.
+// Everything that would make the ledger mean something else than it says: checked at every launch.
 export const ledgerProblems = (ledger: Ledger): string[] => {
   const out: string[] = [];
   const kinds = new Set(Object.keys(ledger.kinds));
@@ -431,67 +427,4 @@ export const appliesWhy = (e: Directive, ctx: ScopeContext): string | undefined 
   }
   return undefined;
 };
-const keywordWhy = (e: Directive, ctx: ScopeContext): string | undefined => appliesWhy({ ...e, scope: { keywords: e.scope.keywords ?? [] } }, ctx);
 
-// The text a hint shows for an inject directive: the owner's directive as his prompt under a one-line tag, a lead rule as
-// the lead's rule only, an owner decision on record without his sentence saying so in its tag. The trigger and the basis
-// stay in the ledger and its table.
-export const directiveTag = (e: Directive): string =>
-  e.by === "lead" ? `[리드 규칙 ${e.id}]` : e.words ? `[형 지침 ${e.id}, ${e.date}]` : `[형 결정 ${e.id}, ${e.date}, 원문 없음: 리드 기록]`;
-export const directiveText = (e: Directive): string => `${directiveTag(e)}\n${e.by === "owner" && e.words ? (e.prompt ?? e.words) : (e.rule ?? "")}`;
-// The pointer a hint shows for an entry with via (undefined when it has none).
-export const pointerOf = (e: Directive, ledger: Pick<Ledger, "entries">): Directive | undefined => (e.via ? ledger.entries.find((x) => x.id === e.via) : undefined);
-
-// --- the owner's message: what the lead reads with it ---
-
-// The directives an owner message's words call: a keyword, a kind of work (one hit counts: a message is short), UI work;
-// an every-lane entry only by its own keywords, a briefOnly entry never. Lead rules count (the lead is the one reading
-// them); a require entry or a built-in block is not a text to read. An entry with a pointer comes as its pointer, once.
-// Order: the host's own entries first, then a keyword before a kind (the narrower match), then the ledger's order.
-export const textDirectives = (text: string, ledger: Ledger): { readonly e: Directive; readonly why: string; readonly keyword: boolean }[] => {
-  const ctx = scopeContext(text, { ...ledger, minHits: 1 }, { repo: "" });
-  const out: { e: Directive; why: string; keyword: boolean; rank: number }[] = [];
-  for (const [i, e] of ledger.entries.entries()) {
-    if (e.mode === "require" || e.mode === "code" || e.block || e.scope.briefOnly) continue;
-    // an every-lane entry joins a message's hints only when its own keywords are in the text
-    const why = e.scope.all ? keywordWhy(e, ctx) : appliesWhy(e, ctx);
-    if (!why) continue;
-    const shown = e.mode === "inject" ? (pointerOf(e, ledger) ?? e) : e;
-    // keyword: its own keywords are in the text, whatever why says first (a kind's reason comes before a keyword's)
-    const keyword = Boolean(keywordWhy(e, ctx)), seen = out.find((x) => x.e.id === shown.id);
-    if (seen) {
-      seen.keyword ||= keyword;
-      continue;
-    }
-    const rank = (shown.layer === "local" ? 0 : 4) + (why.startsWith("keyword ") ? 0 : 1);
-    out.push({ e: shown, why: shown === e ? why : `${why}, for ${e.id}`, keyword, rank: rank * 10_000 + i });
-  }
-  return out.sort((a, b) => a.rank - b.rank).map(({ e, why, keyword }) => ({ e, why, keyword }));
-};
-
-// One line per directive: its tag and the text a brief gets (his prompt, or the lead's rule), on one line.
-export const directiveLine = (e: Directive): string => squashLine(directiveText(e));
-const squashLine = (s: string): string => s.replace(/\s+/g, " ").trim();
-
-// His words next to the prompt a brief gets for them, one row per owner entry with words: for the owner to read.
-export const promptTable = (ledger: Ledger): string => {
-  const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
-  return [
-    "| id | 형 원문 | 지침문 |",
-    "|---|---|---|",
-    ...ledger.entries.filter((e) => e.by === "owner" && e.words).map((e) => `| ${e.id} | ${cell(e.words)} | ${cell(e.prompt ?? "(없음)")} |`),
-  ].join("\n");
-};
-
-// The ledger as one table for the owner.
-export const ledgerTable = (ledger: Ledger): string => {
-  const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
-  const scope = (s: DirectiveScope) => [s.all ? "모든 lane" : "", s.ui ? "UI" : "", ...(s.kinds ?? []), ...(s.repos ?? []).map((r) => `저장소 ${r}`), ...(s.keywords ?? []).map((k) => `낱말 /${k}/`), s.briefOnly ? "브리프만(리드 쪽은 모든 lane처럼)" : ""].filter(Boolean).join(", ");
-  const how = (e: Directive) => [e.mode === "code" ? "" : e.mode === "inject" ? (e.block ? `주입(${e.block})` : e.via ? `주입(포인터 ${e.via}로)` : "주입") : e.mode === "require" ? "브리프 확인(없으면 멈춤)" : e.check === "none" ? "리드 행동(기계 확인 없음, intent-check가 읽음)" : `리드 행동 확인(${e.check})`, enforcedLabel(e)].filter(Boolean).join(" · ");
-  const words = (e: Directive) => (e.words ? `"${e.words}"` : e.block ? `(블록 원문: ${e.block === "eight-steps" ? "references/sessions.md 1. 조사 … 8. 보고" : "references/ui-work.md [UI 지침] 1)…7)"})` : e.by === "lead" ? "-" : "(원문 없음)");
-  return [
-    "| id | 이름 | 누가 | 판단 근거 | 형 원문(지침 문장) | 지침문(브리프에 들어감) | 계기가 된 형 말 | 규칙 | 날짜 | 출처 | 적용 범위 | 강제 방식 | 층 |",
-    "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
-    ...ledger.entries.map((e) => `| ${e.id} | ${cell(e.name)} | ${e.by === "lead" ? "리드 규칙" : "형 지침"} | ${cell(e.basis ?? "")} | ${cell(words(e))} | ${cell(e.prompt ?? "")} | ${cell(e.trigger ? `"${e.trigger}"` : "")} | ${cell(e.rule ?? "")} | ${e.date} | ${cell(e.source)} | ${cell(scope(e.scope))} | ${how(e)} | ${e.layer === "common" ? "포크" : "로컬"} |`),
-  ].join("\n");
-};

@@ -1,5 +1,4 @@
 import { join, resolve } from "node:path";
-import { messageLines } from "./directive-hints.ts";
 import { realClock } from "./run.ts";
 import { fetchHttp } from "./messenger/http.ts";
 import { Slack } from "./messenger/slack.ts";
@@ -14,12 +13,10 @@ import { realTimers } from "./messenger/typing.ts";
 import type { Command } from "./cli-context.ts";
 import { die, envSlackToken, every } from "./cli-context.ts";
 import { makeDiscordDeps } from "./cli-deps-discord.ts";
-import { makeDirectiveDeps } from "./cli-deps-directives.ts";
 
 const inboundCommand: Command = async (context) => {
   const { loopMinutes, key, config } = context;
   const { discordClient, threadStatuses, questionCards, gatewaySocket, env, idList, watchMatch, transcribeUrl } = makeDiscordDeps(context);
-  const { hintLedger } = makeDirectiveDeps(context);
   const minutes = loopMinutes();
   if (key === "discord") {
     // a shadow run writes only to its own inbox, never the live one (which dori.env may also name)
@@ -60,8 +57,6 @@ const inboundCommand: Command = async (context) => {
       log: (line) => console.log(line),
       fatal: (code) => process.exit(code === 4014 ? 4 : 3),
       ...(config.hooks.transcribe?.length ? { transcribe: transcribeUrl } : {}),
-      // read per message, so a ledger edited while the listener runs is what the next message gets
-      hints: (text) => messageLines(text, hintLedger()),
     });
     listener.start();
     await new Promise(() => {});

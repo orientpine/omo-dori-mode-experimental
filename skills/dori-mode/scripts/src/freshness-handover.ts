@@ -8,7 +8,7 @@ import { readRollovers, type RolloverRequest, type Signals, type Who } from "./r
 import type { Committed } from "./rollover-audit.ts";
 import { watchLog } from "./watch-log.ts";
 
-export type SweepAct = { readonly kind: "nudged" | "nudge-failed" | "lead-told" | "lead-tell-failed" | "no-report" | "journal-error" | "stuck" | "research_started" | "research_not_started" | "rollover_due" | "rollover_auto" | "rollover_audit" | "audit_summary" | "lead_compaction_stuck" | "directive_links" | "lane_cap" | "stalled" | "usage_unknown" | "supervision_error" | "ready_resume" | KeepAct["kind"] | "trial_daily"; readonly lane: string; readonly detail: string };
+export type SweepAct = { readonly kind: "nudged" | "nudge-failed" | "lead-told" | "lead-tell-failed" | "no-report" | "journal-error" | "stuck" | "research_started" | "research_not_started" | "rollover_due" | "rollover_auto" | "rollover_audit" | "audit_summary" | "lead_compaction_stuck" | "lane_cap" | "stalled" | "usage_unknown" | "supervision_error" | "ready_resume" | KeepAct["kind"] | "trial_daily"; readonly lane: string; readonly detail: string };
 
 export type RolloverHooks = {
   // the length signals of the session in a pane: context use, compactions, age
@@ -28,8 +28,6 @@ export type RolloverHooks = {
   readonly audit?: (c: Committed) => Promise<string>;
   // puts the week's audit summary in the lead's inbox; the line says what it wrote
   readonly auditSummary?: (week: string) => string;
-  // pushes the owner's message links of the local ledger to the other Dori (directives.linkPeers)
-  readonly directiveLinks?: () => Promise<readonly string[]>;
   // the lead's omo transcript, where each report a lane typed into the lead sits (read first, before the screens);
   // undefined when there is none (backend herdr, no leadPane, no session file)
   readonly leadTranscript?: () => Promise<string | undefined>;

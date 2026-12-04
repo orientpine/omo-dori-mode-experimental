@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { join } from "node:path";
 
 import { enforcerGone } from "../src/directive-enforced.ts";
-import { COMMON_LEDGER, ledgerProblems, ledgerTable, loadLedger, textDirectives } from "../src/directives.ts";
+import { COMMON_LEDGER, ledgerProblems, loadLedger, } from "../src/directives.ts";
 import { withState } from "./fakes.ts";
 
 let state: ReturnType<typeof withState>;
@@ -48,32 +48,19 @@ test("a code entry needs its check named (enforced by and token); a host ledger 
   expect(ledgerProblems({ ...ledger, entries: [{ ...base, mode: "nope" as "code" }] })[0]).toBe("directive kept-check: mode must be inject|require|lead|code");
 });
 
-test("a code entry stays out of the lead's hints while its check is in the code; a check that is gone puts it back as inject", async () => {
+test("a code entry keeps mode code while its check is in the code; a check that is gone puts it back as inject", async () => {
   const directives = await ledgerWith('throw new Error("KEPT_REFUSED x");');
   const loaded = loadLedger({ directives });
   expect(loaded.entries.find((e) => e.id === "kept-check")?.mode).toBe("code");
   expect(loaded.entries.find((e) => e.id === "lost-check")).toMatchObject({ mode: "inject", gone: { why: `token LOST_REFUSED is no longer in ${join(state.dir, "check.ts")}`, from: "code" } });
-  // the lead's hints (an owner message, a thread he opens) leave it out while the check stands
-  // both keyed to one word, as an owner message would call them
-  const keyed = { ...loaded, entries: loaded.entries.map((e) => (e.id.endsWith("-check") ? { ...e, scope: { keywords: ["점검"] } } : e)) };
-  expect(textDirectives("점검해", keyed).map((x) => x.e.id)).toEqual(expect.not.arrayContaining(["kept-check"]));
-  expect(textDirectives("점검해", keyed).map((x) => x.e.id)).toContain("lost-check");
 });
 
-test("the ledger table says which check enforces an entry, and that a check is gone", async () => {
-  const table = ledgerTable(loadLedger({ directives: await ledgerWith('"KEPT_REFUSED"') }));
-  expect(table).toMatch(/\| kept-check \|.*\| 코드가 강제함\(KEPT_REFUSED\) \| 로컬 \|$/m);
-  expect(table).toMatch(/\| lost-check \|.*\| 주입 · 검사 사라짐\(token LOST_REFUSED is no longer in .*check\.ts\) \| 로컬 \|$/m);
-  expect(table).toMatch(/\| docs-same-pr \|.*\| 주입 · 코드가 강제함\(DOCS_UNTOUCHED\) \| 포크 \|$/m);
-});
-
-test("an entry of another mode whose check is gone keeps its mode, and the table says the check is gone (review 1 of #493)", async () => {
+test("an entry of another mode whose check is gone keeps its mode (review 1 of #493)", async () => {
   const check = await write("check.ts", "nothing here");
   const local = { entries: [entry("lead-check", { by: `${check}:refuse`, token: "LEAD_REFUSED" }, "lead")].map((e) => ({ ...e, check: "none" })) };
   const directives = { common: COMMON_LEDGER, local: await write("local.json", JSON.stringify(local)) };
   const loaded = loadLedger({ directives });
   expect(loaded.entries.find((e) => e.id === "lead-check")).toMatchObject({ mode: "lead", gone: { from: "lead" } });
-  expect(ledgerTable(loaded)).toMatch(/\| lead-check \|.*\| 리드 행동\(기계 확인 없음, intent-check가 읽음\) · 검사 사라짐\(token LEAD_REFUSED is no longer in .*check\.ts\) \| 로컬 \|$/m);
 });
 
 test("a host line whose enforced is not { by, token } is left out by the tolerant load and the fork entry stands (review 1 of #493)", async () => {

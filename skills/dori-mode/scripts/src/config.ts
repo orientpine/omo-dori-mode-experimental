@@ -64,6 +64,7 @@ export const migrateOldKeys = (input: Raw): { readonly raw: Raw; readonly warnin
   for (const key of ["reportText", "frozenText", "sizeText"]) drop("handover", key, "the owner's rollover message is one or two plain sentences the scripts write in discord.locale's language (what moved, why, nothing for him to do); panes and the thaw command are in the watch log");
   drop("directives", "memory", "dori directive-audit, which read the lead's memory for directives kept twice, was removed (owner Q740)");
   drop("directives", "dailyAudit", "the daily directive audit was removed with dori directive-audit (owner Q740)");
+  drop("directives", "linkPeers", "the push of ledger links to other Dori was removed with dori directives (owner Q740)");
   drop("handover", "proposalOptions", "dori rollover-propose no longer posts an owner card; the lead decides");
   drop("autoSignals", "repeatAfter", "the inferred count is one input of the stuck ladder (stuck.researchAt)");
   move("signals", "attemptPattern", "signals", "numberedAttemptPattern");
@@ -149,7 +150,7 @@ export const loadConfig = async (path = configPath(), home = homedir(), warn: (l
     watchLog: expandHome(raw.watchLog ?? join(stateDir, "lanes.log"), home),
     update: { ...merged.update, repo, alertPane: raw.update?.alertPane ?? leadPane, services: merged.update.services.map((s) => ({ ...s, paths: s.paths ?? ["skills/dori-mode/scripts/src/"], log: expandHome(s.log ?? "", home), ready: s.ready ?? "" })) },
     defaultCwd: expandHome(merged.defaultCwd, home),
-    directives: { common: expandHome(raw.directives?.common ?? base.directives.common, home), local: expandHome(raw.directives?.local ?? "", home), links: expandHome(raw.directives?.links ?? "", home), linkPeers: raw.directives?.linkPeers ?? [] },
+    directives: { common: expandHome(raw.directives?.common ?? base.directives.common, home), local: expandHome(raw.directives?.local ?? "", home), links: expandHome(raw.directives?.links ?? "", home) },
     sessionsDir: expandHome(merged.sessionsDir, home),
     // only a nonnegative number is a wait: a string or null would end every launch at its first check
     startupWaitSeconds: typeof raw.startupWaitSeconds === "number" && Number.isFinite(raw.startupWaitSeconds) && raw.startupWaitSeconds >= 0 ? raw.startupWaitSeconds : base.startupWaitSeconds,

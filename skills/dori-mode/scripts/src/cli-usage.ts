@@ -60,15 +60,6 @@ const USAGE_START = `dori <command> [options]
                                        answers that one question); an entry on hold (보류) waits, one finished or gone on
                                        the dashboard drops its open item. backlog.dayReportAt sends one backlog-day row a day.
                                        tick runs a pass by hand (--force: a sweep now, even when off)
-  directives [table|prompts|check [--static]|hint <text>|links [--push]]
-                                       hint prints the directives an owner message with that text carries in its inbox
-                                       row (every keyword match, kind matches up to five in all; DIRECTIVE_HINT /
-                                       DIRECTIVE_HINT_NONE);
-                                       the directive ledger: table (default) prints it as one table for the owner; prompts
-                                       prints his words next to each entry's prompt (형 원문 | 지침문); check
-                                       validates both layers and has a reviewer of another family compare every new or
-                                       changed prompt with his words (DIRECTIVES_OK, or DIRECTIVES_BAD / _MEANING_FAILED
-                                       lines and exit 1; --static skips the reviewer)
   adopt  <key> --pane ID --title T --brief FILE --done "..." [--thread REF] [--tag T ...] [--goal G] [--challenge-before STEP ...] [--use-gpu]
                                        REF is <adapter>:<id> (discord:<thread id>); an empty or malformed REF is refused
   set-thread <key> <adapter>:<id>      point an open lane at another work thread
