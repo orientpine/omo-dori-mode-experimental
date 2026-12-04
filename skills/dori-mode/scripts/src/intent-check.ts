@@ -10,8 +10,8 @@ import type { Lane } from "./registry.ts";
 import { exitNote, keepReviewerOutput } from "./reviewer-output.ts";
 import { iso } from "./run.ts";
 import { watchLog } from "./watch-log.ts";
-import { blockTexts, laneDirectiveWords } from "./directive-audit.ts";
-import { launchLedger } from "./launch.ts";
+import { laneDirectiveWords } from "./directive-audit.ts";
+import { eightSteps, launchLedger, uiSteps } from "./launch.ts";
 import { beforeGenerated } from "./directives.ts";
 import { leadSessionFiles } from "./lead-sessions.ts";
 
@@ -60,9 +60,9 @@ export const ownerWords = (text: string): string => [...text.matchAll(QUOTED)].m
 // The owner's own prompts a brief carries as built-in blocks (the eight steps, the UI steps) are his words, though they
 // stand in the brief unquoted; a line in parentheses under a step is the lead's rule on how the step is met, not his. On
 // 2026-11-01 pingpong-false-point's finding on step 7 ("plan approval은 모두 허가하니 ...") was dropped as ungrounded.
-export const briefBlockWords = (brief: string, blocks: Readonly<Record<string, string>>): string[] => {
+export const briefBlockWords = (brief: string, blocks: readonly string[]): string[] => {
   const flat = (s: string): string => s.replace(/\s+/g, " ").trim();
-  return Object.values(blocks)
+  return blocks
     .filter((b) => b && flat(brief).includes(flat(b)))
     .map((b) => b.split("\n").filter((l) => !/^\s+\(.*\)\s*$/.test(l)).join("\n"));
 };
@@ -331,7 +331,7 @@ export const runIntentCheck = async (deps: FlowDeps, lane: Lane, opts: { readonl
   const context = shared.filter((d) => d.to === "unknown").slice(-cfg.relays);
   // the directives in scope go to the reviewer as the owner's words (gaps in the brief are dori directive-audit's)
   const ledger = launchLedger(deps);
-  const blocks = await blockTexts();
+  const blocks = [await eightSteps(), await uiSteps()];
   const directives = await laneDirectiveWords(deps, lane, ledger);
   const prompt = ownerPrompt(lane, brief, relays, reports, decisions, directives, context);
   const ownerSource = [lane.goal ?? "", ...directives, ...briefBlockWords(brief, blocks), ownerWords(brief), ...linkedWords(brief, inbox, owner), ...relays.flatMap((r) => [ownerWords(r.text), ...linkedWords(r.text, inbox, owner)]), ...decisions.map((d) => d.words)].join("\n");

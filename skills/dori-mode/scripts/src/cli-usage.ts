@@ -15,7 +15,7 @@ const USAGE_START = `dori <command> [options]
                                        gone, or for an open lane whose pane is gone in a new pane that the record then names;
                                        wait for its prompt, type T; REVIVE_OK|REVIVE_FAIL; a live agent: REVIVE_ALREADY_RUNNING
   launch <key> --title T --brief FILE --done "merged o/r#N; closed o/r#M" --thread REF|new [--why-new "<reason>"] | --no-thread "<reason>" --cwd DIR [--model M] [--tag T ...] [--done-weak-ok]
-         [--goal "owner words"] [--challenge-before STEP ...] [--use-gpu] [--ui] [--dry-run]
+         [--goal "owner words"] [--challenge-before STEP ...] [--use-gpu] [--dry-run]
          [--wall-minutes N|none] [--token-limit N|none] [--cost-limit N|none] [--activity-path FILE ...]
                                        every lane opens with a work thread (the owner's long work gets one): --thread REF
                                        for the open thread the work continues in, --thread new to open one named T in this
@@ -37,18 +37,8 @@ const USAGE_START = `dori <command> [options]
                                        before that step (claim-done is refused until it did); --dry-run prints the brief
                                        as the lane would read it and opens nothing. The session starts with config
                                        launchEnv (aoe), e.g. the GPU hidden; --use-gpu starts it without, and the
-                                       registry keeps that for handover and restart. --ui puts the owner's seven UI steps
-                                       (references/ui-work.md) at the top of the brief, after its ulw line; a brief that
-                                       reads like UI work without --ui prints LAUNCH_UI_HINT (and still launches). A brief with none of
-                                       the eight steps of references/sessions.md gets them after its four fields
-                                       (LAUNCH_STEPS_ADDED); with only some, LAUNCH_STEPS_PARTIAL and nothing added.
-                                       The directive ledger (config directives.common + .local, dori directives): a
-                                       directive in scope (all lanes, UI work, a kind of work, the --cwd repo, a keyword;
-                                       quoted words and directive names do not count) that the brief lacks is added as
-                                       written there (LAUNCH_DIRECTIVE_ADDED); a require directive the brief does not meet
-                                       stops the launch (LAUNCH_DIRECTIVE_MISSING, exit 4, nothing opened) unless
-                                       --waive <id> "<reason>" (repeatable) leaves it out: LAUNCH_DIRECTIVE_WAIVED in the
-                                       watch log and the registry, and discord.waiveText to the owner
+                                       registry keeps that for handover and restart. The brief is the lead's text: no step
+                                       block and no directive of the ledger is added (owner Q738)
   backlog [list [--all]|add <id> --title T --brief FILE --done "..." --cwd DIR [--priority 1-9] [--thread REF|new | --no-thread "<reason>"] [--why-new R] [--goal "owner words"] [--tag T ...] [--ask "<question for the owner>"] [--read-only] [--owner-link URL] [--by owner|lead]|drop <id> [--reason R]|decide <id> [--question Q --hash H] --text "<the owner's answer>"|tick [--force]]
                                        the list of work the owner or the lead put by hand (no GitHub import): with
                                        config backlog.enabled, the freshness loop of dori-lanes runs a pass every tick: a
@@ -71,26 +61,21 @@ const USAGE_START = `dori <command> [options]
                                        answers that one question); an entry on hold (보류) waits, one finished or gone on
                                        the dashboard drops its open item. backlog.dayReportAt sends one backlog-day row a day.
                                        tick runs a pass by hand (--force: a sweep now, even when off)
-  directives [table|prompts|check [--static]|apply <key> [--dry-run]|hint <text>|links [--push]]
+  directives [table|prompts|check [--static]|hint <text>|links [--push]]
                                        hint prints the directives an owner message with that text carries in its inbox
                                        row (every keyword match, kind matches up to five in all; DIRECTIVE_HINT /
                                        DIRECTIVE_HINT_NONE);
                                        the directive ledger: table (default) prints it as one table for the owner; prompts
-                                       prints his words next to the prompt each brief gets (형 원문 | 지침문); check
+                                       prints his words next to each entry's prompt (형 원문 | 지침문); check
                                        validates both layers and has a reviewer of another family compare every new or
                                        changed prompt with his words (DIRECTIVES_OK, or DIRECTIVES_BAD / _MEANING_FAILED
-                                       lines and exit 1; --static skips the reviewer); apply sends a lane launched before
-                                       a directive was in the ledger the ones in scope its brief lacks, as one [LEAD]
-                                       message, and adds them to its brief under "## 추가 지침(리드, launch 뒤)"
-                                       (DIRECTIVES_APPLIED; none missing: DIRECTIVES_APPLY_NONE; not submitted:
-                                       DIRECTIVES_APPLY_NOT_SENT, exit 1, brief unchanged)
+                                       lines and exit 1; --static skips the reviewer)
   directive-audit [--since 24h|Nd|ISO] [--dry-run]
-                                       the lanes opened since then against the ledger (directives in scope missing from
-                                       the brief, a lane without a thread) and the owner's messages that read like a
-                                       standing directive no ledger entry cites, a lead thread opened without the ledger read
-                                       (DIRECTIVE_LEAD thread:<id>), and a line of the lead's memory (system/, reference/)
+                                       the lanes opened since then against the ledger (a lane without a thread; a
+                                       brief is not read against it) and the owner's messages that read like a
+                                       standing directive no ledger entry cites, and a line of the lead's memory (system/, reference/)
                                        that keeps a ledger directive a second time instead of a pointer "장부:<id>"
-                                       (DIRECTIVE_DUPLICATE): DIRECTIVE_GAP / DIRECTIVE_LEAD / DIRECTIVE_UNLEDGERED /
+                                       (DIRECTIVE_DUPLICATE): DIRECTIVE_LEAD / DIRECTIVE_UNLEDGERED /
                                        DIRECTIVE_DUPLICATE lines into the watch log and one [DIRECTIVE_AUDIT] summary to
                                        the lead; none: DIRECTIVE_AUDIT_OK on stdout only. --dry-run prints and sends nothing
   adopt  <key> --pane ID --title T --brief FILE --done "..." [--thread REF] [--tag T ...] [--goal G] [--challenge-before STEP ...] [--use-gpu]

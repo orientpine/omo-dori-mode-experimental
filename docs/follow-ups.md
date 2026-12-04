@@ -71,14 +71,6 @@ What would close it: one writer of the record per message, every post and edit t
 
 What would close it: one argv source in session-id.ts, used by `resolveSession` and every log reader. On Linux it is `/proc/<pid>/cmdline` (NUL-separated). On macOS it is `sysctl KERN_PROCARGS2` (argc, then the executable path and its padding, then NUL-terminated arguments; https://chromium.googlesource.com/crashpad/crashpad/+/360e441c53ab4191a6fd2472cc57c3343a2f6944/util/posix/process_util_mac.cc), opened through `bun:ffi` on first use the way checkpoints.ts opens libc. On Windows it stays `winArgv`. `ps` text cannot give the boundaries back. Test each platform on its own OS (a Mac and Windows), not only here on Linux.
 
-## Directives: launch and audit enforce the removal limit of upstream-released-only (#344)
-
-The owner's words in upstream-released-only carry "없는 건 없애" inside one sentence, so they cannot be trimmed and must not reach a brief without the lead's limit (remove only what is already ported and not in upstream main, after he saw the inventory and picked). #344 keeps the entry as a lead record (mode lead, check none) whose words leave that sentence out (his whole message stays in original): no brief gets its text, what the lead reads never says to remove without the limit, and the lead writes the limit into upstream briefs by hand. Still to do, as one PR:
-- a lead rule (inject, same keyword scope) that carries the whole port rule with the limit sentence;
-- the owner entry as `require` of that sentence (not the rule's heading, which a reused brief can carry alone);
-- `planDirectives` and `briefGaps` check a require against the lead's text plus every ledger rule held in full anywhere in the brief (launch's block, `dori directives apply`'s, a relaunch's text after an older footer) plus what the plan injects.
-Review 344 found each of these paths (model pick leaves the rule out, owner text already in the brief, bare heading, applied heading, relaunch after the footer); the tests written for them are on branch upstream-watch-merged-only at 456c9c4 (test/directives.test.ts).
-
 ## Heavy: a helper run whose command never started goes back here (#372)
 
 #372 checks the programs a job starts before a helper admits it: `need=` paths and `which=` names are looked for in a box made like the job's (same mounts, PATH, the job's folder for relative PATH entries), and a helper without one refuses, so the job runs here (HEAVY_LOCAL). A check before the run can still differ from the run itself (the helper's system changing in between, a lookup rule exec has that the check lacks), and then the run on the helper ends 127 or 126 as a local run would, with the shell's line on stderr: a failure, never an empty success.

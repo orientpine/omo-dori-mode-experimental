@@ -68,7 +68,7 @@ export const every = async (minutes: number, tick: () => Promise<void>): Promise
 };
 
 type StringFlag = "title" | "size" | "brief" | "done" | "thread" | "model" | "cwd" | "pane" | "note" | "loop" | "to" | "text" | "edit" | "status" | "ping" | "session" | "tmux" | "from" | "first" | "lane" | "metric" | "hypothesis" | "date" | "no-hypotheses" | "goal" | "plan" | "kind" | "result" | "direction" | "next" | "mode" | "minutes" | "summary" | "wait-idle" | "request-at" | "request-pane" | "state" | "text-file" | "thinking" | "approved-by" | "window" | "answer" | "since" | "until" | "no-thread" | "why-new" | "remote" | "url" | "by" | "clock" | "rule" | "outcome" | "job" | "out" | "mem" | "mem-per-worker" | "items" | "want" | "caller" | "reply" | "channel" | "reply-to" | "posted" | "rollover-outcome" | "step" | "wall-minutes" | "token-limit" | "cost-limit" | "no-test" | "log" | "priority" | "ask" | "owner-link" | "hash" | "question" | "source";
-type BooleanFlag = "write" | "no-typing" | "open" | "open-card" | "done-weak-ok" | "post" | "pull" | "push" | "dry-run" | "help" | "use-gpu" | "ui" | "improved" | "template" | "gpu-all" | "all" | "check" | "send" | "keep-old" | "no-monitors" | "force" | "reread" | "backtest" | "static" | "global" | "rl" | "again" | "post-summary" | "rollover-unresolved" | "stuck" | "delete-branch" | "install-task" | "read-only" | "stale-again" | "ack-promise";
+type BooleanFlag = "write" | "no-typing" | "open" | "open-card" | "done-weak-ok" | "post" | "pull" | "push" | "dry-run" | "help" | "use-gpu" | "improved" | "template" | "gpu-all" | "all" | "check" | "send" | "keep-old" | "no-monitors" | "force" | "reread" | "backtest" | "static" | "global" | "rl" | "again" | "post-summary" | "rollover-unresolved" | "stuck" | "delete-branch" | "install-task" | "read-only" | "stale-again" | "ack-promise";
 type MultipleFlag = "evidence" | "reason" | "option" | "tag" | "hypotheses" | "test" | "challenge-before" | "gpu" | "file" | "repo" | "dir" | "history-ok" | "lesson" | "in" | "sync" | "env" | "tools" | "back" | "remote-effect" | "activity-path" | "only" | "except";
 type Flags = {
   readonly values: Partial<Record<StringFlag | BooleanFlag, string | boolean> & Record<MultipleFlag, (string | boolean)[]>> & Readonly<Record<string, string | boolean | (string | boolean)[] | undefined>>;
@@ -88,7 +88,7 @@ export const helpFor = (cmd: string): string => {
   return cmd && out.length ? `dori ${out.join("\n")}` : USAGE;
 };
 
-export const makeCli = (command: string, rest: string[], flags: Flags, config: DoriConfig, deps: FlowDeps, waive: Record<string, string>, discordToken: string | undefined, cliPath: string, cliUrl: string, sendSignal: HandoverDeps["signal"]) => {
+export const makeCli = (command: string, rest: string[], flags: Flags, config: DoriConfig, deps: FlowDeps, discordToken: string | undefined, cliPath: string, cliUrl: string, sendSignal: HandoverDeps["signal"]) => {
   const opt = (name: string): string | undefined => {
     const v = flags.values[name];
     // With strict:false, parseArgs gives a string flag left without a value the boolean true.
@@ -169,7 +169,7 @@ export const makeCli = (command: string, rest: string[], flags: Flags, config: D
     const open = await deps.registry.open();
     return (await areaSignals(open, { tags: [...new Set(open.flatMap((l) => tagsOf(l)))] }, config)).filter(hasSignals).map(oneLine);
   };
-  return { command, rest, flags, config, deps, waive, discordToken, cliPath, cliUrl, sendSignal, opt, need, postable, textOrFile, threadOpt, noThreadOpt, whyNewOpt, key, onlyOptions, tags, many, evidences, evidence, helpFor, budgetOpts, loopMinutes, lane, postedId, openSignals };
+  return { command, rest, flags, config, deps, discordToken, cliPath, cliUrl, sendSignal, opt, need, postable, textOrFile, threadOpt, noThreadOpt, whyNewOpt, key, onlyOptions, tags, many, evidences, evidence, helpFor, budgetOpts, loopMinutes, lane, postedId, openSignals };
 };
 
 export type Cli = ReturnType<typeof makeCli>;

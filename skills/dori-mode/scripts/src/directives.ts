@@ -8,14 +8,14 @@ import type { Lane } from "./registry.ts";
 // The directive ledger: the owner's standing directives in machine-readable form, in two layers. The fork's
 // references/directives.json holds the directives every Dori shares (no links, names or paths); a host's local file
 // (config directives.local) holds the ones for that host and its repos, with links to the owner's messages. A local
-// entry with the id of a fork entry overrides its fields (a link as source, a retirement). dori launch reads both:
-// an inject directive in scope that the brief lacks goes in as written in the ledger (LAUNCH_DIRECTIVE_ADDED); a require
-// directive the brief does not meet stops the launch (LAUNCH_DIRECTIVE_MISSING) unless the lead waives it with a reason;
-// a lead directive is checked against what the lead did (dori directive-audit); a code directive is enforced by a check in the code (directive-enforced.ts).
+// entry with the id of a fork entry overrides its fields (a link as source, a retirement). dori launch reads neither and
+// puts nothing of it into a brief (owner Q738, 2026-12-04); the ledger is the record the lead's hints (dori inbound,
+// dori directives hint), intent-check and dori directive-audit read: a lead directive is checked against what the lead
+// did; a code directive is enforced by a check in the code (directive-enforced.ts).
 
 export const DIRECTIVE_MODES = ["inject", "require", "lead", "code"] as const;
 export type DirectiveMode = (typeof DIRECTIVE_MODES)[number];
-// built-in blocks dori launch already places itself (the brief template's eight steps, the UI steps)
+// the owner's templates an entry can stand for (the brief template's eight steps, the UI steps)
 export const DIRECTIVE_BLOCKS = ["eight-steps", "ui-steps"] as const;
 export type DirectiveBlock = (typeof DIRECTIVE_BLOCKS)[number];
 // what a lead directive checks: the lane opened with a work thread; the owner's standing directives of the window are in the
@@ -29,7 +29,7 @@ export type DirectiveScope = {
   readonly kinds?: readonly string[];
   readonly repos?: readonly string[];
   readonly keywords?: readonly string[];
-  // narrowed for lane briefs only: the lead's surfaces stay as for an every-lane entry (no owner row, every thread it opens)
+  // narrowed for lane briefs (owner Q480); no owner row's hint carries it
   readonly briefOnly?: boolean;
 };
 
@@ -94,8 +94,8 @@ export type Ledger = {
 export class DirectiveError extends Error {}
 
 export const COMMON_LEDGER = join(import.meta.dir, "../../references/directives.json");
+// the sections dori launch and dori directives apply wrote into briefs launched before owner Q738 (leadText cuts them)
 export const DIRECTIVES_HEADING = "## 형 지침 (지침 장부에서 dori launch가 넣음)";
-// the section dori directives apply adds to a launched lane's brief, before the parts dori launch appended
 export const APPLIED_HEADING = "## 추가 지침(리드, launch 뒤)";
 
 // A prompt that still asks: a question mark, or a sentence ending in a Korean question ending (않아, 할까, 하니, 하나요...).
@@ -399,8 +399,7 @@ export const uiHits = (text: string): string[] => {
 };
 
 export type ScopeContext = {
-  readonly ui: boolean;
-  // ui came from the brief's words, not from --ui
+  // the UI words of the text (uiHits): UI work when there are any
   readonly uiFromText: readonly string[];
   readonly kinds: Readonly<Record<string, readonly string[]>>;
   readonly repo: string;
@@ -410,22 +409,22 @@ export type ScopeContext = {
 // The repo a lane works in: the name of its origin remote, else the directory's name.
 export const repoName = (remote: string, cwd: string): string => basename(remote.trim().replace(/\.git$/, "")) || basename(cwd);
 
-export const scopeContext = (brief: string, ledger: Ledger, opts: { readonly ui?: boolean | undefined; readonly repo: string }): ScopeContext => {
+export const scopeContext = (brief: string, ledger: Ledger, opts: { readonly repo: string }): ScopeContext => {
   const text = scopeText(brief, ledger);
   const kinds: Record<string, string[]> = {};
   for (const [k, re] of Object.entries(ledger.kinds)) {
     const hits = [...text.matchAll(new RegExp(re, "gi"))].map((m) => m[0]);
     if (hits.length >= ledger.minHits) kinds[k] = hits;
   }
-  const fromText = opts.ui ? [] : uiHits(text);
-  return { ui: Boolean(opts.ui) || fromText.length > 0, uiFromText: fromText, kinds, repo: opts.repo, text };
+  const fromText = uiHits(text);
+  return { uiFromText: fromText, kinds, repo: opts.repo, text };
 };
 
 // Why a directive is in scope, or undefined when it is not.
 export const appliesWhy = (e: Directive, ctx: ScopeContext): string | undefined => {
   const s = e.scope;
   if (s.all) return "all lanes";
-  if (s.ui && ctx.ui) return ctx.uiFromText.length ? `UI work (${[...new Set(ctx.uiFromText)].slice(0, 3).join(", ")})` : "--ui";
+  if (s.ui && ctx.uiFromText.length) return `UI work (${[...new Set(ctx.uiFromText)].slice(0, 3).join(", ")})`;
   for (const k of s.kinds ?? []) if (ctx.kinds[k]) return `${k} work (${[...new Set(ctx.kinds[k])].slice(0, 3).join(", ")})`;
   if (s.repos?.includes(ctx.repo)) return `repo ${ctx.repo}`;
   for (const re of s.keywords ?? []) {
@@ -436,101 +435,28 @@ export const appliesWhy = (e: Directive, ctx: ScopeContext): string | undefined 
 };
 const keywordWhy = (e: Directive, ctx: ScopeContext): string | undefined => appliesWhy({ ...e, scope: { keywords: e.scope.keywords ?? [] } }, ctx);
 
-// --- the small model that reads a brief at launch (owner Q482): every-lane entries, blocks and require entries stay fixed ---
-
-export type DirectivePick = { readonly model: string; readonly picked: readonly { readonly id: string; readonly why: string }[]; readonly runs?: { readonly asked: number; readonly answered: number }; readonly evaluated?: readonly string[] };
-
-// The model chooses differently between runs (agreement 0.51), so launch asks it this many times at once and takes all it named.
-export const PICK_RUNS = 3;
-export const mergePicks = (lists: readonly DirectivePick["picked"][]): DirectivePick["picked"] => {
-  const out = new Map<string, DirectivePick["picked"][number]>();
-  for (const list of lists) for (const p of list) if (!out.has(p.id)) out.set(p.id, p);
-  return [...out.values()];
-};
-
-// A repo's own entries come by the repo, not by the model: on a replay of 20 briefs models left them out most (fork-is-source).
-const repoEntry = (e: Directive, ctx: Pick<ScopeContext, "repo">): boolean => Boolean(e.scope.repos?.includes(ctx.repo));
-export const pickCandidates = (ledger: Pick<Ledger, "entries">, ctx: Pick<ScopeContext, "repo">): Directive[] =>
-  ledger.entries.filter((e) => e.mode === "inject" && !e.block && !e.scope.all && !repoEntry(e, ctx));
-
-export const PICK_SYSTEM = "레인 브리프를 읽고 소유자의 상시 지침 중 이 일에 걸리는 것을 고른다. 걸릴 수 있으면 넣는다: 빠지는 쪽이 더 나쁘다. JSON만 답한다.";
-export const pickPrompt = (brief: string, candidates: readonly Directive[]): string => {
-  const list = candidates.map((e) => `- ${e.id}: ${e.by === "owner" && e.words ? (e.prompt ?? e.words) : (e.rule ?? "")}`).join("\n");
-  // ulw in a prompt makes omo answer with its mode banner instead of the JSON
-  const text = leadText(brief).replace(/\bulw[- ]?(?:plan|loop|explore)?\b/g, "집중");
-  return `[지침 목록]\n${list}\n\n[브리프]\n${text}\n\n형식: {"picked":[{"id":"...","why":"한 줄"}]}`;
-};
-
-// The ids the reply names among the candidates; undefined when it is not that JSON or names none (the scope rules decide then).
-export const parsePick = (reply: string, candidates: readonly Directive[]): DirectivePick["picked"] | undefined => {
-  const at = reply.indexOf("{");
-  const end = reply.lastIndexOf("}");
-  if (at < 0 || end < at) return undefined;
-  let picked: unknown;
-  try {
-    picked = (JSON.parse(reply.slice(at, end + 1)) as { picked?: unknown }).picked;
-  } catch {
-    return undefined;
-  }
-  if (!Array.isArray(picked)) return undefined;
-  const ids = new Set(candidates.map((e) => e.id));
-  const out = (picked as { id?: unknown; why?: unknown }[]).flatMap((x) => (typeof x?.id === "string" && ids.has(x.id) ? [{ id: x.id, why: typeof x.why === "string" ? x.why : "" }] : []));
-  return out.length ? out : undefined;
-};
-
-// Why an entry is in a lane's brief when the model chose for it: what stays fixed by its rule, the repo's own, or the pick.
-export const appliesUnder = (e: Directive, ctx: ScopeContext, pick?: DirectivePick): string | undefined => {
-  if (!pick || e.mode !== "inject" || e.block || e.scope.all) return appliesWhy(e, ctx);
-  if (repoEntry(e, ctx)) return `repo ${ctx.repo}`;
-  // an entry the model never saw (it entered the ledger later) is not one it left out: its scope rule decides
-  if (pick.evaluated && !pick.evaluated.includes(e.id)) return appliesWhy(e, ctx);
-  const p = pick.picked.find((x) => x.id === e.id);
-  return p ? `model ${pick.model}: ${p.why}` : undefined;
-};
-
-const squash = (s: string): string => s.replace(/\s+/g, " ").trim();
-
-// The text dori launch puts in for an inject directive, and what shows it is already in a brief.
-// The owner's directive goes in as his words only, byte for byte, under a one-line tag: no summary, no rule, no context. A
-// lead rule goes in as the lead's rule only. An owner decision on record without his sentence says so in its tag. The
-// trigger and the basis stay in the ledger and its table.
+// The text a hint shows for an inject directive: the owner's directive as his prompt under a one-line tag, a lead rule as
+// the lead's rule only, an owner decision on record without his sentence saying so in its tag. The trigger and the basis
+// stay in the ledger and its table.
 export const directiveTag = (e: Directive): string =>
   e.by === "lead" ? `[리드 규칙 ${e.id}]` : e.words ? `[형 지침 ${e.id}, ${e.date}]` : `[형 결정 ${e.id}, ${e.date}, 원문 없음: 리드 기록]`;
 export const directiveText = (e: Directive): string => `${directiveTag(e)}\n${e.by === "owner" && e.words ? (e.prompt ?? e.words) : (e.rule ?? "")}`;
-export const hasDirective = (brief: string, e: Directive): boolean => {
-  const b = squash(brief);
-  const own = e.by === "owner" && e.words ? e.words : (e.rule ?? "");
-  // [지침 <id>]: the tag of briefs launched before #72
-  return b.includes(squash(directiveTag(e))) || b.includes(`[지침 ${e.id}]`) || (Boolean(own) && b.includes(squash(own)));
-};
-// The pointer that goes into a brief for an entry with via (undefined when it has none).
+// The pointer a hint shows for an entry with via (undefined when it has none).
 export const pointerOf = (e: Directive, ledger: Pick<Ledger, "entries">): Directive | undefined => (e.via ? ledger.entries.find((x) => x.id === e.via) : undefined);
-// In the brief as its own text, or through its pointer; a pointer is also in a brief that already has every entry
-// naming it as their own texts (a lane launched before the pointer), so it is not sent on top of them.
-export const coveredBy = (brief: string, e: Directive, ledger: Pick<Ledger, "entries">): boolean => {
-  const p = pointerOf(e, ledger);
-  if (hasDirective(brief, e) || (p !== undefined && hasDirective(brief, p))) return true;
-  const named = ledger.entries.filter((x) => x.via === e.id);
-  return named.length > 0 && named.every((x) => hasDirective(brief, x));
-};
-export const requireMissing = (brief: string, e: Directive): string[] => (e.require ?? []).filter((re) => !new RegExp(re, "m").test(leadText(brief)));
 
-// --- the owner's message and a thread the lead opens: the work the lead does without a lane brief ---
+// --- the owner's message: what the lead reads with it ---
 
-// The directives a text (an owner message, a thread's title and first message) is about, as a brief of that text would
-// get them, except that one hit of a kind's words counts (a message is short; a brief needs minHits). all: the entries for
-// every lane too (a thread the lead opens gets what a lane's brief gets); without it only those its words call: a keyword,
-// a kind of work, UI work. Lead rules count (the lead is the one reading them); a require entry or a built-in block is a
-// brief's, not a text to read. An entry with a pointer comes as its pointer, once. Order: the entries the text calls before
-// the every-lane ones; within each, the host's own entries first, then a keyword before a kind (the narrower match), then
-// the ledger's order.
-export const textDirectives = (text: string, ledger: Ledger, opts: { readonly all?: boolean } = {}): { readonly e: Directive; readonly why: string; readonly keyword: boolean }[] => {
+// The directives an owner message's words call: a keyword, a kind of work (one hit counts: a message is short), UI work;
+// an every-lane entry only by its own keywords, a briefOnly entry never. Lead rules count (the lead is the one reading
+// them); a require entry or a built-in block is not a text to read. An entry with a pointer comes as its pointer, once.
+// Order: the host's own entries first, then a keyword before a kind (the narrower match), then the ledger's order.
+export const textDirectives = (text: string, ledger: Ledger): { readonly e: Directive; readonly why: string; readonly keyword: boolean }[] => {
   const ctx = scopeContext(text, { ...ledger, minHits: 1 }, { repo: "" });
   const out: { e: Directive; why: string; keyword: boolean; rank: number }[] = [];
   for (const [i, e] of ledger.entries.entries()) {
-    if (e.mode === "require" || e.mode === "code" || e.block || (e.scope.briefOnly && !opts.all)) continue;
-    // an every-lane entry joins a message's hints only when its own keywords are in the text (every lane gets it anyway)
-    const why = e.scope.all && !opts.all ? keywordWhy(e, ctx) : e.scope.briefOnly ? "all lanes" : appliesWhy(e, ctx);
+    if (e.mode === "require" || e.mode === "code" || e.block || e.scope.briefOnly) continue;
+    // an every-lane entry joins a message's hints only when its own keywords are in the text
+    const why = e.scope.all ? keywordWhy(e, ctx) : appliesWhy(e, ctx);
     if (!why) continue;
     const shown = e.mode === "inject" ? (pointerOf(e, ledger) ?? e) : e;
     // keyword: its own keywords are in the text, whatever why says first (a kind's reason comes before a keyword's)
@@ -539,8 +465,7 @@ export const textDirectives = (text: string, ledger: Ledger, opts: { readonly al
       seen.keyword ||= keyword;
       continue;
     }
-    // what the text calls before what every lane gets, however long the host's every-lane list is
-    const rank = (why === "all lanes" ? 8 : 0) + (shown.layer === "local" ? 0 : 4) + (why.startsWith("keyword ") ? 0 : 1);
+    const rank = (shown.layer === "local" ? 0 : 4) + (why.startsWith("keyword ") ? 0 : 1);
     out.push({ e: shown, why: shown === e ? why : `${why}, for ${e.id}`, keyword, rank: rank * 10_000 + i });
   }
   return out.sort((a, b) => a.rank - b.rank).map(({ e, why, keyword }) => ({ e, why, keyword }));
@@ -550,90 +475,14 @@ export const textDirectives = (text: string, ledger: Ledger, opts: { readonly al
 export const directiveLine = (e: Directive): string => squashLine(directiveText(e));
 const squashLine = (s: string): string => s.replace(/\s+/g, " ").trim();
 
-export type DirectivePlan = {
-  // inject directives to add as text (the built-in blocks are placed by launch itself)
-  readonly add: readonly { readonly e: Directive; readonly why: string }[];
-  // built-in blocks in scope (eight-steps always, ui-steps for UI work)
-  readonly blocks: readonly DirectiveBlock[];
-  readonly missing: readonly { readonly e: Directive; readonly patterns: readonly string[]; readonly why: string }[];
-  readonly waived: readonly { readonly e: Directive; readonly reason: string }[];
-  readonly applied: readonly string[];
-};
-
-// What the ledger asks of this brief: inject directives in scope it lacks, require directives it does not meet; waived ids
-// are left out (a waiver of an id not in the ledger is refused: a typo would let a directive through).
-export const planDirectives = (brief: string, ledger: Ledger, ctx: ScopeContext, waive: Readonly<Record<string, string>> = {}, pick?: DirectivePick): DirectivePlan => {
-  const ids = new Set(ledger.entries.map((e) => e.id));
-  const unknown = Object.keys(waive).filter((id) => !ids.has(id));
-  if (unknown.length) throw new DirectiveError(`--waive ${unknown.join(", ")}: no such directive in the ledger (dori directives lists them)`);
-  const add: { e: Directive; why: string }[] = [];
-  const blocks: DirectiveBlock[] = [];
-  const missing: { e: Directive; patterns: string[]; why: string }[] = [];
-  const waived: { e: Directive; reason: string }[] = [];
-  const applied: string[] = [];
-  for (const e of ledger.entries) {
-    if (e.mode === "lead") continue;
-    const why = appliesUnder(e, ctx, pick);
-    if (!why) continue;
-    const reason = waive[e.id];
-    if (reason !== undefined) {
-      waived.push({ e, reason });
-      continue;
-    }
-    applied.push(e.id);
-    // an entry with a pointer goes in as the pointer, once for all entries that name it
-    const shown = e.mode === "inject" && !e.block ? (pointerOf(e, ledger) ?? e) : e;
-    if (e.mode === "inject" && e.block) blocks.push(e.block);
-    else if (e.mode === "inject" && !coveredBy(brief, e, ledger) && !add.some((a) => a.e.id === shown.id)) add.push({ e: shown, why: shown === e ? why : `${why}, for ${e.id}` });
-    else if (e.mode === "require") {
-      const patterns = requireMissing(brief, e);
-      if (patterns.length) missing.push({ e, patterns, why });
-    }
-  }
-  return { add, blocks, missing, waived, applied };
-};
-
-// The lead's text with the added directives at its end, under one heading (added to the heading already there on a relaunch).
-export const withDirectives = (lead: string, add: DirectivePlan["add"]): string => {
-  if (!add.length) return lead;
-  const body = add.map(({ e }) => directiveText(e)).join("\n\n");
-  return headingAt(lead, DIRECTIVES_HEADING) >= 0 ? `${lead}\n\n${body}` : `${lead}\n\n${DIRECTIVES_HEADING}\n\n${body}`;
-};
-
-export const addedLine = (key: string, plan: DirectivePlan): string | undefined =>
-  plan.add.length ? `LAUNCH_DIRECTIVE_ADDED ${key}: ${plan.add.map(({ e, why }) => `${e.id} (${why})`).join(", ")} from the directive ledger, as written there` : undefined;
-export const missingLines = (key: string, plan: DirectivePlan): string[] =>
-  plan.missing.map(({ e, patterns, why }) => `LAUNCH_DIRECTIVE_MISSING ${key} ${e.id}: ${e.name} applies (${why}) and the brief does not have it (${patterns.map((p) => `/${p}/`).join(", ")}); write it in, or launch with --waive ${e.id} "<reason>"`);
-export const waivedLines = (key: string, plan: DirectivePlan): string[] => plan.waived.map(({ e, reason }) => `LAUNCH_DIRECTIVE_WAIVED ${key} ${e.id}: ${e.name} left out on the lead's word: ${reason}`);
-
-// --- after the launch: intent-check and the daily audit ---
+// --- the daily audit: the lead's actions and the owner's messages ---
 
 export type Gap = { readonly lane: string; readonly id: string; readonly line: string };
 
-// A launched lane's brief against the ledger now: inject directives in scope it lacks, require directives it fails,
-// minus the waivers on record. The built-in blocks count when their first line is in the brief.
-export const briefGaps = (lane: Pick<Lane, "key" | "directives" | "ui">, brief: string, ledger: Ledger, repo: string, blockLines: Readonly<Record<DirectiveBlock, string>>): Gap[] => {
-  const ctx = scopeContext(brief, ledger, { ui: lane.ui, repo });
-  const waived = new Set((lane.directives?.waived ?? []).map((w) => w.id));
-  const out: Gap[] = [];
-  for (const e of ledger.entries) {
-    if (e.mode === "lead" || waived.has(e.id)) continue;
-    const why = appliesUnder(e, ctx, lane.directives?.pick);
-    if (!why) continue;
-    const lacks = e.block ? !squash(brief).includes(squash(blockLines[e.block])) : e.mode === "inject" ? !coveredBy(brief, e, ledger) : requireMissing(brief, e).length > 0;
-    // an entry with a pointer is a gap of its pointer: that is the text to send
-    const shown = e.mode === "inject" && !e.block ? (pointerOf(e, ledger) ?? e) : e;
-    if (lacks && !out.some((g) => g.id === shown.id)) out.push({ lane: lane.key, id: shown.id, line: `DIRECTIVE_GAP ${lane.key} ${shown.id}: ${shown.name} applies (${shown === e ? why : `${why}, for ${e.id}`}) and is not in the brief` });
-  }
-  return out;
-};
-
-export const leadGaps = (lane: Pick<Lane, "key" | "thread" | "directives" | "noThread">, ledger: Ledger): Gap[] => {
-  const waived = new Set((lane.directives?.waived ?? []).map((w) => w.id));
-  return ledger.entries
-    .filter((e) => e.mode === "lead" && !waived.has(e.id) && e.check === "thread" && (!lane.thread || lane.thread === "none") && !lane.noThread)
+export const leadGaps = (lane: Pick<Lane, "key" | "thread" | "noThread">, ledger: Ledger): Gap[] =>
+  ledger.entries
+    .filter((e) => e.mode === "lead" && e.check === "thread" && (!lane.thread || lane.thread === "none") && !lane.noThread)
     .map((e) => ({ lane: lane.key, id: e.id, line: `DIRECTIVE_LEAD ${lane.key} ${e.id}: ${e.name}: the lane was launched without a work thread (--thread)` }));
-};
 
 type InboxRow = { ts?: string; id?: string; kind?: string; channel_id?: string; guild_id?: string; author_id?: string; content?: string; transcript?: string | null };
 

@@ -70,9 +70,8 @@ export type DoriConfig = {
   // pushes the links of its local ledger to (dori directives links --push, and freshness when the local ledger changed)
   // memory: the lead's omo memory repo dori directive-audit reads for directives kept twice (DIRECTIVE_DUPLICATE; empty:
   // the repo of a session in handover.cwd, else defaultCwd; "off": no check); dailyAudit false: the freshness loop does not
-  // run the daily directive audit (another Dori audits this one, e.g. the SooDori timer soodori-daily-audit for ZzangDori);
-  // pickModel: the small model dori launch asks which non-fixed entries a brief needs (empty: the scope rules decide)
-  readonly directives: { readonly common: string; readonly local: string; readonly links?: string; readonly linkPeers?: readonly string[]; readonly memory?: string; readonly dailyAudit?: boolean; readonly pickModel?: string | undefined };
+  // run the daily directive audit (another Dori audits this one, e.g. the SooDori timer soodori-daily-audit for ZzangDori)
+  readonly directives: { readonly common: string; readonly local: string; readonly links?: string; readonly linkPeers?: readonly string[]; readonly memory?: string; readonly dailyAudit?: boolean };
   readonly sessionsDir: string;
   readonly nudgeAfterMin: number;
   // dori watch: an idle lane waiting on background work it started (BG_WAITING) is LANE_BLOCKED idle after this long

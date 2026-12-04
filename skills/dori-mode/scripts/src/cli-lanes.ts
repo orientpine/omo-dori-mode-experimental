@@ -1,19 +1,16 @@
 import { statSync } from "node:fs";
 
-import { fill } from "./config.ts";
-import { adoptLane, DirectiveMissingError, doneWeakWarning, goalWarning, laneStartText, launchEnvArgs, launchLane, launchLedger, relatedGate, renderBrief, reopenLaneThread, setDone, setGpu, setThread, threadGate, ThreadMissingError, validateLaunch } from "./launch.ts";
-import { realClock } from "./run.ts";
-import { watchLog } from "./watch-log.ts";
+import { adoptLane, doneWeakWarning, goalWarning, laneStartText, launchEnvArgs, launchLane, relatedGate, renderBrief, reopenLaneThread, setDone, setGpu, setThread, threadGate, ThreadMissingError, validateLaunch } from "./launch.ts";
 import { syncRegistry } from "./sync.ts";
-import { postInThread, postLaneStart } from "./messenger/discord-thread.ts";
+import { postLaneStart } from "./messenger/discord-thread.ts";
 import type { Command } from "./cli-context.ts";
 import { cwdChoices, die } from "./cli-context.ts";
 import { makeDiscordDeps } from "./cli-deps-discord.ts";
 
 const launchCommand: Command = async (context) => {
-  const { key, need, threadOpt, noThreadOpt, whyNewOpt, opt, tags, flags, many, waive, budgetOpts, deps, config, discordToken } = context;
-  const { ownDiscord, discordClient, env } = makeDiscordDeps(context);
-  const input = { key: key ?? "", title: need("title"), brief: need("brief"), done: need("done"), thread: threadOpt(), noThread: noThreadOpt(), whyNew: whyNewOpt(), model: opt("model"), cwd: opt("cwd"), tags: tags(), doneWeakOk: Boolean(flags.values["done-weak-ok"]), goal: opt("goal"), challengeBefore: many("challenge-before"), useGpu: Boolean(flags.values["use-gpu"]), ui: Boolean(flags.values.ui), waive, budget: budgetOpts(), activityPaths: many("activity-path") };
+  const { key, need, threadOpt, noThreadOpt, whyNewOpt, opt, tags, flags, many, budgetOpts, deps, config, discordToken } = context;
+  const { ownDiscord } = makeDiscordDeps(context);
+  const input = { key: key ?? "", title: need("title"), brief: need("brief"), done: need("done"), thread: threadOpt(), noThread: noThreadOpt(), whyNew: whyNewOpt(), model: opt("model"), cwd: opt("cwd"), tags: tags(), doneWeakOk: Boolean(flags.values["done-weak-ok"]), goal: opt("goal"), challengeBefore: many("challenge-before"), useGpu: Boolean(flags.values["use-gpu"]), budget: budgetOpts(), activityPaths: many("activity-path") };
   // checked first, before any warning, ledger read, model call or write (upstream sisyphuslabs/dori-superagent#243): a
   // missing --cwd went on through every gate to the runtime
   if (!statSync(input.brief, { throwIfNoEntry: false })?.isFile()) die(`brief not found: ${input.brief}`);
@@ -23,7 +20,7 @@ const launchCommand: Command = async (context) => {
   if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) die(`LAUNCH_NO_CWD ${input.key}: no directory ${cwd}; nothing was written or opened`);
   const noGoal = goalWarning(input);
   if (noGoal) console.log(noGoal);
-  // LAUNCH_NO_THREAD / LAUNCH_THREAD_IS_CHANNEL / LAUNCH_RELATED_THREAD: nothing opened, exit 4 like a missing directive
+  // LAUNCH_NO_THREAD / LAUNCH_THREAD_IS_CHANNEL / LAUNCH_RELATED_THREAD: nothing opened, exit 4
   const threadMissing = (e: unknown): never => {
     if (e instanceof ThreadMissingError) die(e.message, 4);
     throw e;
@@ -39,31 +36,14 @@ const launchCommand: Command = async (context) => {
     const weak = await doneWeakWarning(input, cwd);
     if (weak) console.log(weak);
     const rendered = await renderBrief(deps, input);
-    for (const line of [...rendered.lines, ...(rendered.steps ? [rendered.steps] : []), ...rendered.missing]) console.log(line);
+    for (const line of rendered.lines) console.log(line);
     console.log(rendered.text);
-    console.log(`DRY_RUN ${input.key}: brief not written, no pane opened, nothing registered${rendered.missing.length ? "; a real launch stops here (LAUNCH_DIRECTIVE_MISSING)" : ""}`);
-    if (rendered.missing.length) process.exit(4);
+    console.log(`DRY_RUN ${input.key}: brief not written, no pane opened, nothing registered`);
     return;
   }
   const leadBrief = await Bun.file(input.brief).text().catch(() => "");
-  const r = await launchLane(deps, input, (line) => console.log(line)).catch((e: unknown) => {
-    // the LAUNCH_DIRECTIVE_MISSING lines are printed and logged already
-    if (e instanceof DirectiveMissingError) process.exit(4);
-    return threadMissing(e);
-  });
+  const r = await launchLane(deps, input, (line) => console.log(line)).catch(threadMissing);
   console.log(`LAUNCHED ${r.lane.key} pane=${r.lane.pane} tab=${r.lane.tab ?? "?"}`);
-  for (const w of r.lane.directives?.waived ?? []) {
-    const name = launchLedger(deps).entries.find((e) => e.id === w.id)?.name ?? w.id;
-    const text = fill([config.discord.waiveText], { key: r.lane.key, id: w.id, name, reason: w.reason })[0] ?? "";
-    const line = !discordToken
-      ? `DIRECTIVE_WAIVE_NOT_SENT ${r.lane.key} ${w.id}: DORI_DISCORD_TOKEN is not set, so the owner was not told`
-      : await Promise.resolve()
-          .then((): Promise<unknown> => (r.lane.thread.startsWith("discord:") ? postInThread(ownDiscord(discordToken), r.lane.thread, text) : discordClient().send(env("DORI_DISCORD_CHANNEL"), text)))
-          .then(() => `DIRECTIVE_WAIVE_SENT ${r.lane.key} ${w.id}: the owner was told`)
-          .catch((e: unknown) => `DIRECTIVE_WAIVE_NOT_SENT ${r.lane.key} ${w.id}: ${e instanceof Error ? e.message : String(e)}`);
-    console.log(line);
-    watchLog(config.watchLog, realClock, { source: "launch", line });
-  }
   if (r.lane.thread.startsWith("discord:")) {
     if (!discordToken) console.log(`THREAD_START_NO_TOKEN ${r.lane.thread}: DORI_DISCORD_TOKEN is not set, so no first message was posted`);
     else {

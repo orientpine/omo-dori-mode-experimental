@@ -126,9 +126,7 @@ export const USAGE_END = `                                       --text-file pos
                                        with the old session; FILE is the lane's conversation summary (its headings: handover
                                        ready --template) and goes into the note (valid handover.readyMin minutes)
   thread open <title> [--from MSG_ID] [--first TEXT] [--session S]
-                                       open and map a work thread; standalone threads require --first. The directive
-                                       ledger is read first against the title, first message and owner's message:
-                                       THREAD_DIRECTIVES and one line per directive; unreadable: THREAD_REFUSED, nothing opened
+                                       open and map a work thread; standalone threads require --first
   thread map discord:<id> <session|none>
                                        set the mapped session, preserving the title
   thread list                          print mapped thread ids, sessions and titles

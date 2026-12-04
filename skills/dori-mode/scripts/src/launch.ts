@@ -10,7 +10,7 @@ import type { Lane } from "./registry.ts";
 import { Reports } from "./reports.ts";
 import { watchLog } from "./watch-log.ts";
 import { assignArm } from "./compaction-keep.ts";
-import { type LaunchInput, LaunchError, LaunchFailed, NEW_THREAD, ThreadMissingError, DirectiveMissingError } from "./launch-types.ts";
+import { type LaunchInput, LaunchError, LaunchFailed, NEW_THREAD, ThreadMissingError } from "./launch-types.ts";
 import { failureOf, startupGoal, openHerdr, openAoe } from "./launch-startup.ts";
 import { validateLaunch, threadGate, relatedGate, doneWeakWarning } from "./launch-gates.ts";
 import { aoeStartup } from "./launch-screen.ts";
@@ -45,14 +45,12 @@ export const launchLane = async (deps: FlowDeps, input: LaunchInput, warn: (line
     watchLog(deps.config.watchLog, deps.clock, { source: "launch", line: weak });
   }
   const rendered = await renderBrief(deps, input);
-  const { steps, lines, missing } = rendered;
   let { draft, text } = rendered;
   const threadless = input.noThread?.trim() ? [`LAUNCH_THREADLESS ${input.key}: no work thread, on the lead's word: ${input.noThread.trim()}`] : [];
-  for (const line of [...lines, ...(steps ? [steps] : []), ...missing, ...threadless, ...related]) {
+  for (const line of [...rendered.lines, ...threadless, ...related]) {
     warn(line);
     watchLog(deps.config.watchLog, deps.clock, { source: "launch", line });
   }
-  if (missing.length) throw new DirectiveMissingError(missing);
   // the token env is checked here, before any thread or session, so a refused token file (another home's, a missing
   // named one, a bad DORI_CONFIG) stops the launch with nothing opened (upstream #219, token stack)
   let home: Record<string, string>;
@@ -69,9 +67,7 @@ export const launchLane = async (deps: FlowDeps, input: LaunchInput, warn: (line
     const line = `THREAD_OPENED ${input.key} ${ref}: the lane's work thread, new in this Dori's channel (--thread ${NEW_THREAD})`;
     warn(line);
     watchLog(deps.config.watchLog, deps.clock, { source: "launch", line });
-    // the same choice, not a second call that may choose otherwise
-    const { pick, pickFallback } = draft.directives ?? {};
-    ({ draft, text } = await renderBrief(deps, { ...input, thread: ref, pick: { ...(pick ? { pick } : {}), ...(pickFallback ? { pickFallback } : {}) } }));
+    ({ draft, text } = await renderBrief(deps, { ...input, thread: ref }));
   }
   await Bun.write(input.brief, text);
   const prompt = `${deps.config.launchKeywords}. Read and execute the lane brief at ${resolve(input.brief)} in full. You are the ${input.key} lane; report as the brief's footer says. ${briefAnchor({ ...draft, brief: resolve(input.brief) }, text)}`;

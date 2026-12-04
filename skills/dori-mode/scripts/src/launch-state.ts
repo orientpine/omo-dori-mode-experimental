@@ -14,11 +14,11 @@ import { type LaunchInput, LaunchError } from "./launch-types.ts";
 import { validateLaunch } from "./launch-gates.ts";
 import { briefWithDone } from "./launch-footer.ts";
 
-export const intentFields = (input: LaunchInput): Partial<Lane> => ({ ...(input.goal?.trim() ? { goal: input.goal.trim() } : {}), ...(input.challengeBefore?.length ? { challengeBefore: input.challengeBefore } : {}), ...(input.useGpu ? { useGpu: true } : {}), ...(input.ui ? { ui: true } : {}) });
+export const intentFields = (input: LaunchInput): Partial<Lane> => ({ ...(input.goal?.trim() ? { goal: input.goal.trim() } : {}), ...(input.challengeBefore?.length ? { challengeBefore: input.challengeBefore } : {}), ...(input.useGpu ? { useGpu: true } : {}) });
 
 
 const EMPTY_LEDGER: Ledger = { entries: [], kinds: {}, minHits: 3, labels: [], standing: "", reviewed: [], fillers: [], files: [] };
-// config directives.common and .local; a broken ledger stops the launch (it would let directives through unseen)
+// config directives.common and .local, as intent-check and the rollover audit read them (strict: a broken ledger stops them)
 export const launchLedger = (deps: Pick<FlowDeps, "config">): Ledger => (deps.config.directives.common || deps.config.directives.local ? checkedLedger(deps.config) : EMPTY_LEDGER);
 
 // The repo a lane works in (directive scope "repos"): its origin remote's name, else its directory's name.

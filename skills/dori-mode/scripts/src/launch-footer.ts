@@ -2,12 +2,12 @@ import { fileURLToPath } from "node:url";
 import type { Backend } from "./config.ts";
 import { agentLine } from "./herdr.ts";
 import { hasThread, type Lane } from "./registry.ts";
-import { type Ledger, uiHits, scopeText } from "./directives.ts";
 import { join } from "node:path";
-import { type LaunchInput, LaunchError } from "./launch-types.ts";
+import { LaunchError } from "./launch-types.ts";
 import { SCRATCH_ROOT } from "./scratch.ts";
 
-// The owner's seven UI steps: the block between the markers in references/ui-work.md, the one copy of their wording.
+// The owner's seven UI steps and eight brief steps, as his templates hold them. dori launch puts neither into a brief (owner
+// Q738, 2026-12-04); intent-check reads them as his words when a lead wrote them into one.
 export const UI_WORK_DOC = join(import.meta.dir, "../../references/ui-work.md");
 export const uiSteps = async (doc = UI_WORK_DOC): Promise<string> => {
   const m = /<!-- ui-steps:begin -->\n([\s\S]*?)\n<!-- ui-steps:end -->/.exec(await Bun.file(doc).text());
@@ -15,68 +15,12 @@ export const uiSteps = async (doc = UI_WORK_DOC): Promise<string> => {
   return m[1];
 };
 
-// The steps right after the first line when it is the ulw line, else at the very top; a brief that already has them is left alone.
-export const withUiSteps = (brief: string, steps: string): string => {
-  if (brief.includes(steps.split("\n")[0] ?? steps)) return brief;
-  const lines = brief.split("\n");
-  const first = lines.findIndex((l) => l.trim());
-  if (first >= 0 && /^ulw\b/i.test(lines[first]?.trim() ?? "")) return [...lines.slice(0, first + 1), "", steps, ...lines.slice(first + 1)].join("\n");
-  return `${steps}\n\n${brief}`;
-};
-
-// The owner's eight steps (1. 조사 ... 8. 보고) of the brief template in references/sessions.md, the one copy of their wording.
 export const SESSIONS_DOC = join(import.meta.dir, "../../references/sessions.md");
 export const eightSteps = async (doc = SESSIONS_DOC): Promise<string> => {
   const template = /```text\n(ulw\n[\s\S]*?)```/.exec(await Bun.file(doc).text())?.[1] ?? "";
   const m = /^1\. 조사:[\s\S]*?^8\. 보고:[^\n]*$/m.exec(template);
   if (!m) throw new LaunchError(`no eight-step block (1. 조사: ... 8. 보고:) in the brief template of ${doc}`);
   return m[0];
-};
-
-const FIELD = /^\s*\[(?:목표|끝난 상태|사용자와 장면|넘으면 안 되는 선)\]/;
-const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-// A brief with none of the eight step headings gets the whole block after the four fields (after the ulw line when it has
-// no fields, else at the top); one with all eight is left alone; one with some of them is an edited frame: left as the
-// lead wrote it, with a warning.
-export const withEightSteps = (brief: string, steps: string): { readonly text: string; readonly added: boolean; readonly missing: readonly number[] } => {
-  const heads = [...steps.matchAll(/^([1-8])\. ([^:\n]+):/gm)].map(([, n, name]) => ({ n: Number(n), re: new RegExp(`^\\s*${n}\\.\\s*${escapeRe(name ?? "")}\\s*:`, "m") }));
-  const missing = heads.filter((h) => !h.re.test(brief)).map((h) => h.n);
-  if (missing.length < heads.length) return { text: brief, added: false, missing };
-  const lines = brief.split("\n");
-  const lastField = lines.reduce((at, l, i) => (FIELD.test(l) ? i : at), -1);
-  let at: number;
-  if (lastField >= 0) {
-    at = lastField + 1;
-    while (at < lines.length && lines[at]?.trim()) at++;
-  } else {
-    const first = lines.findIndex((l) => l.trim());
-    at = first >= 0 && /^ulw\b/i.test(lines[first]?.trim() ?? "") ? first + 1 : 0;
-  }
-  const before = lines.slice(0, at);
-  const after = lines.slice(at);
-  while (after.length && !after[0]?.trim()) after.shift();
-  const text = [...before, ...(before.length ? [""] : []), steps, ...(after.length ? ["", ...after] : [])].join("\n");
-  return { text, added: true, missing };
-};
-
-export const stepsLine = (key: string, r: { readonly added: boolean; readonly missing: readonly number[] }): string | undefined =>
-  r.added
-    ? `LAUNCH_STEPS_ADDED ${key}: the brief had none of the owner's eight steps (1. 조사 ... 8. 보고, references/sessions.md); added them as written there, after the four fields.`
-    : r.missing.length
-      ? `LAUNCH_STEPS_PARTIAL ${key}: the brief has only some of the owner's eight steps (missing ${r.missing.join(", ")}); left as the lead wrote it, nothing added. Check that the edit was meant.`
-      : undefined;
-
-// The lead's brief reads like UI work (two UI words, one of them not 화면; quoted words and directive names do not count) and
-// --ui is missing. added: the directive ledger put the UI steps in anyway (directive ui-steps); without a ledger they are not.
-export const uiWarning = (input: LaunchInput, brief: string, ledger: Pick<Ledger, "entries"> = { entries: [] }, added = false): string | undefined => {
-  if (input.ui) return undefined;
-  const hits = uiHits(scopeText(brief, ledger));
-  if (!hits.length) return undefined;
-  const words = [...new Set(hits)].slice(0, 4).join(", ");
-  return added
-    ? `LAUNCH_UI_HINT ${input.key}: the brief reads like UI work (${words}) and has no --ui; the owner's seven UI steps (references/ui-work.md, directive ui-steps) were put in. Launch UI work with --ui; when it is not UI work, --waive ui-steps "<reason>".`
-    : `LAUNCH_UI_HINT ${input.key}: the brief reads like UI work (${words}) but has no --ui, so the owner's seven UI steps (references/ui-work.md) are not in it. Launched as is; for UI work, launch with --ui.`;
 };
 
 const CLI_PATH = fileURLToPath(new URL("./cli.ts", import.meta.url));

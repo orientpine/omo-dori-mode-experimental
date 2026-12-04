@@ -18,12 +18,12 @@ const write = async (name: string, text: string) => {
 
 // 2026-11-02 QA on ZzangDori's real ledger: its 30 every-lane local entries came before request-thread, the one entry the
 // thread's words called, and a broken local file left the host's own directives out of a message's row without a word
-test("what the text calls comes before every-lane entries of either layer, and a message's row says when local lines were left out", async () => {
+test("a message's row carries what the text calls, not every-lane entries of either layer, and says when local lines were left out", async () => {
   const everyLane = { id: "host-every-lane", name: "host every lane", by: "lead", rule: "Every lane here.", basis: "fixture basis line", date: "2026-11-02", source: "x", scope: { all: true }, mode: "inject" };
   const ledger = loadLedger({ directives: { common: COMMON_LEDGER, local: await write("every.json", JSON.stringify({ entries: [everyLane] })) } });
-  const ids = textDirectives("Claude 10/29 카드 처리", ledger, { all: true }).map(({ e }) => e.id);
+  const ids = textDirectives("Claude 10/29 카드 처리", ledger).map(({ e }) => e.id);
   expect(ids[0]).toBe("request-thread");
-  expect(ids.indexOf("host-every-lane")).toBeGreaterThan(0);
+  expect(ids).not.toContain("host-every-lane");
   expect(messageLines("카드 처리", ledger)).toEqual([directiveLine(ledger.entries.find((e) => e.id === "request-thread")!)]);
   const broken = loadLedger({ directives: { common: COMMON_LEDGER, local: await write("broken.json", "{ not json") } }, { tolerant: true });
   const lines = messageLines("카드 처리", broken);
