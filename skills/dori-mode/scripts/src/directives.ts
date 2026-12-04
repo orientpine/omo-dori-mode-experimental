@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 
 import type { DoriConfig } from "./config.ts";
 import { type Enforced, enforcedProblems, withEnforcers } from "./directive-enforced.ts";
@@ -8,8 +8,8 @@ import { type Enforced, enforcedProblems, withEnforcers } from "./directive-enfo
 // references/directives.json holds the directives every Dori shares (no links, names or paths); a host's local file
 // (config directives.local) holds the ones for that host and its repos, with links to the owner's messages. A local
 // entry with the id of a fork entry overrides its fields (a link as source, a retirement). dori launch reads neither and
-// puts nothing of it into a brief (owner Q738, 2026-12-04); the ledger is the record the lead's hints (dori inbound,
-// and the rollover audit reads: a lead directive records what the lead does; a code directive is enforced by a check in the code (directive-enforced.ts).
+// puts nothing of it into a brief (owner Q738, 2026-12-04); the ledger is read by the lead's hints (dori inbound).
+// A lead directive records what the lead does; a code directive is enforced by a check in directive-enforced.ts.
 
 export const DIRECTIVE_MODES = ["inject", "require", "lead", "code"] as const;
 export type DirectiveMode = (typeof DIRECTIVE_MODES)[number];
@@ -399,9 +399,6 @@ export type ScopeContext = {
   readonly repo: string;
   readonly text: string;
 };
-
-// The repo a lane works in: the name of its origin remote, else the directory's name.
-export const repoName = (remote: string, cwd: string): string => basename(remote.trim().replace(/\.git$/, "")) || basename(cwd);
 
 export const scopeContext = (brief: string, ledger: Ledger, opts: { readonly repo: string }): ScopeContext => {
   const text = scopeText(brief, ledger);

@@ -1,8 +1,8 @@
 import type { ArgvTemplate } from "./config-types.ts";
 
 // Reviewer models of another family than the lane's, in order (best GPT, Claude, Grok, then a second model of each
-// family): dori review (merge-gate), the close summary and the rollover audit each take the first callable one. first: the
-// models id the close summary and the rollover audit try first (gpt-6.1-sol: on live Korean lane logs the cheaper gpt-6-luna
+// family): dori review (merge-gate) and the close summary each take the first callable one. first: the
+// model id the close summary tries first (gpt-6.1-sol: on live Korean lane logs the cheaper gpt-6-luna
 // misread a relayed order's scope); command: their argv template ({model}, {prompt}, {system}); minutes: their time limit per call.
 export type Reviewers = { readonly models: readonly string[]; readonly first: string; readonly command: ArgvTemplate; readonly minutes: number };
 
@@ -13,7 +13,7 @@ export type Reviewers = { readonly models: readonly string[]; readonly first: st
 export type MergeGate = { readonly repos: Readonly<Record<string, string>>; readonly identities: Readonly<Record<string, { readonly name: string; readonly email: string }>>; readonly testCommand: readonly string[]; readonly testDir: string; readonly testMinutes: number };
 
 // What the removed dori scorecard shared with other commands (owner Q740, 2026-12-04): timeZone (state-git times, the
-// daily compaction rows, the weekly handover audit summary), the lead's session folder and the lanes log that skill-check
+// daily compaction rows), the lead's session folder and the lanes log that skill-check
 // reads, and the pattern of a lead message to a lane.
 export type Scorecard = {
   readonly timeZone: string;
@@ -62,10 +62,6 @@ export type Explore = {
 // A committed lead handover freezes the old lead (SIGSTOP on its agent and every child) instead of closing it; frozenCloseH
 // is how many hours later freshness closes it (0: only by hand, dori handover close-frozen); the owner's message of that
 // rollover says how long the old one is kept, and a lane's says how much context the move took off.
-// The audit after a committed handover (rollover-audit.ts): freshness starts it auditAfterMin minutes after the commit, for
-// handovers committed at most auditWindowH hours ago (0 turns it off); the lead's instructions of the old session's last
-// auditLeadH hours are read with the owner's quoted words; auditSummaryAt ("Mon 08:30" in scorecard.timeZone; empty: off)
-// is when the week's summary goes to the lead's inbox.
 // statsPeers: "<user>:<absolute path of that Dori's rollover-log.jsonl>" per other Dori on this host, read as that account
 // (sudo -n -u <user> cat) by dori rollover-stats --stuck so one command shows each Dori's stuck rollovers (empty: this one).
 export type HandoverWatcher = { readonly name: string; readonly check: readonly string[]; readonly arm?: string };
@@ -98,10 +94,6 @@ export type Handover = {
   readonly supplementRounds: number;
   readonly frozenCloseH: number;
   readonly proposalText: string;
-  readonly auditAfterMin: number;
-  readonly auditWindowH: number;
-  readonly auditLeadH: number;
-  readonly auditSummaryAt: string;
   readonly statsPeers: readonly string[];
 };
 

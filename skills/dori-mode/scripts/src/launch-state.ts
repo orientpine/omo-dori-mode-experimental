@@ -9,24 +9,11 @@ import { type Lane, threadRefProblem } from "./registry.ts";
 import { iso, runtimesOf } from "./run.ts";
 import { checkDone, doneSyntaxErrors } from "./done-signals.ts";
 import { watchLog } from "./watch-log.ts";
-import { checkedLedger, type Ledger, repoName } from "./directives.ts";
 import { type LaunchInput, LaunchError } from "./launch-types.ts";
 import { validateLaunch } from "./launch-gates.ts";
 import { briefWithDone } from "./launch-footer.ts";
 
 export const intentFields = (input: LaunchInput): Partial<Lane> => ({ ...(input.goal?.trim() ? { goal: input.goal.trim() } : {}), ...(input.useGpu ? { useGpu: true } : {}) });
-
-
-const EMPTY_LEDGER: Ledger = { entries: [], kinds: {}, minHits: 3, labels: [], standing: "", reviewed: [], fillers: [], files: [] };
-// config directives.common and .local, as the rollover audit reads them (strict: a broken ledger stops them)
-export const launchLedger = (deps: Pick<FlowDeps, "config">): Ledger => (deps.config.directives.common || deps.config.directives.local ? checkedLedger(deps.config) : EMPTY_LEDGER);
-
-// The repo a lane works in (directive scope "repos"): its origin remote's name, else its directory's name.
-export const laneRepo = async (deps: Pick<FlowDeps, "run">, cwd: string): Promise<string> => {
-  const r = await deps.run(["git", "-C", cwd, "remote", "get-url", "origin"]);
-  return repoName(r.code === 0 ? r.out : "", cwd);
-};
-
 // The pane is one dori owns: hc labels lanes dori.group=<laneWorkspace || "dori"> (create's own default); herdr puts them
 // in laneWorkspace, or where the lead runs when it is empty, so then any pane of the server; a tmux name is one of aoe's
 // live agent sessions as tmux names it (never an aoe_term_ plain terminal). The pane's own address picks the listing

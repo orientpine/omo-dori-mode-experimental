@@ -5,7 +5,7 @@ import { sessionFile } from "./background.ts";
 import { currentTranscript } from "./current-transcript.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { argvSessionLog, readHerdrSessions } from "./herdr-sessions.ts";
-import { committedHandovers } from "./rollover-audit.ts";
+import { committedHandovers } from "./handover-committed.ts";
 import { type Lane, statusOf } from "./registry.ts";
 import type { Proc } from "./session-id.ts";
 

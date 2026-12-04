@@ -139,7 +139,6 @@ export const LEAD_SUMMARY_TEMPLATE = [
   "",
 ].join("\n");
 // The headings of the new lead's restatement, written before it is committed.
-export const LEAD_UNDERSTOOD_HEADINGS = ["Goal", "Owner's words", "Open lanes", "Open work", "Open cards", "Timers", "Promised follow-ups", "Decisions", "Next step", "Questions"] as const;
 const POLL_MS = 5_000;
 export const PROBE = "HANDOVER_PROBE";
 
@@ -424,9 +423,9 @@ export const renderNote = (f: HandoverFacts, at: string): string => [
   "## Do this first",
   "1. Arm every monitor under Monitors again as a persistent monitor, with the same command and filter; one marked LAUNCHES_WORK gets the watch-only monitor its line describes instead, never its own command; one marked ENDED is not armed. Take each command, filter and description from its line under Monitors, where they are JSON strings: put them into the tool call as they are (a JSON string is a valid JS string), not retyped and not from the conversation summary, where a copy can differ. Arm each one once. Start each watcher under Watchers that says how. Put every line under Todos left in the old session into your todo list, word for word: the part before its first \": \" is the phase, the rest without the status in brackets is the task, with that status. The handover checks that the monitors run in this session and that your todo list holds each of those todos, and runs each watcher's check.",
   `2. A line with ${PROBE} <id>, typed into this session or arriving as an inbox event, is a check of this handover: run the dori handover ack command the line gives (with its --state) and nothing else.`,
-  `3. A [LEAD] HANDOVER_SUPPLEMENT <id> line comes from the audit after the commit: it names a file with what you were missing and the old log lines behind it; write those items into the file it names (create it if it is not there), keep them in mind as the note's, and run the ack command it gives. No restatement is asked before the commit.`,
-  `4. Until a [LEAD] ${COMMITTED} line arrives answer no one, act on no event and change nothing besides that file and your todo list: the handover can still roll back. The old session keeps answering the owner meanwhile and is frozen or closed once the checks pass.`,
-  `5. After ${COMMITTED}, carry on: open lanes, owner questions, todos, open worklog items (each from its Next and NOTE lines: a NOTE may hold a promise to someone, keep it; and keep it with dori worklog next|note|close), timers, promised follow-ups and the old lead's notes; answer the owner where his last messages left off (the old session answered him until the commit: its log shows which of his messages already got a reply). A [LEAD] HANDOVER_SUPPLEMENT line that comes later is the audit after the handover: do what it says and go on. When you or a lane find later that an old session knew something its handover did not carry and it cost something (asking again, redoing, guessing), run dori handover gap <lane key or lead> --kind "<owner's words|decision|lead instruction|todo|goal|monitor|tried fix|other>" --text "<one line, no secret values>".`,
+  "3. No restatement is asked before the commit.",
+  `4. Until a [LEAD] ${COMMITTED} line arrives answer no one, act on no event and change nothing besides your todo list: the handover can still roll back. The old session keeps answering the owner meanwhile and is frozen or closed once the checks pass.`,
+  `5. After ${COMMITTED}, carry on: open lanes, owner questions, todos, open worklog items (each from its Next and NOTE lines: a NOTE may hold a promise to someone, keep it; and keep it with dori worklog next|note|close), timers, promised follow-ups and the old lead's notes; answer the owner where his last messages left off (the old session answered him until the commit: its log shows which of his messages already got a reply).`,
   "",
   `## Monitors (${f.monitors.length})`,
   ...(f.monitors.length ? f.monitors.map(monitorLine) : ["none"]),

@@ -4,7 +4,6 @@ import { currentTmuxSession } from "./aoe.ts";
 import { resumeAfterThaw } from "./job-control.ts";
 import { ackHandover, handover, LEAD_SUMMARY_TEMPLATE, windowsDetachRefusal } from "./handover.ts";
 import { laneHandover, markReady, paneSignals, SUMMARY_TEMPLATE } from "./lane-handover.ts";
-import { auditHandover, auditSummary, findCommitted, reportGap, sendAuditSummary, summaryWeek } from "./rollover-audit.ts";
 import { appendRollover, AUTO_GRANT_ENV, dueReasons, LEAD_PREFIX, limitsFor, peerStuckLines, readRollovers, rolloverStats, stuckOutcomeLines } from "./rollover.ts";
 import { realClock, run } from "./run.ts";
 import { watchLog } from "./watch-log.ts";
@@ -15,7 +14,7 @@ import { die } from "./cli-context.ts";
 import { makeHandoverDeps } from "./cli-deps-handover.ts";
 
 const handoverCommand: Command = async (context) => {
-  const { key, opt, config, flags, lane, deps, rest, cliPath } = context;
+  const { key, opt, config, flags, lane, rest, cliPath } = context;
   const { freezeDeps, sendSignal, laneDepsFor, leadDepsFor, passEnv } = makeHandoverDeps(context);
   const here = await currentTmuxSession(run);
   // the one-use grant of a run freshness started (auto hook); kept from the sessions and processes this run starts
@@ -50,31 +49,6 @@ const handoverCommand: Command = async (context) => {
     const lines = rec ? [await closeFrozen(freezeDeps, config.stateDir, rec)] : await closeDueFrozen(freezeDeps, config.stateDir, Date.now());
     for (const line of lines) watchLog(config.watchLog, realClock, { source: "handover", line });
     console.log(lines.join("\n") || "FROZEN_NONE_DUE");
-    return;
-  }
-  // the audit after a committed handover, what a session reports it did not know, and the weekly summary (rollover-audit.ts)
-  if (key === "audit") {
-    const ref = flags.positionals[1]?.trim() || die("usage: dori handover audit <note.md|key|lead> [--dry-run] [--no-send] [--force]");
-    const c = findCommitted(config.stateDir, ref.endsWith(".md") ? resolve(ref) : ref) ?? die(`HANDOVER_AUDIT_NONE ${ref}: no committed handover on record (a result.json with done, done-frozen, done-kept-old or kept-new-old-gone)`);
-    const r = await auditHandover(laneDepsFor(), c, { dryRun: Boolean(flags.values["dry-run"]), noSend: Boolean(flags.values["no-send"]), force: Boolean(flags.values.force) });
-    process.exit(r.code);
-  }
-  if (key === "gap") {
-    const k = flags.positionals[1]?.trim() || die("usage: dori handover gap <key|lead> --kind KIND --text \"what the new session did not know\" [--fixed]");
-    if (k !== "lead") await lane(k);
-    const kind = opt("kind")?.trim() || die("--kind is needed: owner's words, decision, lead instruction, todo, goal, monitor, tried fix or other");
-    const text = opt("text")?.trim() || die("--text is needed: one line on what was not known (a summary, no secret values)");
-    const by = k !== "lead" && here && here === (await deps.registry.read(k))?.pane ? "lane" : "lead";
-    console.log(reportGap(deps, k, kind, text, by, Boolean(flags.values["fixed"])).line);
-    return;
-  }
-  if (key === "audit-summary") {
-    const days = opt("days") ? Number(opt("days")) : 7;
-    if (!(days > 0)) die("--days must be a positive number");
-    if (flags.values.send) {
-      const week = summaryWeek(Date.now(), config.scorecard.timeZone || "UTC", config.handover.auditSummaryAt || "Mon 08:30") ?? die(`handover.auditSummaryAt "${config.handover.auditSummaryAt}" is not like "Mon 08:30"`);
-      console.log(sendAuditSummary(deps, laneDepsFor().inbox ?? join(config.stateDir, "discord", "inbox.jsonl"), week));
-    } else console.log(auditSummary(config.stateDir, Date.now(), days));
     return;
   }
   if (key === "ready" || opt("lane")) {

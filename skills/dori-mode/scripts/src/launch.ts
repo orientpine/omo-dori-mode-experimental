@@ -121,8 +121,6 @@ export { threadGate } from "./launch-gates.ts";
 export { relatedFor } from "./launch-gates.ts";
 export { relatedGate } from "./launch-gates.ts";
 export { doneWeakWarning } from "./launch-gates.ts";
-export { launchLedger } from "./launch-state.ts";
-export { laneRepo } from "./launch-state.ts";
 export { adoptLane } from "./launch-state.ts";
 export { reopenLaneThread } from "./launch-state.ts";
 export { setThread } from "./launch-state.ts";

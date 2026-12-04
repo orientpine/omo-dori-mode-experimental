@@ -68,17 +68,6 @@ export const USAGE_END = `                                       --text-file pos
                                        list the frozen old sessions (leads, and lanes kept for the work their monitors
                                        started); resume one frozen by mistake; close one now, or every one whose close time
                                        passed or whose monitors' work ended (its log stays)
-  handover audit <note.md|key|lead> [--dry-run] [--no-send] [--force]
-                                       the audit after a committed handover (freshness starts it handover.auditAfterMin
-                                       after the commit): the owner's quoted words and recent lead instructions only the
-                                       old conversation held (a reviewer sorts them: standing, done, chatter), and the
-                                       todos, goal and monitors the new session lacks; one line per gap in
-                                       <stateDir>/handover/audit.jsonl, sent once as HANDOVER_SUPPLEMENT (HANDOVER_AUDIT)
-  handover gap <key|lead> --kind K --text T [--fixed]
-                                       record what a session found later that its handover did not carry (HANDOVER_GAP)
-  handover audit-summary [--days N] [--send]
-                                       the audit ledger summed up; --send puts it in the lead's inbox (freshness does it
-                                       each week after handover.auditSummaryAt)
   handover --template                  print the headings of the old lead's summary (--note FILE)
   handover ack <id> [--state DIR]      the new lead answers a HANDOVER_PROBE, HANDOVER_UNDERSTAND or HANDOVER_SUPPLEMENT line with this
   handover --lane <key> --approved-by REF [--note FILE] [--model M] [--thinking L] [--force] [--keep-old] [--minutes N] [--dry-run]

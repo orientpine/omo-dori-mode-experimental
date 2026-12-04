@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { scrubSecrets } from "./rollover-audit.ts";
+import { scrubSecrets } from "./scrub-secrets.ts";
 
 // dori-superagent #71 (https://github.com/sisyphuslabs/dori-superagent/issues/71): a reviewer that ends without a verdict
 // (exit 0 with no VERDICT line, or a nonzero exit) used to leave nothing to read but its first words or stderr. Its stdout

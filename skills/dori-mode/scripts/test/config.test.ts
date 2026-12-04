@@ -159,7 +159,7 @@ test("old reviewer-list keys still move to reviewers, and the keys of the remove
     writeFileSync(file, JSON.stringify({
       sameFix: { after: 4, sendToLane: true },
       explore: { hypothesesFrom: 3, researchAt: 2, driftBelow: 0.2, stagePattern: "phase", challengeModels: ["xai/grok-4.7"] },
-      handover: { laneRepeats: 3, reportText: "I moved {who} ({from} -> {to})", frozenText: "{from} frozen", sizeText: "{old}k -> {now}k" },
+      handover: { laneRepeats: 3, auditAfterMin: 0, auditWindowH: 0, auditLeadH: 6, auditSummaryAt: "", frozenCloseH: 12, reportText: "I moved {who} ({from} -> {to})", frozenText: "{from} frozen", sizeText: "{old}k -> {now}k" },
       signals: { attemptPattern: "try (\\d)" },
       autoSignals: { repeatAfter: 5, attemptPattern: "처방", ownerCheck: { models: ["chatgpt-subscription/gpt-6-luna"], minutes: 2, reports: 4, enabled: true, perTick: 1 } },
       stuck: { fixatedAfter: 5 }, leadWakeMin: 0, leadInboxMin: 10,
@@ -169,6 +169,12 @@ test("old reviewer-list keys still move to reviewers, and the keys of the remove
     // When
     const config = await loadConfig(file, "/home/ana", (line) => warned.push(line));
     // Then
+    const retiredAuditKeys = ["auditAfterMin", "auditWindowH", "auditLeadH", "auditSummaryAt"];
+    for (const key of retiredAuditKeys) {
+      expect(key in config.handover).toBe(false);
+      expect(warned.filter((w) => w.startsWith(`CONFIG_OLD_KEY handover.${key} is no longer read:`))).toHaveLength(1);
+    }
+    expect(config.handover.frozenCloseH).toBe(12);
     expect(["sameFix", "stuck", "signals", "autoSignals", "leadWakeMin", "leadInboxMin"].filter((k) => k in config)).toEqual([]);
     expect(["leadLimitText", "leadLimitNoTimeText", "leadBackText", "leadDownText", "leadResumedText", "leadResumeFailText"].filter((k) => k in config.discord)).toEqual([]); expect(config.discord.locale).toBe("ko-KR");
     // both old lists: one list holding both, the challenge order first (challenge, grok-4.7)
@@ -178,7 +184,7 @@ test("old reviewer-list keys still move to reviewers, and the keys of the remove
     expect(Object.keys(config.explore).sort()).toEqual(["authCommand", "challengeCommand", "challengeMinutes", "modelsCommand"]);
     expect("laneRepeats" in config.handover).toBe(false);
     expect(["reportText", "frozenText", "sizeText"].filter((k) => k in config.handover)).toEqual([]);
-    expect(warned.map((w) => w.split(" ")[1])).toEqual(["leadWakeMin", "leadInboxMin", "discord.leadLimitText", "discord.leadLimitNoTimeText", "discord.leadBackText", "discord.leadDownText", "discord.leadResumedText", "discord.leadResumeFailText", "handover.laneRepeats", "handover.reportText", "handover.frozenText", "handover.sizeText", "explore.challengeModels", "autoSignals.ownerCheck.models", "autoSignals.ownerCheck.minutes", "autoSignals.ownerCheck.reports", "autoSignals.ownerCheck.enabled", "autoSignals.ownerCheck.perTick", "sameFix.after", "sameFix.sendToLane", "stuck.fixatedAfter", "signals.attemptPattern", "autoSignals.repeatAfter", "autoSignals.attemptPattern", "explore.hypothesesFrom", "explore.researchAt", "explore.driftBelow", "explore.stagePattern"]);
+    expect(warned.map((w) => w.split(" ")[1])).toEqual(["leadWakeMin", "leadInboxMin", "discord.leadLimitText", "discord.leadLimitNoTimeText", "discord.leadBackText", "discord.leadDownText", "discord.leadResumedText", "discord.leadResumeFailText", "handover.laneRepeats", "handover.auditAfterMin", "handover.auditWindowH", "handover.auditLeadH", "handover.auditSummaryAt", "handover.reportText", "handover.frozenText", "handover.sizeText", "explore.challengeModels", "autoSignals.ownerCheck.models", "autoSignals.ownerCheck.minutes", "autoSignals.ownerCheck.reports", "autoSignals.ownerCheck.enabled", "autoSignals.ownerCheck.perTick", "sameFix.after", "sameFix.sendToLane", "stuck.fixatedAfter", "signals.attemptPattern", "autoSignals.repeatAfter", "autoSignals.attemptPattern", "explore.hypothesesFrom", "explore.researchAt", "explore.driftBelow", "explore.stagePattern"]);
     expect(warned.find((w) => w.includes(" stuck.fixatedAfter "))).toBe(`CONFIG_OLD_KEY stuck.fixatedAfter is no longer read: the stuck ladder, dori tree, challenge, fork-explore, research and intent-check were removed (owner Q740); remove it from the config (${file})`);
     expect(warned.every((w) => w.startsWith("CONFIG_OLD_KEY "))).toBe(true);
     // a config without old keys loads quietly, and scorecard.lanesLog defaults to the watch log

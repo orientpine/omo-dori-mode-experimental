@@ -6,7 +6,7 @@ import { leadLines, userLines } from "../src/rollover.ts";
 import { withState } from "./fakes.ts";
 
 // hc (runtime/hc/deliver.ts) hands a send from an agent terminal to the lane as <hc from="t29 lead">text</hc>: the lead's
-// [LEAD] lines in an hc lane's log all start with that tag (ZzangDori ROLLOVER_AUDIT 2026-11-30: 16 of 18 left out)
+// [LEAD] lines in an hc lane's log all start with that tag
 let state: { dir: string; done: () => void } | undefined;
 afterEach(() => {
   state?.done();

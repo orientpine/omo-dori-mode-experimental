@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { autoReadyLine, freshnessTick, pidAlive, resumeArgs } from "../src/freshness.ts";
 import { closeDueFrozen, readFrozen } from "../src/frozen.ts";
 import { ackHandover, manifestPath } from "../src/handover.ts";
-import { compactionStuckOn, type LaneFacts, laneHandover, type LaneHandoverDeps, type LaneHandoverOptions, markReady, missingFrom, pendingFile, readyFile, statusLine, trainingMark, waitingRequest } from "../src/lane-handover.ts";
+import { compactionStuckOn, laneHandover, type LaneHandoverDeps, type LaneHandoverOptions, markReady, pendingFile, readyFile, statusLine, trainingMark, waitingRequest } from "../src/lane-handover.ts";
 import { appendRollover, approvalProblem, AUTO_GRANT_MS, filledApproval, measuredSignal, mintAutoGrant, takeAutoGrant, compactionScan, holdTyped, inboxMessages, compactionsIn, crossed, ownerRolloverText, peerStuckLines, quietReason, readRollovers, rolloverCause, rolloverStats, sessionSignals } from "../src/rollover.ts";
 import { Worklog } from "../src/worklog.ts";
 import { QuestionStore } from "../src/messenger/discord-cards.ts";
@@ -1018,15 +1018,6 @@ test("a chain that outlives the close is not restarted, and a new account is log
   expect(sim.doubleRun).toBe(false);
   expect(printed).toContain("HANDOVER_ACCOUNT demo x -> orientpine (the account pool chose it for the new session)");
   expect(readRollovers(state.dir)[0]).toMatchObject({ accounts: { from: "x", to: "orientpine" } });
-});
-
-test("an owner's line with escaped quotes inside is one item, and it counts as restated either way", () => {
-  // Given
-  const facts = { lane: { ...lane(), goal: "" }, laneNote: `## Owner's words and constraints\n- Brief: "put only \\"none\\" under Ruled out on purpose"\n` } as unknown as LaneFacts;
-  // Then
-  expect(missingFrom(RESTATE, facts).map((m) => m.text)).toEqual(['put only "none" under Ruled out on purpose']);
-  expect(missingFrom(`${RESTATE}- "put only \\"none\\" under Ruled out on purpose"\n`, facts)).toEqual([]);
-  expect(missingFrom(`${RESTATE}- put only "none" under Ruled out on purpose\n`, facts)).toEqual([]);
 });
 
 test("a job started from the pane's shell dies with it too: it counts as a local chain", async () => {
