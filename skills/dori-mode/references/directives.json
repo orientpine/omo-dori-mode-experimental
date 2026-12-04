@@ -311,7 +311,7 @@
         "all": true
       },
       "mode": "lead",
-      "check": "ledger"
+      "check": "none"
     },
     {
       "id": "words-trim",

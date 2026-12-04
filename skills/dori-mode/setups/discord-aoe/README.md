@@ -52,6 +52,13 @@ What you get:
    ```
    The unit files are the source of truth: after changing one, copy it again, `daemon-reload`, and restart that unit.
 
+   **Upgrading from a Dori with the daily directive audit.** `dori directive-audit` and its `dori-scorecard` units were removed (owner Q740, 2026-12-04), and `dori update` does not remove units you copied. If `systemctl --user list-timers dori-scorecard.timer` lists it, retire it once:
+   ```sh
+   systemctl --user disable --now dori-scorecard.timer dori-scorecard.service
+   rm -f ~/.config/systemd/user/dori-scorecard.timer ~/.config/systemd/user/dori-scorecard.service
+   systemctl --user daemon-reload
+   ```
+
 7. **Smoke test.** Write in the channel: the eyes reaction appears within a second and a row lands in `~/.dori/state/discord/inbox.jsonl`. Then `dori ask --text "Smoke test: does the card work?" --option Yes --option No --channel "setup smoke test"` and tap a button: the card folds into `[answered] ... → Yes` and an `answer` row follows in the inbox.
 
 ## Settings per Dori
