@@ -45,39 +45,29 @@ const fakeHc = (stuck: Set<string>, restartLeaves: "well" | "stuck" | "silent" =
 };
 
 const harness = (hc: HcGuardDeps) => {
-  const rows: string[] = [];
-  const deps: GuardDeps = {
-    statePath: join(state.dir, "guard.json"),
-    now: () => Date.parse("2026-11-19T05:41:00Z"),
-    tops: async () => "largest under /tmp: nothing read",
-    inbox: (_kind, _id, content) => void rows.push(content),
-    hc,
-  };
+  const deps: GuardDeps = { statePath: join(state.dir, "guard.json"), hc };
   // each pass reads the state back from its file, as a restarted guard would
   const pass = async (diskFreeGb = 200) => hcLines(await guardPass(sample(diskFreeGb), t, readGuardState(deps.statePath), deps));
-  return { rows, pass };
+  return { pass };
 };
 
-test("its own stuck core is told to the lead once, restarted on the next pass, and its CLEAR told when hc answers again", async () => {
+test("its own stuck core is named once, restarted on the next pass, and its CLEAR printed when hc answers again", async () => {
   // Given: this Dori's core (HC_SESSION=okdori) answers with a stopped registry writer
   const hc = fakeHc(new Set(["okdori"]));
   const h = harness({ cores: [{ name: "okdori", own: true }], up: async () => true, run: hc.run });
   // When: the first pass sees it
   const first = await h.pass();
-  // Then: one HC_STUCK line, the lead's inbox row, no restart yet (a single answer may be a core going down)
+  // Then: one HC_STUCK line, no restart yet (a single answer may be a core going down)
   expect(first).toHaveLength(1);
   expect(first[0]).toStartWith('HOST_GUARD HC_STUCK okdori: hc ls fails with "cannot save terminals: registry writer stopped"');
-  expect(h.rows).toEqual(first);
   expect(hc.restarts()).toEqual([]);
   // When: the next pass still sees it
   const second = await h.pass();
-  // Then: the core is restarted (programs and terminal addresses stay), and the lead hears the restart and the CLEAR
+  // Then: the core is restarted (programs and terminal addresses stay), and the restart and the CLEAR are printed
   expect(hc.restarts()).toEqual(["okdori: hc --json server restart"]);
   expect(second.map((l) => l.split(" ").slice(0, 3).join(" "))).toEqual(["HOST_GUARD HC_RESTART okdori", "HOST_GUARD HC_CLEAR okdori:"]);
-  expect(h.rows).toEqual([...first, ...second]);
   // a later pass with hc well says nothing more
   expect(await h.pass()).toEqual([]);
-  expect(h.rows).toHaveLength(3);
 });
 
 test("a core it does not own (the doriterm host's default core) is told with the command that revives it, never restarted", async () => {
@@ -91,12 +81,10 @@ test("a core it does not own (the doriterm host's default core) is told with the
   // three more passes: no second row, no restart
   for (let i = 0; i < 3; i++) expect(await h.pass()).toEqual([]);
   expect(hc.restarts()).toEqual([]);
-  expect(h.rows).toEqual(first);
-  // someone restarted it: the lead hears it is over, once
+  // someone restarted it: its CLEAR is printed, once
   stuck.delete("default");
   const clear = await h.pass();
   expect(clear).toEqual(["HOST_GUARD HC_CLEAR default: hc ls answers again"]);
-  expect(h.rows).toEqual([...first, ...clear]);
 });
 
 test("a stuck own core is not restarted while the disk is still under guard.diskFreeMinGb, and is once it has room", async () => {
@@ -122,7 +110,6 @@ test("a restart that does not help is told once and not tried again while the co
   expect(second[0]).toStartWith("HOST_GUARD HC_RESTART default failed: hc ls still fails after hc server restart");
   for (let i = 0; i < 3; i++) expect(await h.pass()).toEqual([]);
   expect(hc.restarts()).toHaveLength(1);
-  expect(h.rows).toHaveLength(2);
 });
 
 test("a core that is not running is not asked (an hc call would start it), and another hc failure is not this alert", async () => {
@@ -134,7 +121,6 @@ test("a core that is not running is not asked (an hc call would start it), and a
   const h = harness({ cores: [{ name: "default", own: true }], up: async () => true, run: other.run });
   expect(await h.pass()).toEqual([]);
   expect(await h.pass()).toEqual([]);
-  expect(h.rows).toEqual([]);
 });
 
 test("another hc failure during a stuck episode neither clears it nor starts it again, and one after a restart is no success", async () => {
@@ -158,7 +144,6 @@ test("another hc failure during a stuck episode neither clears it nor starts it 
   silent.delete("default");
   expect(await h.pass()).toEqual(["HOST_GUARD HC_CLEAR default: hc ls answers again"]);
   expect(hc.restarts()).toHaveLength(1);
-  expect(h.rows.map((l) => l.split(" ")[1])).toEqual(["HC_STUCK", "HC_RESTART", "HC_CLEAR"]);
 });
 
 test("an inherited HC_SOCKET does not point the guard's hc calls at another core", async () => {
@@ -174,7 +159,6 @@ test("an inherited HC_SOCKET does not point the guard's hc calls at another core
     const h = harness({ cores: [{ name: "okdori", own: true }], up: async () => true, run });
     // When/Then: the real runner asks the named core with HC_SOCKET removed, so the core answers and nothing is told
     expect(await h.pass()).toEqual([]);
-    expect(h.rows).toEqual([]);
   } finally {
     process.env["PATH"] = saved.PATH;
     if (saved.HC_SOCKET === undefined) delete process.env["HC_SOCKET"];

@@ -10,7 +10,7 @@ import { applyUpdate } from "./update.ts";
 import { deadPaneTick, newDeadPaneState } from "./dead-panes.ts";
 import { watchTick } from "./done-flow.ts";
 import { leadNow } from "./hc-pane.ts";
-import { diskTops, guardPass, guardStatePath, outsideLines, readGuardState, sampleHost, sampleOutside } from "./host-guard.ts";
+import { guardPass, guardStatePath, outsideLines, readGuardState, sampleHost, sampleOutside } from "./host-guard.ts";
 import { areaLabel, type AreaQuery, areaSignals, formatSignals } from "./lane-signals.ts";
 import { statusOf } from "./registry.ts";
 import { bootCheck, envSlackCheck } from "./boot.ts";
@@ -26,7 +26,6 @@ import { transcribe } from "./messenger/voice.ts";
 import type { Command } from "./cli-context.ts";
 import { die, every } from "./cli-context.ts";
 import { makeDiscordDeps } from "./cli-deps-discord.ts";
-import { makeDirectiveDeps } from "./cli-deps-directives.ts";
 import { CheckpointError, takeLock } from "./checkpoint-lock.ts";
 
 const eyesCommand: Command = async (context) => {
@@ -125,15 +124,14 @@ const guardCommand: Command = async (context) => {
   const statePath = guardStatePath(config.stateDir);
   const state = readGuardState(statePath);
   const outside = new Set<number>();
-  const { leadInbox } = makeDirectiveDeps(context);
   // this Dori's own core, and the default core beside it when that is another one (the doriterm host's bridges live there)
   const own = doriCore() ?? "default";
   const hc = { cores: [{ name: own, own: true }, ...(own === "default" ? [] : [{ name: "default", own: false }])], up: (core: string) => hcCoreRunning(core), run };
-  const deps = { statePath, now: () => Date.now(), tops: () => diskTops(run), inbox: leadInbox, hc };
+  const deps = { statePath, hc };
   const minutes = loopMinutes();
   console.log("HOST_GUARD_READY");
   await every(minutes, async () => {
-    // one guard pass at a time per state dir (the dori-lanes loop and a one-shot dori guard), so one alert is told once;
+    // one guard pass at a time per state dir (the dori-lanes loop and a one-shot dori guard), so a stuck core is restarted once;
     // takeLock is flock(2) itself (no flock binary, which macOS lacks), let go by the kernel if this process dies
     let release: (() => void) | undefined;
     let skipped = "";
