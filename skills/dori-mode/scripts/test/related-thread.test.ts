@@ -151,8 +151,6 @@ test("--why-new needs a reason and goes with --thread new only; the thread rules
     expect(e).toBeInstanceOf(LaunchError);
     expect(e).not.toBeInstanceOf(ThreadMissingError);
   }
-  const none = await launchLane(deps(), { ...(await related()), thread: undefined }).catch((x: unknown) => x);
-  expect((none as Error).message).toStartWith("LAUNCH_NO_THREAD app-linux-guide: ");
   const channel = await launchLane(deps(), { ...(await related()), thread: `discord:${CHANNEL}` }).catch((x: unknown) => x);
   expect((channel as Error).message).toStartWith(`LAUNCH_THREAD_IS_CHANNEL app-linux-guide: discord:${CHANNEL} is a channel`);
   expect(opened).toEqual([]);

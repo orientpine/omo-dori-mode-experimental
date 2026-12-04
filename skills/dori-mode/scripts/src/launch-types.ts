@@ -48,7 +48,7 @@ export const asStartFailure = (e: unknown): unknown => (e instanceof LaunchError
 // --thread new: dori launch opens the lane's work thread in this Dori's own channel (deps.openThread), named for --title
 export const NEW_THREAD = "new";
 
-// A launch with no work thread and no --no-thread reason, or a channel as its thread: nothing was opened, written or registered.
+// A channel as the launch's thread, or related open threads to choose from: nothing was opened, written or registered.
 export class ThreadMissingError extends LaunchError {}
 
 // --thread new while related open threads exist and no --why-new: the LAUNCH_RELATED_THREAD lines; nothing was opened.

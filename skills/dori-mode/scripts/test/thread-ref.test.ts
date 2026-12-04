@@ -44,16 +44,13 @@ for (const [why, ref] of [["an empty id", "discord:"], ["an empty id on another 
   });
 }
 
+// owner Q740 (2026-12-04): a launch with no thread decision opens without a thread, as upstream does
 for (const thread of [undefined, "none"]) {
-  test(`launch with ${thread === undefined ? "no --thread" : "--thread none"} is refused (LAUNCH_NO_THREAD): nothing opened, written or registered`, async () => {
-    const r = await launch(thread).catch((e: unknown) => e);
-    expect(r).toBeInstanceOf(ThreadMissingError);
-    expect((r as Error).message).toStartWith("LAUNCH_NO_THREAD new-lane: ");
-    expect((r as Error).message).toContain('--no-thread "<reason>"');
-    expect(await at(T0).registry.read("new-lane")).toBeNull();
-    expect(world.calls).toEqual([]);
-    expect(await Bun.file(join(state.dir, "brief.md")).text()).toBe("# brief\n");
-    expect(await Bun.file(join(state.dir, "watch.log")).text()).toMatch(/^\S+ launch LAUNCH_NO_THREAD new-lane: /m);
+  test(`launch with ${thread === undefined ? "no --thread" : "--thread none"} opens the lane without a thread`, async () => {
+    const r = await launch(thread);
+    expect(r.lane.thread).toBe("none");
+    expect((await at(T0).registry.read("new-lane"))?.thread).toBe("none");
+    expect(aoeAdds()).toHaveLength(1);
   });
 }
 

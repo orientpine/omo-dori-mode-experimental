@@ -17,9 +17,9 @@ export const validateLaunch = async (deps: FlowDeps, input: LaunchInput): Promis
   if (errors.length) throw new LaunchError(`Done line is not checkable: ${errors.join("; ")}`);
 };
 
-// The owner's long work gets a work thread (directive long-work-thread): a launch names the open thread the work continues
-// in (--thread <ref>), has one opened in this Dori's own channel (--thread new), or says why the lane has none
-// (--no-thread "<reason>", a lane the owner did not ask for). A channel is not a thread. dori adopt is not gated: it
+// A launch names the open thread the work continues in (--thread <ref>) or has one opened in this Dori's own channel
+// (--thread new); with neither it opens without a thread, as upstream does (owner Q740, 2026-12-04, removed the
+// LAUNCH_NO_THREAD refusal), and --no-thread "<reason>" keeps why. A channel is not a thread. dori adopt is not gated: it
 // registers a session that is already running, an older lane without a thread among them.
 export const threadGate = (deps: Pick<FlowDeps, "openThread" | "channels">, input: LaunchInput): void => {
   const threadless = input.thread === undefined || input.thread === NO_THREAD;
@@ -32,10 +32,7 @@ export const threadGate = (deps: Pick<FlowDeps, "openThread" | "channels">, inpu
     if (!threadless) throw new LaunchError(`pass --thread or --no-thread "<reason>", not both`);
     return;
   }
-  if (threadless)
-    throw new ThreadMissingError(
-      `LAUNCH_NO_THREAD ${input.key}: a lane opens with a work thread (the owner's long work gets one: directive long-work-thread); nothing was opened. Pass --thread <adapter>:<id> for the open thread this work continues, --thread ${NEW_THREAD} to open one in this Dori's own channel, or --no-thread "<reason>" for a lane the owner did not ask for.`,
-    );
+  if (threadless) return;
   if (input.thread === NEW_THREAD) {
     if (!deps.openThread) throw new LaunchError(`--thread ${NEW_THREAD} opens the work thread in this Dori's own channel and needs DORI_DISCORD_TOKEN and DORI_DISCORD_CHANNEL; pass --thread <adapter>:<id> instead`);
     return;
