@@ -44,7 +44,6 @@ import { inboundCommands } from "./cli-inbound.ts";
 import { cardsCommands } from "./cli-cards.ts";
 import { threadCommands } from "./cli-thread.ts";
 import { handoverCommands } from "./cli-handover.ts";
-import { directivesCommands } from "./cli-directives.ts";
 import { journalCommands } from "./cli-journal.ts";
 import { imageCommands } from "./image.ts";
 
@@ -187,7 +186,6 @@ const commands: Readonly<Record<string, Command>> = {
   ...cardsCommands,
   ...threadCommands,
   ...handoverCommands,
-  ...directivesCommands,
   ...journalCommands,
   ...imageCommands,
 };

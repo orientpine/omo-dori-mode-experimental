@@ -11,7 +11,6 @@ import { onDuty } from "./duty-line.ts";
 import { waitingRequest } from "./lane-handover.ts";
 import { readRollovers } from "./rollover.ts";
 import { auditDue, weeklyDue, writeMarker } from "./rollover-audit.ts";
-import { linksDue } from "./directive-audit.ts";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { watchLog } from "./watch-log.ts";
@@ -226,6 +225,5 @@ export const freshnessTick = async (deps: FlowDeps, home: string, given: Rollove
   const week = hooks.auditSummary ? weeklyDue(deps.config.stateDir, now, deps.config.scorecard.timeZone, deps.config.handover.auditSummaryAt) : undefined;
   if (week && hooks.auditSummary) acts.push({ kind: "audit_summary", lane: "lead", detail: hooks.auditSummary(week) });
   // links first, so a peer's audit later reads what this Dori's ledger holds now
-  if (hooks.directiveLinks && linksDue(deps.config, now)) for (const detail of await hooks.directiveLinks()) acts.push({ kind: "directive_links", lane: "lead", detail });
   return acts;
 };

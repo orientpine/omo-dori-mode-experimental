@@ -9,7 +9,7 @@ import type { Directive } from "./directives.ts";
 // entry stays on record with his words and goes into no lead hint, because the check teaches the rule when
 // it fires. Another mode with enforced (a built-in block, a require entry, a lead check) keeps its mode: its mode is the
 // check. The token is looked up in the file at every ledger load: a check that is gone (its file or its token) turns a
-// code entry back into inject at once, and the ledger table says the check is gone.
+// code entry back into inject at once.
 
 export type Enforced = { readonly by: string; readonly token: string };
 
@@ -65,5 +65,3 @@ export const enforcedProblems = (e: Directive, at: string): string[] => {
   return out;
 };
 
-export const enforcedLabel = (e: Directive): string | undefined =>
-  e.gone ? `검사 사라짐(${e.gone.why})` : e.enforced ? `코드가 강제함(${e.enforced.token})` : undefined;

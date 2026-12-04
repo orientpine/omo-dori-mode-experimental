@@ -89,10 +89,6 @@ export type InboxMessage = {
   // a pair row while discord.callNames is set: whether the owner called this Dori there (one of its names in his words, its
   // bot or role mentioned, or a reply to its post). Only a row with called false loses its eyes when another Dori answers it.
   readonly called?: boolean;
-  // the owner's message: the directive ledger's entries it is about, one line each (tag and text), so the lead reads them
-  // with the message even when no lane brief carries them; directives_error when the ledger could not be read
-  readonly directives?: readonly string[];
-  readonly directives_error?: string;
 };
 
 export type InboxAnswer = {
@@ -137,8 +133,6 @@ export type ListenerDeps = {
   readonly log: (line: string) => void;
   readonly fatal: (closeCode: number) => void;
   readonly transcribe?: (url: string, filename: string) => Promise<string>;
-  // the ledger lines an owner message is about (dori inbound discord: messageLines); it may throw
-  readonly hints?: (text: string) => readonly string[];
 };
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, 200);
@@ -349,10 +343,6 @@ export class DiscordListener {
     const audio = audioAttachment(m.attachments);
     if (audio && this.d.transcribe) transcript = await this.d.transcribe(audio.url, audio.filename).catch((e: unknown) => (this.d.log(`DISCORD_TRANSCRIBE_FAIL ${m.id} ${errText(e)}`), null));
     const open = scope === "thread" ? openCardIds(this.d.cards.store, m.channel_id) : [];
-    // the owner's own words only: another Dori's post, an alert or an unregistered webhook's recording is not his request
-    const said = (transcript ?? m.content ?? "").trim();
-    const owners = Boolean(said) && scope !== "pair-bot" && scope !== "watch" && !unknownRecording;
-    const hints = this.d.hints && owners ? this.hintsFor(m.id, said) : {};
     // a role mention can only be judged once this bot's roles are read: while they are not, the message is not uncalled
     if (scope === "pair" && this.d.words.callNames.length) await this.readRoles();
     // so can a voice note whose words did not come through (no transcriber, a failed or empty transcript)
@@ -377,7 +367,6 @@ export class DiscordListener {
       ...(scope === "watch" ? { note: WATCH_NOTE, link: `https://discord.com/channels/${this.d.guild}/${m.channel_id}/${m.id}` } : {}),
       ...(scope === "pair" && !called ? { note: pairNote(m.id) } : {}),
       ...(called !== undefined ? { called } : {}),
-      ...hints,
     } satisfies InboxMessage);
     if (scope === "pair-bot") {
       const ids = answeredIds(m.channel_id, m.message_reference?.message_id, m.content);
@@ -389,17 +378,6 @@ export class DiscordListener {
     this.d.log(`INBOUND discord-${scope} ${m.channel_id} ${m.id} ${viaWebhook ? `${this.d.owner} via=owner-webhook` : m.author.id} ${JSON.stringify((transcript ?? m.content).slice(0, 200))}`);
     if (open.length) this.d.log(`CARD_STILL_OPEN ${open.join(",")} thread=${m.channel_id} ${note}`);
     if (scope === "thread" && !this.d.shadow) await this.recheckThread(m.channel_id, open).catch((e: unknown) => this.d.log(`DISCORD_REOPEN_FAIL ${m.channel_id} ${errText(e)}`));
-  }
-
-  // a ledger that cannot be read never holds the message back: the row says so and the log has the line
-  private hintsFor(id: string, text: string): { directives?: readonly string[]; directives_error?: string } {
-    try {
-      const lines = this.d.hints?.(text) ?? [];
-      return lines.length ? { directives: lines } : {};
-    } catch (e) {
-      this.d.log(`DISCORD_DIRECTIVES_FAIL ${id} ${errText(e)}`);
-      return { directives_error: `${errText(e)}; read the ledger with dori directives` };
-    }
   }
 
   // the owner mentioned this Dori's bot or one of its roles (another Dori's bot or role is not this one)

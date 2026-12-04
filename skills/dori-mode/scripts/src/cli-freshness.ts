@@ -8,7 +8,6 @@ import { AUTO_GRANT_ENV, decidedBy, mintAutoGrant, type RolloverRequest } from "
 import { paneTranscriptHas } from "./panes.ts";
 import { retryLaneTells } from "./lane-tells.ts";
 import { autoReadyLine, freshnessTick, resumeArgs } from "./freshness.ts";
-import { pushLinks } from "./directive-audit.ts";
 import { realClock, run } from "./run.ts";
 import { watchLog } from "./watch-log.ts";
 import { closeDueFrozen } from "./frozen.ts";
@@ -76,8 +75,6 @@ const freshnessCommand: Command = async (context) => {
         return r.code === 0 ? `started unit=${unit} log=${log}` : `could not start: ${(r.err || r.out).trim().slice(0, 160)}`;
       },
       auditSummary: (week: string) => sendAuditSummary(deps, laneDeps.inbox ?? join(config.stateDir, "discord", "inbox.jsonl"), week),
-      // the owner's links pushed to the other Dori (directives.linkPeers)
-      directiveLinks: async () => (await pushLinks(deps)).lines,
     };
     for (const a of await freshnessTick(deps, accountHome(), hooks)) console.log(`${a.kind.toUpperCase()} ${a.lane} ${a.detail}`);
     // a done thread that a post after its close opened again goes back to the archive once quiet (discord.autoArchiveMin)

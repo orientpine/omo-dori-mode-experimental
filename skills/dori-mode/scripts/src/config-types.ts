@@ -61,9 +61,8 @@ export type DoriConfig = {
   readonly launchEnv: Readonly<Record<string, string>>;
   // the directive ledger (src/directives.ts): common is the fork's references/directives.json (empty turns it off), local
   // the host's own file with its directives and links (empty: none); links a file of { id, source } rows another Dori
-  // pushed, which only sets the source of fork entries (empty: none); linkPeers "<user>:<absolute path>" the Dori this one
-  // pushes the links of its local ledger to (dori directives links --push, and freshness when the local ledger changed)
-  readonly directives: { readonly common: string; readonly local: string; readonly links?: string; readonly linkPeers?: readonly string[] };
+  // pushed, which only sets the source of fork entries (empty: none)
+  readonly directives: { readonly common: string; readonly local: string; readonly links?: string };
   readonly sessionsDir: string;
   readonly nudgeAfterMin: number;
   // dori watch: an idle lane waiting on background work it started (BG_WAITING) is LANE_BLOCKED idle after this long

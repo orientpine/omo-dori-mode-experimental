@@ -1,14 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-import { checkMeaning, linkRows, meaningCachePath, pushLinks } from "../src/directive-audit.ts";
-import { run as realRun } from "../src/run.ts";
-import { appliesWhy, checkedLedger, COMMON_LEDGER, directiveLine, directiveText, ledgerProblems, loadLedger, retiredError, scopeContext, textDirectives, trimProblem } from "../src/directives.ts";
-import type { Runner } from "../src/run.ts";
-import { messageLines } from "../src/directive-hints.ts";
+import { appliesWhy, checkedLedger, COMMON_LEDGER, ledgerProblems, loadLedger, retiredError, scopeContext, trimProblem } from "../src/directives.ts";
 import { eightSteps, launchLane, renderBrief, uiSteps } from "../src/launch.ts";
-import { depsFor, fakeClock, fakeRunner, newWorld, withState, type World } from "./fakes.ts";
+import { depsFor, fakeClock, newWorld, withState, type World } from "./fakes.ts";
 
 let state: ReturnType<typeof withState>;
 let world: World;
@@ -73,7 +68,6 @@ test("the fork ledger validates, carries the template's directives and holds no 
   expect(ledgerProblems({ ...both, entries: [{ ...both.entries.find((e) => e.by === "owner" && e.words)!, words: "앞부분 … 뒷부분" }] })[0]).toContain("words cut with an ellipsis");
   expect(ledgerProblems({ ...both, entries: [{ ...both.entries.find((e) => e.by === "owner" && e.words)!, words: "앞부분... 뒷부분" }] })[0]).toContain("words cut with an ellipsis");
   expect(both.entries.filter((e) => /…|\.\.\./.test(e.words ?? "")).map((e) => e.id)).toEqual([]);
-  expect(directiveText(lead)).toBe(`[리드 규칙 ${lead.id}]\n${lead.rule}`);
   expect(ledgerProblems({ ...both, entries: [...both.entries, { ...both.entries[0], id: "Bad Id", mode: "inject", scope: { kinds: ["nope"] } } as never] })).toEqual(["directive Bad Id: id must be lowercase words with -", "directive Bad Id: unknown kind nope"]);
 });
 
@@ -140,72 +134,6 @@ test("an owner entry with words carries a prompt: a prompt is required, may not 
   for (const asks of ["문서를 갱신해야 하지 않아?", "문서를 갱신하지 않아.", "문서도 같이 고칠까."])
     expect(ledgerProblems({ ...both, entries: [{ ...owner, prompt: asks }] })[0]).toContain("prompt is a question");
   expect(ledgerProblems({ ...both, entries: [{ ...lead, prompt: "무언가 한다." }] })[0]).toContain("prompt is for an owner entry with words");
-  expect(directiveText(owner)).toBe(`[형 지침 docs-same-pr, 2026-10-10]\n${owner.prompt}`);
-});
-
-test("directives check: a reviewer of another family reads each new prompt against his words; CHANGED fails, SAME is not asked again", async () => {
-  let reply = "VERDICT: SAME";
-  const asked: string[] = [];
-  const base = await ledgerDeps();
-  const run: Runner = async (argv, opts) => {
-    if (argv[0] !== "omo") return fakeRunner(world)(argv, opts);
-    asked.push(argv.at(-1) ?? "");
-    return { code: 0, out: reply, err: "" };
-  };
-  const deps = { ...base, run, config: { ...base.config, defaultModel: "anthropic/claude-opus-5-5", reviewers: { ...base.config.reviewers, models: ["anthropic/claude-x", "openai/gpt-6"], first: "" }, explore: { ...base.config.explore, modelsCommand: [] } } };
-  const ledger = loadLedger(deps.config);
-  const owner = ledger.entries.filter((e) => e.by === "owner" && e.words && e.prompt);
-  const ok = await checkMeaning(deps, ledger);
-  expect(ok.ok).toBe(true);
-  expect(asked).toHaveLength(owner.length);
-  // the reviewer is of another family than the lead's model, and reads his words and the prompt
-  expect(asked[0]).toContain("PROMPT:");
-  expect(ok.lines.every((l) => l.startsWith("DIRECTIVES_MEANING_OK") && l.includes("openai/gpt-6"))).toBe(true);
-  expect(await Bun.file(meaningCachePath(deps.config.stateDir)).exists()).toBe(true);
-  // a prompt that changes his meaning: CHANGED with what it lost fails the check; the others are not asked again
-  reply = "VERDICT: CHANGED\n- STRENGTH: 반드시 꼭 vs 가능하면";
-  const skill = ledger.entries.find((e) => e.id === "skill-check")!;
-  const changed = { ...ledger, entries: ledger.entries.map((e) => (e.id === "skill-check" ? { ...skill, prompt: "가능하면 스킬을 불렀는지 확인한다." } : e)) };
-  const bad = await checkMeaning(deps, changed);
-  expect(bad.ok).toBe(false);
-  expect(asked).toHaveLength(owner.length + 1);
-  expect(bad.lines).toContain("DIRECTIVES_BAD directive skill-check: prompt does not mean what his words mean: STRENGTH: 반드시 꼭 vs 가능하면 [openai/gpt-6]");
-  // no reviewer answers: not checked, and the check fails
-  reply = "I think it is fine";
-  const none = await checkMeaning(deps, { ...ledger, entries: [{ ...skill, prompt: "다음부터는 스킬을 반드시 확인한다." }] });
-  expect(none.ok).toBe(false);
-  expect(none.lines[0]).toStartWith("DIRECTIVES_MEANING_FAILED skill-check");
-  // dori-superagent #71 (https://github.com/sisyphuslabs/dori-superagent/issues/71): the reply is kept in a 0600 file the line names
-  const kept = /no VERDICT line; reviewer stdout kept in (\S+\.txt)/.exec(none.lines[0] ?? "")?.[1] ?? "";
-  expect(kept.startsWith(`${deps.config.stateDir}/reviewer-output/`)).toBe(true);
-  expect(statSync(kept).mode & 0o777).toBe(0o600);
-  expect(readFileSync(kept, "utf8")).toBe("I think it is fine");
-});
-
-test("directive links live in one place: the local ledger's links of fork ids are pushed to each peer, which reads them as sources only", async () => {
-  const deps = await ledgerDeps();
-  expect(linkRows(deps.config)).toEqual([{ id: "docs-same-pr", source: "https://discord.com/channels/1/2/5" }]);
-  const peerFile = join(state.dir, "peer", "links.json");
-  await Bun.write(join(state.dir, "peer", ".keep"), "");
-  const calls: string[][] = [];
-  // the peer account's sudo: the rest of the command runs as it would for that user
-  const run = async (argv: readonly string[]) => (calls.push([...argv]), argv[0] === "sudo" ? realRun(argv.slice(4)) : { code: 1, out: "", err: "unexpected" });
-  const pushDeps = { ...deps, run, config: { ...deps.config, directives: { ...deps.config.directives, linkPeers: [`okdori:${peerFile}`, "no-path"] } } };
-  const first = await pushLinks(pushDeps);
-  expect(first.ok).toBe(false);
-  expect(first.lines).toEqual([`DIRECTIVE_LINKS_PUSHED okdori ${peerFile}: 1 links`, "DIRECTIVE_LINKS_PUSH_FAIL no-path: give <user>:<absolute path>"]);
-  expect(calls.every((c) => c.slice(0, 4).join(" ") === "sudo -n -u okdori")).toBe(true);
-  const again = await pushLinks({ ...pushDeps, config: { ...pushDeps.config, directives: { ...pushDeps.config.directives, linkPeers: [`okdori:${peerFile}`] } } });
-  expect(again).toEqual({ lines: [`DIRECTIVE_LINKS_SAME okdori ${peerFile}: 1 links`], ok: true });
-  // the peer: no local line for it, the pushed source only; a row for an id it does not have and other fields are left alone
-  const pushed = JSON.parse(await Bun.file(peerFile).text());
-  await Bun.write(peerFile, JSON.stringify({ entries: [...pushed.entries, { id: "docs-same-pr", source: "https://discord.com/channels/1/2/5", mode: "nope" }, { id: "not-merged-here", source: "https://discord.com/channels/1/2/8" }] }));
-  const peer = loadLedger({ directives: { common: COMMON_LEDGER, local: "", links: peerFile } });
-  expect(ledgerProblems(peer)).toEqual([]);
-  expect(peer.entries.find((e) => e.id === "docs-same-pr")?.source).toBe("https://discord.com/channels/1/2/5");
-  expect(peer.entries.some((e) => e.id === "not-merged-here")).toBe(false);
-  // the fork ledger itself still holds no link
-  expect(await Bun.file(COMMON_LEDGER).text()).not.toMatch(/discord(?:app)?\.com/);
 });
 
 test("a lane's brief is stored as an absolute path", async () => {
@@ -223,51 +151,6 @@ test("a lane's brief is stored as an absolute path", async () => {
 
 // 2026-11-02: MooDori's lead got the owner's "그리고 카드처리해 서류 준비하고 있어" as a bare inbox line and answered as if he
 // prepared the papers; the 10-19 directive (MooDori prepares them) was in no brief because no lane was launched
-test("an owner message carries the directives its words call, the host's own first, never the ones for every lane", async () => {
-  const card = { id: "card-docs", name: "카드 서류 준비", by: "owner", basis: "fixture basis line", words: "카드 미결재 항목 올라올때 서류 준비해줘", prompt: "카드 미결재 항목이 올라오면 서류를 준비한다.", date: "2026-10-19", source: "https://discord.com/channels/1/2/6", scope: { keywords: ["카드|결재"] }, mode: "inject" };
-  const ledger = loadLedger({ directives: { common: COMMON_LEDGER, local: await write("card.json", JSON.stringify({ entries: [card] })) } });
-  expect(ledgerProblems(ledger)).toEqual([]);
-  const said = textDirectives("그리고 카드처리해 서류 준비하고 있어", ledger);
-  expect(said.map(({ e, why }) => `${e.id} (${why})`)).toEqual(["card-docs (keyword 카드)", "request-thread (keyword 카드)"]);
-  expect(directiveLine(said[0]!.e)).toBe("[형 지침 card-docs, 2026-10-19] 카드 미결재 항목이 올라오면 서류를 준비한다.");
-  // a message that calls nothing gets nothing (not the every-lane entries), and a kind needs one hit in a message
-  expect(textDirectives("오늘 점심 뭐 먹지", ledger)).toEqual([]);
-  expect(textDirectives("이 PC에서 강화학습 돌려", ledger).map(({ e }) => e.id)).toEqual(["report-table", "gate-deferred", "approval-table", "redefined"]);
-});
-
-// owner Q480: every-lane entries narrowed for briefs. A keyword in an owner message doubled his rows' hints and pushed out
-// what his words called (replay 2026-11-04: 26 of 2,060 rows), so no owner row carries them.
-test("a briefOnly entry is in scope only when its scope hits, and an owner row's hints never carry it", async () => {
-  const ledger = loadLedger({ directives: { common: COMMON_LEDGER, local: "" } });
-  const ctx = (text: string) => scopeContext(text, ledger, { repo: "some-repo" });
-  const entry = ledger.entries.find((e) => e.id === "pair-route")!;
-  expect(entry.scope.briefOnly).toBe(true);
-  expect(appliesWhy(entry, ctx("로그인 화면의 글자를 고친다"))).toBeUndefined();
-  for (const room of ["#dori-pair에 결과를 올린다", "도리페어에 결과를 올린다", "도리 톡방에 올린다"]) for (const id of ["pair-route", "pair-efficient", "pair-owner-relay"]) expect(appliesWhy(ledger.entries.find((e) => e.id === id)!, ctx(room))).toStartWith("keyword ");
-  expect(textDirectives("유돌한테 넘겨", ledger).map(({ e }) => e.id)).not.toContain("pair-route");
-});
-
-// the owner's "없는 건 없애" has no clause boundary to trim at: his entry stays on record for the lead
-test("upstream-released-only is a lead record: the lead's hints never say to remove without the limit", async () => {
-  const ledger = loadLedger({ directives: { common: COMMON_LEDGER, local: "" } });
-  expect(textDirectives("원본 main에 들어간 것만 이식", ledger).map(({ e }) => e.id)).toContain("upstream-released-only");
-  // what the lead reads in an owner row never says to remove without the limit
-  const hint = messageLines("원본 main에 들어간 것만 이식", ledger).find((l) => l.includes("upstream-released-only"))!;
-  expect(hint).not.toMatch(/없애|없앤/);
-});
-
-test("every-lane entries join an owner message's hints by their own keywords only", async () => {
-  const kw = { id: "web-first", name: "웹 일 먼저 보기", by: "lead", basis: "fixture basis line", words: "", trigger: "t", rule: "웹 일은 이 도구를 먼저 쓴다.", date: "2026-11-07", source: "x", scope: { all: true, keywords: ["로그인", "사이트"] }, mode: "inject" };
-  const ledger = loadLedger({ directives: { common: COMMON_LEDGER, local: await write("kw.json", JSON.stringify({ entries: [kw] })) } });
-  const line = directiveLine(ledger.entries.find((x) => x.id === "web-first")!);
-  expect(messageLines("이 사이트에서 이거 찾아서 정리해 로그인 돼 있어", ledger)).toContain(line);
-  const everyLane = new Set(ledger.entries.filter((e) => e.scope.all && e.id !== "web-first").map((e) => e.id));
-  for (const msg of ["이 사이트에서 이거 찾아서 정리해", "이 PC에서 강화학습 돌려", "오늘 점심 뭐 먹지"]) {
-    expect(textDirectives(msg, ledger).filter(({ e }) => everyLane.has(e.id))).toEqual([]);
-  }
-  expect(messageLines("오늘 점심 뭐 먹지", ledger)).not.toContain(line);
-});
-
 test("no scope narrowed for briefs hits the eight-step template by itself: it would be every lane again", async () => {
   const ledger = loadLedger({ directives: { common: COMMON_LEDGER, local: "" } });
   const narrowed = ledger.entries.filter((e) => e.scope.briefOnly);
