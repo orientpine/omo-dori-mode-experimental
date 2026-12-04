@@ -34,7 +34,12 @@
       "watcher_user": "dori-kakao",
       "relay_user": "REPLACE_WITH_RELAY_DORI_USER",
       "socket": "dori-kakao-proof"
-    }
+    },
+    "owner_call": [{
+      "bot_id": "REPLACE_WITH_VOICE_BOT_ID",
+      "channels": ["REPLACE_WITH_HANDOFF_CHANNEL_ID"],
+      "kat_file": "/var/lib/dori-gate/kat.env"
+    }]
   },
   "owner_order": {
     "api_base": "http://127.0.0.1:8810",

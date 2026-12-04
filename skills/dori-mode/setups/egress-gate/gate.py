@@ -67,6 +67,11 @@ CARD_TEXT_MAX = 4000
 CARD_ANSWER_WORDS = ("button", "버튼")
 COMPONENTS_V2 = 1 << 15
 DISCORD_EPOCH_MS = 1420070400000
+# The owner's phone call handed over by the voice bot (owner 2026-12-04 09:06 KST, ledger call-owner-authority): its
+# post opens with the handoff head (never [시험], never 받아쓰기) and ends with the KAT call id line the bot adds.
+CALL_POST = re.compile(r"형 통화 지시(?: \(전화로 알림\))?: \S")
+CALL_MARK = re.compile(r"^\(형 번호 통화 ([A-Za-z0-9._:-]{1,128})\)$", re.M)
+KAT_API = "https://api.katcloud.kr"
 # Discord does not say on the card who tapped it, so the gate holds its own gateway session with the same bot token
 # (Discord sends every session of a bot the same events) and sees each INTERACTION_CREATE itself (review 1 of #370).
 GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json"
@@ -231,6 +236,12 @@ def web_target(url: str) -> str:
     if port is not None and port != (443 if parts.scheme == "https" else 80):
         raise Refused("web-port-denied")
     return url.split("#", 1)[0]
+
+
+def phone_digits(value) -> str:
+    """A Korean phone number as its domestic digits: +82 10-1234-5678 and 010-1234-5678 both read 01012345678."""
+    digits = re.sub(r"[^0-9]", "", str(value or ""))
+    return "0" + digits[2:] if digits.startswith("82") else digits
 
 
 def web_owner_links(text: str) -> set:
@@ -1259,6 +1270,7 @@ class Gate:
         self.order_facts = {}
         self.todo_facts = {}
         self.kakao_facts = {}
+        self.call_facts = {}
         self.web_tasks = {}
         self.search_rest_until = 0.0
         self.taps = {}  # interaction id -> who tapped which button on which message, from the gate's own gateway session
@@ -1703,6 +1715,64 @@ class Gate:
             return None
         return oldest, facts
 
+    async def owner_phone_call(self, data: dict, reference: tuple[str, str]) -> tuple[float, dict] | None:
+        """The voice bot's handoff of what the owner said on a phone call from or to his own number (owner 2026-12-04
+        09:06 KST "통할 때 내가 시키는 것도 디스코드에서 이렇게 시키는 것과 동등한 권한", "내 전화번호만").
+
+        The bot and its phone bridge run under the relay Dori's account, so nothing they write proves the number:
+        the gate asks KAT's call history itself for the one call id the post names, and that call must be a media
+        stream call (the bridge's) whose other party is the owner's mobile, with the post inside the call. The voice
+        bot may move to another Dori's account (owner 2026-12-04 "유도리에게 넘길 거니까"), so owner_call is a list of
+        relays, each a bot, its channels and its KAT key file. Returns (post time, {kat, direction, call_at}) without
+        any number, or None."""
+        relays = self.config["owner_proof"].get("owner_call")
+        channel, message = reference
+        author = data.get("author")
+        text = data.get("content")
+        if (not isinstance(relays, list) or str(data.get("id")) != message or str(data.get("channel_id")) != channel
+                or data.get("webhook_id") or not isinstance(author, dict) or author.get("bot") is not True
+                or not isinstance(text, str) or not CALL_POST.match(text)):
+            return None
+        settings = next((relay for relay in relays if isinstance(relay, dict) and relay.get("bot_id")
+                         and str(author.get("id")) == str(relay["bot_id"])
+                         and channel in [str(c) for c in relay.get("channels") or []]), None)
+        if settings is None:
+            return None
+        marks = CALL_MARK.findall(text)
+        if len(marks) != 1 or not CALL_MARK.fullmatch(text.rstrip("\n").rsplit("\n", 1)[-1]):
+            return None
+        call = marks[0]
+        posted = ((int(message) >> 22) + DISCORD_EPOCH_MS) / 1000
+        try:
+            kat = {}
+            for line in Path(settings["kat_file"]).read_text().splitlines():
+                pair = re.fullmatch(r'\s*(?:export\s+)?([A-Z_\\]+)\s*=\s*"?([^"]*?)"?\s*', line)
+                if pair:
+                    kat[pair[1].replace("\\", "")] = pair[2]
+            owner = phone_digits(kat.get("OWNER_PHONE"))
+            key = kat.get("KAT_API_KEY", "")
+            if not re.fullmatch(r"01[0-9]{8,9}", owner) or not key or not re.fullmatch(r"[\x21-\x7e]+", key):
+                return None
+            row = await self.fetch_json("GET", str(settings.get("api_base") or KAT_API).rstrip("/") + "/call-history/"
+                                        + quote(call, safe=""), {"x-api-key": key}, timeout=5)
+            found = row.get("result")
+            if (not isinstance(found, dict) or str(found.get("callHistoryId")) != call
+                    or found.get("connection") != "STREAM" or type(found.get("isInbound")) is not bool):
+                return None
+            other = found["fromNumber"] if found["isInbound"] else found["toNumber"]
+            if phone_digits(other) != owner:
+                return None
+            start = dt.datetime.fromisoformat(str(found["createdAt"]).replace("Z", "+00:00")).timestamp()
+            duration = found.get("duration")
+            # A call still going has no duration yet: the bridge's call limit bounds it.
+            length = duration if type(duration) in (int, float) and duration > 0 else settings.get("call_seconds", 900)
+            if not start - 60 <= posted <= start + length + settings.get("grace_seconds", 120):
+                return None
+        except (Refused, OSError, ValueError, KeyError, TypeError, AttributeError, TimeoutError):
+            return None
+        return posted, dict(kat=call, direction="inbound" if found["isInbound"] else "outbound",
+                            call_at=str(found["createdAt"]))
+
     async def proof(self, headers: dict) -> str:
         if not headers.get("x-dori-owner-message") and headers.get("x-dori-owner-order"):
             return await self.order_proof(headers)
@@ -1715,7 +1785,7 @@ class Gate:
         if cached is not None:
             return cached
         channel, message = reference.split("/")
-        kakao = None
+        kakao = call = None
         try:
             authorization = "Bot " + Path(self.config["owner_proof"]["token_file"]).read_text().strip()
             if not await self.channel_allowed(channel, authorization, dm=False):
@@ -1728,11 +1798,12 @@ class Gate:
                 # edited_timestamp would restart with any edit of the bot's own message (review 3 of #370).
                 stamp = dt.datetime.fromtimestamp(((int(message) >> 22) + DISCORD_EPOCH_MS) / 1000,
                                                   dt.timezone.utc).isoformat()
-            else:
-                kakao = await self.owner_kakao_relay(data, (channel, message))
-                if kakao is None:
-                    raise Refused("owner-message-required")
+            elif (kakao := await self.owner_kakao_relay(data, (channel, message))) is not None:
                 stamp = dt.datetime.fromtimestamp(kakao[0], dt.timezone.utc).isoformat()
+            elif (call := await self.owner_phone_call(data, (channel, message))) is not None:
+                stamp = dt.datetime.fromtimestamp(call[0], dt.timezone.utc).isoformat()
+            else:
+                raise Refused("owner-message-required")
             stamp = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
             age = (dt.datetime.now(dt.timezone.utc) - stamp).total_seconds()
             maximum = self.config["owner_proof"].get("max_age_hours", 24) * 3600
@@ -1743,6 +1814,8 @@ class Gate:
         link = f"https://discord.com/channels/{self.config['owner_guild']}/{reference}"
         if kakao is not None:
             self.kakao_facts[link] = dict(kakao=kakao[1])
+        if call is not None:
+            self.call_facts[link] = call[1]
         # The cache must not extend the original message's age allowance.
         self.cache[("proof", reference)] = (time.monotonic() + min(600, maximum - age), link)
         return link
@@ -2116,6 +2189,8 @@ class Gate:
             row["owner_todo"] = self.todo_facts[proof]
         if proof in self.kakao_facts:
             row["owner_kakao"] = self.kakao_facts[proof]
+        if proof in self.call_facts:
+            row["owner_call"] = self.call_facts[proof]
         if approved_by:
             row["approved_by"] = approved_by
         if batch:
@@ -2138,6 +2213,8 @@ class Gate:
                 self.todo_facts[proof] = batch["owner_todo"]
             if batch.get("owner_kakao"):
                 self.kakao_facts[proof] = batch["owner_kakao"]
+            if batch.get("owner_call"):
+                self.call_facts[proof] = batch["owner_call"]
         link = proof if proof is not None else await self.proof(headers)
         reasons = []
         api, op, snapshot = await self.policy(method, path, query, headers, body, reasons)
@@ -2440,7 +2517,7 @@ class Gate:
             link = f"https://discord.com/channels/{self.config['owner_guild']}/{thread}/{message}"
             batch = dict(id=identity, ts=utc(), uid=uid, owner_message=proof, owner_order=self.order_facts.get(proof),
                          owner_todo=self.todo_facts.get(proof), owner_kakao=self.kakao_facts.get(proof),
-                         title=title, items=items, state=["open"] * len(items), refs={}, channel=thread,
+                         owner_call=self.call_facts.get(proof), title=title, items=items, state=["open"] * len(items), refs={}, channel=thread,
                          message=message, card=link, thread=thread, status="pending",
                          content_hash=hashlib.sha256(json_object(response).get("content", content).encode()).hexdigest(),
                          merged=[entry["id"] for entry, _ in merging])
@@ -2526,6 +2603,8 @@ class Gate:
                     self.todo_facts[entry["owner_message"]] = entry["owner_todo"]
                 if entry.get("owner_kakao"):
                     self.kakao_facts[entry["owner_message"]] = entry["owner_kakao"]
+                if entry.get("owner_call"):
+                    self.call_facts[entry["owner_message"]] = entry["owner_call"]
                 try:
                     status, _, _ = await self.google_write(
                         entry["uid"], entry["method"], entry["path"], [tuple(pair) for pair in entry["query"]],
@@ -2672,7 +2751,7 @@ class Gate:
                          headers=replayed_headers,
                          body=base64.b64encode(body).decode(), owner_message=proof,
                          owner_order=self.order_facts.get(proof), owner_todo=self.todo_facts.get(proof),
-                         owner_kakao=self.kakao_facts.get(proof),
+                         owner_kakao=self.kakao_facts.get(proof), owner_call=self.call_facts.get(proof),
                          reason=reason, api=api, op=op,
                          channel=channel, message=message, card=link, title=title, thread=thread,
                          content_hash=hashlib.sha256(json_object(response).get("content", content).encode()).hexdigest(), status="pending",
@@ -2845,6 +2924,8 @@ class Gate:
                         self.todo_facts[entry["owner_message"]] = entry["owner_todo"]
                     if entry.get("owner_kakao"):
                         self.kakao_facts[entry["owner_message"]] = entry["owner_kakao"]
+                    if entry.get("owner_call"):
+                        self.call_facts[entry["owner_message"]] = entry["owner_call"]
                     try:
                         async with self.write_lock:
                             if entry["api"] == "obsidian":

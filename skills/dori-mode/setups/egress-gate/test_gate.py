@@ -283,6 +283,13 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                                         {"names": [{"displayName": "Ada Lovelace"}]}]}
             elif path == "/v1/otherContacts":
                 data = {"otherContacts": [{"emailAddresses": [{"value": "someone@example.com"}]}]}
+            elif path.startswith("/kat/call-history/"):
+                self.kat_requests.append((path, headers.get("x-api-key")))
+                found = self.kat_calls.get(path.rsplit("/", 1)[1]) if headers.get("x-api-key") == "kat-secret" else None
+                if found is None:
+                    status, data = 404, {"status": 404, "code": "CH404", "message": "no such call"}
+                else:
+                    data = {"code": "0", "message": "Success", "result": found}
             elif path == "/tokeninfo":
                 data = {"scope": self.scope, "email": "owner@example.com", "expires_in": 3000,
                         "access_token": "must-not-return"}
@@ -602,6 +609,104 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((status, json.loads(body)["error"]), (403, "url-without-source"))
         self.assertFalse(self.web_seen)
         self.assertEqual(len(self.kakao_requests), 1)  # the relay itself was verified as a basis first
+
+    def phone_call(self, inbound=True, number="+82 10-2345-6789", **call):
+        """The voice bot's (id 9) handoff post of KAT call c-1 in channel 20, and KAT's record of that call: a media
+        stream call between the group's 070 line and number, two minutes old and still going. Numbers are synthetic."""
+        (self.state / "kat.env").write_text('KAT_API_KEY="kat-secret"\nOWNER\\_PHONE=010-2345-6789\n')
+        self.kat_requests = []
+        started = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        self.kat_calls = {"c-1": {"callHistoryId": "c-1", "fromNumber": number if inbound else "07011112222",
+                                  "toNumber": "07011112222" if inbound else number, "isInbound": inbound,
+                                  "connection": "STREAM", "duration": 0, "createdAt": started, **call}}
+        self.config["owner_proof"]["owner_call"] = [dict(bot_id="9", channels=["20"], kat_file=str(self.state / "kat.env"),
+                                                        api_base=self.base + "/kat")]
+        post = dict(id=snowflake(dt.timedelta(minutes=1)), channel_id="20", author={"id": "9", "bot": True},
+                    content="형 통화 지시: 내일 일정에 치과 넣어 줘\n(형 번호 통화 c-1)")
+        self.card_answers[post["id"]] = post
+        return post
+
+    async def test_owner_phone_call_is_a_basis_when_kat_shows_his_number_on_that_call(self):
+        for inbound in (True, False):
+            with self.subTest(inbound=inbound):
+                post = self.phone_call(inbound=inbound)
+                self.service.cache.clear()
+                status, _ = await self.request(origin="20/" + post["id"])
+                self.assertEqual(status, 200)
+                row = self.changes()[-1]
+                self.assertEqual(row["owner_message"], f"https://discord.com/channels/10/20/{post['id']}")
+                self.assertEqual(row["owner_call"], {"kat": "c-1", "direction": "inbound" if inbound else "outbound",
+                                                      "call_at": self.kat_calls["c-1"]["createdAt"]})
+                self.assertEqual(self.kat_requests, [("/kat/call-history/c-1", "kat-secret")])
+        self.assertNotIn("2345", (self.state / "changes.jsonl").read_text())  # no phone number on record
+
+    async def test_owner_phone_call_takes_a_second_relay_for_a_voice_bot_on_another_dori(self):
+        post = self.phone_call()
+        relay = self.config["owner_proof"]["owner_call"][0]
+        self.config["owner_proof"]["owner_call"].append({**relay, "bot_id": "11", "channels": ["30"]})
+        post.update(channel_id="30", author={"id": "11", "bot": True})
+        status, _ = await self.request(origin="30/" + post["id"])
+        self.assertEqual(status, 200)
+        self.assertEqual(self.changes()[-1]["owner_call"]["kat"], "c-1")
+
+    async def test_owner_phone_call_refuses_other_numbers_unmarked_posts_and_unverified_calls(self):
+        ago = lambda **delta: (dt.datetime.now(dt.timezone.utc) - dt.timedelta(**delta)).strftime(  # noqa: E731
+            "%Y-%m-%dT%H:%M:%S.000Z")
+        head = "형 통화 지시: 내일 일정에 치과 넣어 줘\n"
+        for case, message, call, setup in [
+            ("no call mark", {"content": "형 통화 지시: 내일 일정에 치과 넣어 줘"}, {}, None),
+            ("two call marks", {"content": head + "(형 번호 통화 c-1)\n(형 번호 통화 c-2)"}, {}, None),
+            ("mark not the last line", {"content": head + "(형 번호 통화 c-1)\n덧붙인 말"}, {}, None),
+            ("test post", {"content": "[시험] " + head + "(형 번호 통화 c-1)"}, {}, None),
+            ("dictation", {"content": "형 통화 받아쓰기: 메모\n(형 번호 통화 c-1)"}, {}, None),
+            ("other bot", {"author": {"id": "8", "bot": True}}, {}, None),
+            ("person, not the owner", {"author": {"id": "2"}}, {}, None),
+            ("webhook", {"webhook_id": "9"}, {}, None),
+            ("other channel", {}, {}, lambda c: c[0].update(channels=["21"])),
+            # A second relay (the voice bot moved to another Dori) speaks only for its own bot in its own channel.
+            ("relays crossed", {}, {}, lambda c: c.__setitem__(0, {**c[0], "bot_id": "11"}) or c.append(
+                {**c[0], "bot_id": "9", "channels": ["30"]})),
+            ("other caller", {}, {"fromNumber": "010-9999-0000"}, None),
+            ("other callee", {}, {"isInbound": False, "fromNumber": "07011112222", "toNumber": "010-9999-0000"}, None),
+            ("owner only on our side", {}, {"fromNumber": "010-9999-0000", "toNumber": "010-2345-6789"}, None),
+            ("not the bridge's stream", {}, {"connection": None}, None),
+            ("KAT has no such call", {}, {"callHistoryId": "c-2"}, None),
+            ("post before the call", {}, {"createdAt": ago(minutes=-5)}, None),
+            ("post after the call", {}, {"createdAt": ago(hours=2), "duration": 60}, None),
+            ("call past its limit", {}, {"createdAt": ago(minutes=30)}, None),
+            ("old post", {"id": snowflake(dt.timedelta(hours=25))}, {"createdAt": ago(hours=25, minutes=1)}, None),
+            ("owner number not a mobile", {}, {}, lambda c: (self.state / "kat.env").write_text(
+                'KAT_API_KEY="kat-secret"\nOWNER_PHONE=070-1111-2222\n')),
+            ("wrong KAT key", {}, {}, lambda c: (self.state / "kat.env").write_text(
+                'KAT_API_KEY="other"\nOWNER_PHONE=010-2345-6789\n')),
+            ("off", {}, {}, lambda c: self.config["owner_proof"].pop("owner_call")),
+        ]:
+            with self.subTest(case=case):
+                post = self.phone_call()
+                post.update(message)
+                self.card_answers[post["id"]] = post
+                if case == "KAT has no such call":
+                    self.kat_calls = {"c-2": self.kat_calls["c-1"]}
+                self.kat_calls.get("c-1", {}).update(call)
+                if setup:
+                    setup(self.config["owner_proof"].get("owner_call"))
+                self.service.cache.clear()
+                status, body = await self.request(origin="20/" + post["id"])
+                self.assertEqual((status, json.loads(body)["error"]), (403, "owner-message-required"))
+                self.assertFalse(self.writes())
+
+    async def test_owner_phone_call_still_parks_outbound_writes_and_keeps_the_call_after_approval(self):
+        post = self.phone_call()
+        self.approval()
+        status, _ = await self.request(origin="20/" + post["id"], data={"attendees": [{"email": "guest@example.net"}]})
+        self.assertEqual(status, 202)
+        self.assertFalse(self.writes())
+        entry = self.approve()
+        facts = entry["owner_call"]
+        self.assertEqual(facts["kat"], "c-1")
+        self.service.call_facts.clear()  # a restart before the owner taps must not lose the call record
+        await self.service.poll_approvals()
+        self.assertEqual(self.changes()[0]["owner_call"], facts)
 
     async def test_old_proof_is_refused(self):
         self.proof_time = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=25)).isoformat()
