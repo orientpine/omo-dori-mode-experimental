@@ -1,5 +1,5 @@
 // Upstream tests for global lessons, from https://github.com/sisyphuslabs/dori-superagent/pull/97 (merge commit 023de224),
-// fitted to the fork: its CLI takes DORI_ENV_FILE, launch needs a thread decision, and launch writes each lesson's id.
+// fitted to the fork: its CLI takes DORI_ENV_FILE and launch writes each lesson's id.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

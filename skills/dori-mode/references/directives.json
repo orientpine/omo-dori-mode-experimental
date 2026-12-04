@@ -236,7 +236,6 @@
         "all": true
       },
       "mode": "lead",
-      "enforced": { "by": "skills/dori-mode/scripts/src/launch-gates.ts:threadGate", "token": "LAUNCH_NO_THREAD" },
       "check": "thread"
     },
     {
@@ -254,7 +253,6 @@
         "all": true
       },
       "mode": "lead",
-      "enforced": { "by": "skills/dori-mode/scripts/src/launch-gates.ts:threadGate", "token": "LAUNCH_NO_THREAD" },
       "check": "thread"
     },
     {

@@ -20,7 +20,7 @@ const launchCommand: Command = async (context) => {
   if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) die(`LAUNCH_NO_CWD ${input.key}: no directory ${cwd}; nothing was written or opened`);
   const noGoal = goalWarning(input);
   if (noGoal) console.log(noGoal);
-  // LAUNCH_NO_THREAD / LAUNCH_THREAD_IS_CHANNEL / LAUNCH_RELATED_THREAD: nothing opened, exit 4
+  // LAUNCH_THREAD_IS_CHANNEL / LAUNCH_RELATED_THREAD: nothing opened, exit 4
   const threadMissing = (e: unknown): never => {
     if (e instanceof ThreadMissingError) die(e.message, 4);
     throw e;

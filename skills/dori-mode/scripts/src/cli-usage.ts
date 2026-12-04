@@ -14,15 +14,14 @@ const USAGE_START = `dori <command> [options]
   revive <lane key | pane> [--text T]  start the recorded omo session again (omo --session-id): in the pane whose agent is
                                        gone, or for an open lane whose pane is gone in a new pane that the record then names;
                                        wait for its prompt, type T; REVIVE_OK|REVIVE_FAIL; a live agent: REVIVE_ALREADY_RUNNING
-  launch <key> --title T --brief FILE --done "merged o/r#N; closed o/r#M" --thread REF|new [--why-new "<reason>"] | --no-thread "<reason>" --cwd DIR [--model M] [--tag T ...] [--done-weak-ok]
+  launch <key> --title T --brief FILE --done "merged o/r#N; closed o/r#M" [--thread REF|new [--why-new "<reason>"] | --no-thread "<reason>"] --cwd DIR [--model M] [--tag T ...] [--done-weak-ok]
          [--goal "owner words"] [--challenge-before STEP ...] [--use-gpu] [--dry-run]
          [--wall-minutes N|none] [--token-limit N|none] [--cost-limit N|none] [--activity-path FILE ...]
-                                       every lane opens with a work thread (the owner's long work gets one): --thread REF
-                                       for the open thread the work continues in, --thread new to open one named T in this
-                                       Dori's own channel (DORI_DISCORD_CHANNEL; THREAD_OPENED, then the lane's first
-                                       message), or --no-thread "<reason>" for a lane the owner did not ask for
-                                       (LAUNCH_THREADLESS, kept in the registry). Neither, or --thread none: LAUNCH_NO_THREAD,
-                                       exit 4, nothing opened; a channel id as REF: LAUNCH_THREAD_IS_CHANNEL, exit 4.
+                                       --thread REF for the open thread the work continues in, --thread new to open one
+                                       named T in this Dori's own channel (DORI_DISCORD_CHANNEL; THREAD_OPENED, then the
+                                       lane's first message); neither opens the lane without a thread, --no-thread
+                                       "<reason>" keeping why (LAUNCH_THREADLESS, kept in the registry); a channel id as
+                                       REF: LAUNCH_THREAD_IS_CHANNEL, exit 4, nothing opened.
                                        --thread new first looks for related open threads (a lane open there or closed
                                        less than related.recentH hours ago; an owner message the brief links in it, the
                                        same link, its ~/.dori/qa/<key>/ folder, shared title and brief words): found, it
