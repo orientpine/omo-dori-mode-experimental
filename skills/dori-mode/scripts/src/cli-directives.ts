@@ -1,11 +1,9 @@
 import { hintDirectives } from "./directive-hints.ts";
 import { directiveLine, ledgerProblems, ledgerTable, loadLedger, promptTable } from "./directives.ts";
 import { auditOrReport, checkMeaning, linkRows, pushLinks, sinceIso } from "./directive-audit.ts";
-import { threads } from "./messenger/thread-map.ts";
 import type { Command } from "./cli-context.ts";
 import { die } from "./cli-context.ts";
 import { makeDirectiveDeps } from "./cli-deps-directives.ts";
-import { makeDiscordDeps } from "./cli-deps-discord.ts";
 
 const directivesCommand: Command = async (context) => {
   const { key, flags, config, deps } = context;
@@ -56,9 +54,8 @@ const directivesCommand: Command = async (context) => {
 const directiveAuditCommand: Command = async (context) => {
   const { opt, deps, flags } = context;
   const { auditInbox, leadMemoryRepo } = makeDirectiveDeps(context);
-  const { cardDir } = makeDiscordDeps(context);
   const since = sinceIso(opt("since") ?? "24h", Date.now());
-  const r = await auditOrReport(deps, { since, inbox: auditInbox(), owner: process.env["DORI_DISCORD_OWNER"]?.trim() ?? "", threads: threads(cardDir()), memory: leadMemoryRepo(), dryRun: Boolean(flags.values["dry-run"]) });
+  const r = await auditOrReport(deps, { since, inbox: auditInbox(), owner: process.env["DORI_DISCORD_OWNER"]?.trim() ?? "", memory: leadMemoryRepo(), dryRun: Boolean(flags.values["dry-run"]) });
   for (const line of r.lines) console.log(line);
   if (r.failed) process.exit(1);
   return;

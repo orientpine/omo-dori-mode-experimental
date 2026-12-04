@@ -29,7 +29,7 @@ export type DirectiveScope = {
   readonly kinds?: readonly string[];
   readonly repos?: readonly string[];
   readonly keywords?: readonly string[];
-  // narrowed for lane briefs only: the lead's surfaces stay as for an every-lane entry (no owner row, every thread it opens)
+  // narrowed for lane briefs (owner Q480); no owner row's hint carries it
   readonly briefOnly?: boolean;
 };
 
@@ -444,22 +444,19 @@ export const directiveText = (e: Directive): string => `${directiveTag(e)}\n${e.
 // The pointer a hint shows for an entry with via (undefined when it has none).
 export const pointerOf = (e: Directive, ledger: Pick<Ledger, "entries">): Directive | undefined => (e.via ? ledger.entries.find((x) => x.id === e.via) : undefined);
 
-// --- the owner's message and a thread the lead opens: the work the lead does without a lane brief ---
+// --- the owner's message: what the lead reads with it ---
 
-// The directives a text (an owner message, a thread's title and first message) is about, as a brief of that text would
-// get them, except that one hit of a kind's words counts (a message is short; a brief needs minHits). all: the entries for
-// every lane too (a thread the lead opens gets what a lane's brief gets); without it only those its words call: a keyword,
-// a kind of work, UI work. Lead rules count (the lead is the one reading them); a require entry or a built-in block is a
-// brief's, not a text to read. An entry with a pointer comes as its pointer, once. Order: the entries the text calls before
-// the every-lane ones; within each, the host's own entries first, then a keyword before a kind (the narrower match), then
-// the ledger's order.
-export const textDirectives = (text: string, ledger: Ledger, opts: { readonly all?: boolean } = {}): { readonly e: Directive; readonly why: string; readonly keyword: boolean }[] => {
+// The directives an owner message's words call: a keyword, a kind of work (one hit counts: a message is short), UI work;
+// an every-lane entry only by its own keywords, a briefOnly entry never. Lead rules count (the lead is the one reading
+// them); a require entry or a built-in block is not a text to read. An entry with a pointer comes as its pointer, once.
+// Order: the host's own entries first, then a keyword before a kind (the narrower match), then the ledger's order.
+export const textDirectives = (text: string, ledger: Ledger): { readonly e: Directive; readonly why: string; readonly keyword: boolean }[] => {
   const ctx = scopeContext(text, { ...ledger, minHits: 1 }, { repo: "" });
   const out: { e: Directive; why: string; keyword: boolean; rank: number }[] = [];
   for (const [i, e] of ledger.entries.entries()) {
-    if (e.mode === "require" || e.mode === "code" || e.block || (e.scope.briefOnly && !opts.all)) continue;
-    // an every-lane entry joins a message's hints only when its own keywords are in the text (every lane gets it anyway)
-    const why = e.scope.all && !opts.all ? keywordWhy(e, ctx) : e.scope.briefOnly ? "all lanes" : appliesWhy(e, ctx);
+    if (e.mode === "require" || e.mode === "code" || e.block || e.scope.briefOnly) continue;
+    // an every-lane entry joins a message's hints only when its own keywords are in the text
+    const why = e.scope.all ? keywordWhy(e, ctx) : appliesWhy(e, ctx);
     if (!why) continue;
     const shown = e.mode === "inject" ? (pointerOf(e, ledger) ?? e) : e;
     // keyword: its own keywords are in the text, whatever why says first (a kind's reason comes before a keyword's)
@@ -468,8 +465,7 @@ export const textDirectives = (text: string, ledger: Ledger, opts: { readonly al
       seen.keyword ||= keyword;
       continue;
     }
-    // what the text calls before what every lane gets, however long the host's every-lane list is
-    const rank = (why === "all lanes" ? 8 : 0) + (shown.layer === "local" ? 0 : 4) + (why.startsWith("keyword ") ? 0 : 1);
+    const rank = (shown.layer === "local" ? 0 : 4) + (why.startsWith("keyword ") ? 0 : 1);
     out.push({ e: shown, why: shown === e ? why : `${why}, for ${e.id}`, keyword, rank: rank * 10_000 + i });
   }
   return out.sort((a, b) => a.rank - b.rank).map(({ e, why, keyword }) => ({ e, why, keyword }));

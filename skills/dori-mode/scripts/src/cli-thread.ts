@@ -1,5 +1,4 @@
 import { join } from "node:path";
-import { directiveLine, textDirectives } from "./directives.ts";
 import { type DiscordFile, discordMessageProblem, filesKey, readDiscordFiles, UploadRefused } from "./messenger/upload-files.ts";
 import { bareThreadName, discordThreadId, postInThread, prepareInThread, threadName, type ThreadStatus, type ThreadVerb, VERB_STATUS } from "./messenger/discord-thread.ts";
 import { duplicateLine, SEND_DUPLICATE_EXIT, type Sent, sendKey, sendOnce, sentLine } from "./send-dedupe.ts";
@@ -8,13 +7,11 @@ import type { Command } from "./cli-context.ts";
 import { die } from "./cli-context.ts";
 import { makeHandoverDeps } from "./cli-deps-handover.ts";
 import { makeDiscordDeps } from "./cli-deps-discord.ts";
-import { makeDirectiveDeps } from "./cli-deps-directives.ts";
 
 const threadCommand: Command = async (context) => {
   const { flags, config, opt, postable, deps, onlyOptions, textOrFile } = context;
   const { quietGuard } = makeHandoverDeps(context);
   const { cardDir, discordClient, env, threadStatuses, ownerSpeech, ownerPlace, notePost, withFileNames } = makeDiscordDeps(context);
-  const { inboxText, hintLedger } = makeDirectiveDeps(context);
   await quietGuard();
   const [verb, ref, text] = flags.positionals;
   if (verb === "list") {
@@ -35,20 +32,10 @@ const threadCommand: Command = async (context) => {
     const session = opt("session") ?? null;
     if (first) postable(first, "thread open --first");
     if (!title || (!from && !first)) die("usage: dori thread open <title> [--from MSG_ID] [--first TEXT] [--session S]; standalone threads need --first");
-    // a thread the lead opens is work without a lane brief: the ledger is read against its title, first message and the
-    // owner's message it starts from before anything is opened; a ledger that cannot be read opens nothing
-    let found: ReturnType<typeof textDirectives> = [];
-    try {
-      found = textDirectives([title, first ?? "", from ? inboxText(from) : ""].join("\n"), hintLedger({ strict: true }), { all: true });
-    } catch (e) {
-      die(`THREAD_REFUSED ${title}: the directive ledger could not be read (${e instanceof Error ? e.message : String(e)}); no thread is opened without its directives. Fix the ledger (dori directives check), or open the work as a lane (dori launch --thread new)`);
-    }
     const dc = discordClient();
     const id = await dc.startThread(env("DORI_DISCORD_CHANNEL"), from, threadName("working", title, config.discord));
     if (!from && first) await dc.send(id, first);
-    mapThread(cardDir(), id, session, title, { directives: found.map(({ e }) => e.id), openedAt: new Date().toISOString() });
-    console.log(`THREAD_DIRECTIVES discord:${id} ${found.length}: ${found.map(({ e, why }) => `${e.id} (${why})`).join(", ") || "none in scope"}; follow them in this thread's work`);
-    for (const { e } of found) console.log(directiveLine(e));
+    mapThread(cardDir(), id, session, title);
     console.log(`THREAD_OPENED discord:${id}`);
     return;
   }

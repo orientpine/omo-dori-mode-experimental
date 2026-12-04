@@ -13,7 +13,6 @@ import { realClock, run } from "./run.ts";
 import { watchLog } from "./watch-log.ts";
 import { closeDueFrozen } from "./frozen.ts";
 import { openCardIds, QuestionStore } from "./messenger/discord-cards.ts";
-import { threads } from "./messenger/thread-map.ts";
 import { archiveDoneThreads } from "./messenger/thread-archive.ts";
 import type { Command } from "./cli-context.ts";
 import { every } from "./cli-context.ts";
@@ -80,7 +79,7 @@ const freshnessCommand: Command = async (context) => {
       },
       auditSummary: (week: string) => sendAuditSummary(deps, laneDeps.inbox ?? join(config.stateDir, "discord", "inbox.jsonl"), week),
       // the daily directive audit on every Dori, and the owner's links pushed to the other Dori (directives.linkPeers)
-      directiveAudit: dailyAuditHook(config, async (since: string) => (await auditOrReport(deps, { since, inbox: auditInbox(), owner: process.env["DORI_DISCORD_OWNER"]?.trim() ?? "", threads: threads(cardDir()), memory: leadMemoryRepo() })).lines),
+      directiveAudit: dailyAuditHook(config, async (since: string) => (await auditOrReport(deps, { since, inbox: auditInbox(), owner: process.env["DORI_DISCORD_OWNER"]?.trim() ?? "", memory: leadMemoryRepo() })).lines),
       directiveLinks: async () => (await pushLinks(deps)).lines,
     };
     for (const a of await freshnessTick(deps, accountHome(), hooks)) console.log(`${a.kind.toUpperCase()} ${a.lane} ${a.detail}`);

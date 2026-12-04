@@ -55,8 +55,10 @@ test("a code entry stays out of the lead's hints while its check is in the code;
   expect(loaded.entries.find((e) => e.id === "kept-check")?.mode).toBe("code");
   expect(loaded.entries.find((e) => e.id === "lost-check")).toMatchObject({ mode: "inject", gone: { why: `token LOST_REFUSED is no longer in ${join(state.dir, "check.ts")}`, from: "code" } });
   // the lead's hints (an owner message, a thread he opens) leave it out while the check stands
-  expect(textDirectives("아무 글", loaded, { all: true }).map((x) => x.e.id)).toEqual(expect.not.arrayContaining(["kept-check"]));
-  expect(textDirectives("아무 글", loaded, { all: true }).map((x) => x.e.id)).toContain("lost-check");
+  // both keyed to one word, as an owner message would call them
+  const keyed = { ...loaded, entries: loaded.entries.map((e) => (e.id.endsWith("-check") ? { ...e, scope: { keywords: ["점검"] } } : e)) };
+  expect(textDirectives("점검해", keyed).map((x) => x.e.id)).toEqual(expect.not.arrayContaining(["kept-check"]));
+  expect(textDirectives("점검해", keyed).map((x) => x.e.id)).toContain("lost-check");
 });
 
 test("the ledger table says which check enforces an entry, and that a check is gone", async () => {

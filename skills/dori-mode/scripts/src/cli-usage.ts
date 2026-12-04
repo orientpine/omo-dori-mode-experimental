@@ -73,8 +73,7 @@ const USAGE_START = `dori <command> [options]
   directive-audit [--since 24h|Nd|ISO] [--dry-run]
                                        the lanes opened since then against the ledger (a lane without a thread; a
                                        brief is not read against it) and the owner's messages that read like a
-                                       standing directive no ledger entry cites, a lead thread opened without the ledger read
-                                       (DIRECTIVE_LEAD thread:<id>), and a line of the lead's memory (system/, reference/)
+                                       standing directive no ledger entry cites, and a line of the lead's memory (system/, reference/)
                                        that keeps a ledger directive a second time instead of a pointer "장부:<id>"
                                        (DIRECTIVE_DUPLICATE): DIRECTIVE_LEAD / DIRECTIVE_UNLEDGERED /
                                        DIRECTIVE_DUPLICATE lines into the watch log and one [DIRECTIVE_AUDIT] summary to

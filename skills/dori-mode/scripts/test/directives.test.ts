@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-import { auditOrReport, auditStampPath, checkMeaning, dailyAuditHook, dailyAuditSince, leadThreadGaps, linkRows, meaningCachePath, memoryRepoFor, pushLinks, runDirectiveAudit } from "../src/directive-audit.ts";
+import { auditOrReport, auditStampPath, checkMeaning, dailyAuditHook, dailyAuditSince, linkRows, meaningCachePath, memoryRepoFor, pushLinks, runDirectiveAudit } from "../src/directive-audit.ts";
 import { loadConfig } from "../src/config.ts";
 import { freshnessTick } from "../src/freshness.ts";
 import { run as realRun } from "../src/run.ts";
@@ -358,7 +358,7 @@ test("a lane's brief is stored as an absolute path", async () => {
 
 // 2026-11-02: MooDori's lead got the owner's "그리고 카드처리해 서류 준비하고 있어" as a bare inbox line and answered as if he
 // prepared the papers; the 10-19 directive (MooDori prepares them) was in no brief because no lane was launched
-test("an owner message carries the directives its words call, the host's own first, never the ones for every lane; a thread gets those too", async () => {
+test("an owner message carries the directives its words call, the host's own first, never the ones for every lane", async () => {
   const card = { id: "card-docs", name: "카드 서류 준비", by: "owner", basis: "fixture basis line", words: "카드 미결재 항목 올라올때 서류 준비해줘", prompt: "카드 미결재 항목이 올라오면 서류를 준비한다.", date: "2026-10-19", source: "https://discord.com/channels/1/2/6", scope: { keywords: ["카드|결재"] }, mode: "inject" };
   const ledger = loadLedger({ directives: { common: COMMON_LEDGER, local: await write("card.json", JSON.stringify({ entries: [card] })) } });
   expect(ledgerProblems(ledger)).toEqual([]);
@@ -368,16 +368,11 @@ test("an owner message carries the directives its words call, the host's own fir
   // a message that calls nothing gets nothing (not the every-lane entries), and a kind needs one hit in a message
   expect(textDirectives("오늘 점심 뭐 먹지", ledger)).toEqual([]);
   expect(textDirectives("이 PC에서 강화학습 돌려", ledger).map(({ e }) => e.id)).toEqual(["report-table", "gate-deferred", "approval-table", "redefined"]);
-  // a thread the lead opens gets what a lane would: the every-lane entries after the ones its words call; no block or require
-  const thread = textDirectives("Claude 10/29 카드 처리", ledger, { all: true }).map(({ e }) => e.id);
-  expect(thread.slice(0, 2)).toEqual(["card-docs", "request-thread"]);
-  expect(thread).toEqual(expect.arrayContaining(["docs-same-pr", "pair-route", "lane-thread"]));
-  expect(thread.filter((id) => ["eight-steps", "four-fields", "ui-steps"].includes(id))).toEqual([]);
 });
 
-// owner Q480: every-lane entries narrowed for briefs. The lead's surfaces must not change: a keyword in an owner message
-// doubled his rows' hints and pushed out what his words called (replay 2026-11-04: 26 of 2,060 rows).
-test("a briefOnly entry reaches a brief only when its scope hits, and the lead's surfaces read it as an every-lane entry", async () => {
+// owner Q480: every-lane entries narrowed for briefs. A keyword in an owner message doubled his rows' hints and pushed out
+// what his words called (replay 2026-11-04: 26 of 2,060 rows), so no owner row carries them.
+test("a briefOnly entry is in scope only when its scope hits, and an owner row's hints never carry it", async () => {
   const ledger = loadLedger({ directives: { common: COMMON_LEDGER, local: "" } });
   const ctx = (text: string) => scopeContext(text, ledger, { repo: "some-repo" });
   const entry = ledger.entries.find((e) => e.id === "pair-route")!;
@@ -385,19 +380,15 @@ test("a briefOnly entry reaches a brief only when its scope hits, and the lead's
   expect(appliesWhy(entry, ctx("로그인 화면의 글자를 고친다"))).toBeUndefined();
   for (const room of ["#dori-pair에 결과를 올린다", "도리페어에 결과를 올린다", "도리 톡방에 올린다"]) for (const id of ["pair-route", "pair-efficient", "pair-owner-relay"]) expect(appliesWhy(ledger.entries.find((e) => e.id === id)!, ctx(room))).toStartWith("keyword ");
   expect(textDirectives("유돌한테 넘겨", ledger).map(({ e }) => e.id)).not.toContain("pair-route");
-  const thread = textDirectives("로그인 화면의 글자를 고친다", ledger, { all: true });
-  expect(thread.find(({ e }) => e.id === "pair-route")?.why).toBe("all lanes");
 });
 
 // the owner's "없는 건 없애" has no clause boundary to trim at: his entry stays on record for the lead
 test("upstream-released-only is a lead record: the lead's hints never say to remove without the limit", async () => {
   const ledger = loadLedger({ directives: { common: COMMON_LEDGER, local: "" } });
   expect(textDirectives("원본 main에 들어간 것만 이식", ledger).map(({ e }) => e.id)).toContain("upstream-released-only");
-  // what the lead reads (inbox hints, dori thread open) never says to remove without the limit
+  // what the lead reads in an owner row never says to remove without the limit
   const hint = messageLines("원본 main에 들어간 것만 이식", ledger).find((l) => l.includes("upstream-released-only"))!;
-  const thread = textDirectives("원본 코드 적용", ledger, { all: true }).filter(({ e }) => e.id === "upstream-released-only").map(({ e }) => directiveLine(e));
-  expect(thread).toHaveLength(1);
-  for (const line of [hint, ...thread]) expect(line).not.toMatch(/없애|없앤/);
+  expect(hint).not.toMatch(/없애|없앤/);
 });
 
 test("every-lane entries join an owner message's hints by their own keywords only", async () => {
@@ -418,21 +409,6 @@ test("no scope narrowed for briefs hits the eight-step template by itself: it wo
   expect(narrowed.map((e) => e.id).sort()).toEqual(["new-features-zzangdori", "pair-efficient", "pair-owner-relay", "pair-route"]);
   const ctx = scopeContext(await eightSteps(), ledger, { repo: "some-repo" });
   expect(narrowed.filter((e) => appliesWhy(e, ctx)).map((e) => e.id)).toEqual([]);
-});
-
-test("directive-audit: a thread the lead opened without reading the ledger and no lane works in is DIRECTIVE_LEAD; a checked one, a lane's and an older one are not", () => {
-  const since = "2026-11-02T00:00:00.000Z";
-  // a snowflake made 2026-11-02T05:09:08Z (MooDori's card thread, opened from the owner's message) and one from October
-  const fresh = String((BigInt(Date.parse("2026-11-02T05:09:08Z")) - 1420070400000n) << 22n);
-  const old = String((BigInt(Date.parse("2026-10-20T00:00:00Z")) - 1420070400000n) << 22n);
-  const map = {
-    [fresh]: { session: null, title: "Claude 10/29 카드 처리" },
-    "300000000000000003": { session: null, title: "checked", directives: [], openedAt: "2026-11-02T06:00:00Z" },
-    "300000000000000004": { session: null, title: "lane work", openedAt: "2026-11-02T06:00:00Z" },
-    [old]: { session: null, title: "old" },
-  };
-  const gaps = leadThreadGaps(map, [{ thread: "discord:300000000000000004" }], since);
-  expect(gaps.map((g) => g.line)).toEqual([`DIRECTIVE_LEAD thread:${fresh} -: the lead's thread "Claude 10/29 카드 처리" (2026-11-02T05:09:08.000Z) was opened without reading the directive ledger and no lane works in it; dori thread open reads it now, or open such work as a lane`]);
 });
 
 // 2026-11-02 (#239): the owner asked why dropped directives stayed in the ledger marked retired; they are deleted now, and an
