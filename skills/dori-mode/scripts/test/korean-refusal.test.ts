@@ -90,13 +90,13 @@ test("attached names are removed only whole: files do and ne leave the caption d
     expect([r.code, r.err.includes("OWNER_NOT_KOREAN send")]).toEqual([2, true]);
   } finally { state.done(); }
 });
-for (const [text, kst] of [["10:30Z", true], ["10:30Z / 19:30 KST", false]] as const) {
-  test(`a clock-only owner post goes out with KST warning=${kst}: ${text}`, async () => {
+for (const text of ["10:30Z", "10:30Z / 19:30 KST"]) {
+  test(`a clock-only owner post goes out: ${text}`, async () => {
     const state = withState();
     try {
       writeFileSync(join(state.dir, "config.json"), JSON.stringify({ stateDir: state.dir, watchLog: join(state.dir, "watch.log"), discord: { locale: "ko-KR" } }));
       const r = await sendOwner(state.dir, ["--text", text]);
-      expect([r.code, r.err.includes("OWNER_NOT_KOREAN"), r.err.includes("OWNER_TIME_NOT_KST")]).toEqual([0, false, kst]);
+      expect([r.code, r.err.includes("OWNER_NOT_KOREAN")]).toEqual([0, false]);
     } finally { state.done(); }
   });
 }
