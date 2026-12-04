@@ -51,12 +51,12 @@ if [ "$dry" = 1 ]; then
     for f in strict full; do nft -c -f "$t/dori-gate-$f.nft" && echo "OK nft $f form parses" || { echo "FAIL nft $f form"; ok=0; }; done
   else echo "SKIP nft -c (needs root)"; fi
   /usr/sbin/visudo -cf "$t/sudoers" >/dev/null && echo "OK sudoers line parses" || { echo "FAIL sudoers"; ok=0; }
-  for f in gate.py gatectl.py summary.py; do /usr/bin/python3 -I -m py_compile "$here/$f" 2>/dev/null && echo "OK $f compiles" || { echo "FAIL $f"; ok=0; }; done
+  for f in gate.py gatectl.py; do /usr/bin/python3 -I -m py_compile "$here/$f" 2>/dev/null && echo "OK $f compiles" || { echo "FAIL $f"; ok=0; }; done
   find "$here" -name __pycache__ -prune -exec rm -rf {} +
   for f in client_secret.json owner-bot-token; do [ -s "$staging/$f" ] && echo "OK staging $f" || { echo "FAIL staging $f missing"; ok=0; }; done
   echo "PLAN user dori-gate $(id dori-gate >/dev/null 2>&1 && echo exists || echo new) | /opt/dori-gate (owner $admin) | /etc/dori-gate | /var/lib/dori-gate <- $(ls "$staging" | grep -vx config.json | tr '\n' ' ')"
   echo "PLAN firewall: uid $uid may reach loopback ports $ports, its own slice sockets, $node_ip:22; everything else rejected"
-  echo "PLAN units: dori-gate dori-gate-nft-early dori-gate-nft dori-gate-summary.timer; sudoers /etc/sudoers.d/dori-gate"
+  echo "PLAN units: dori-gate dori-gate-nft-early dori-gate-nft; sudoers /etc/sudoers.d/dori-gate"
   rm -rf "$t"
   [ "$ok" = 1 ] && { echo "GATE_DRYRUN_OK (nothing changed)"; exit 0; } || { echo "GATE_DRYRUN_FAIL"; exit 1; }
 fi
@@ -64,7 +64,7 @@ fi
 id dori-gate >/dev/null 2>&1 || useradd --system --home-dir /var/lib/dori-gate --no-create-home --shell /usr/sbin/nologin dori-gate
 # 2 code (admin-owned: the lead updates it, then restarts through sudoers)
 install -d -o "$admin" -g "$admin" -m 0755 /opt/dori-gate
-for f in gate.py gatectl.py summary.py; do install -o "$admin" -g "$admin" -m 0644 "$here/$f" "/opt/dori-gate/$f"; done
+for f in gate.py gatectl.py; do install -o "$admin" -g "$admin" -m 0644 "$here/$f" "/opt/dori-gate/$f"; done
 # 3 config + firewall (root)
 install -d -m 0755 /etc/dori-gate
 install -m 0644 "$staging/config.json" /etc/dori-gate/config.json
@@ -85,7 +85,7 @@ for d in snapshots pending; do
   [ -d "$staging/$d" ] && { cp -r "$staging/$d" /var/lib/dori-gate/; chown -R dori-gate:dori-gate "/var/lib/dori-gate/$d"; chmod 0700 "/var/lib/dori-gate/$d"; }
 done
 # 5 units
-for u in dori-gate.service dori-gate-nft-early.service dori-gate-nft.service dori-gate-summary.service dori-gate-summary.timer; do
+for u in dori-gate.service dori-gate-nft-early.service dori-gate-nft.service; do
   sed "s/@UID@/$uid/g" "$here/systemd/$u" > "/etc/systemd/system/$u"; chmod 0644 "/etc/systemd/system/$u"
 done
 # 6 sudoers: the admin may restart the gate, reload the firewall and read it - nothing else
@@ -96,11 +96,14 @@ EOF
 visudo -cf "$tmp" >/dev/null && install -m 0440 "$tmp" /etc/sudoers.d/dori-gate; rm -f "$tmp"
 # 7 the admin's temporary gate (same ports) steps aside
 runuser -u "$admin" -- env XDG_RUNTIME_DIR="/run/user/$admin_uid" systemctl --user disable --now dori-gate-staging.service 2>/dev/null || true
+# the daily summary was removed (owner Q740, 2026-12-04): an older install's timer, units and code go
+systemctl disable --now dori-gate-summary.timer 2>/dev/null || true
+rm -f /etc/systemd/system/dori-gate-summary.service /etc/systemd/system/dori-gate-summary.timer /opt/dori-gate/summary.py
 systemctl daemon-reload
-systemctl enable --now dori-gate-nft-early.service dori-gate.service dori-gate-nft.service dori-gate-summary.timer
+systemctl enable --now dori-gate-nft-early.service dori-gate.service dori-gate-nft.service
 # 8 checks
 ok=1
-for u in dori-gate.service dori-gate-nft-early.service dori-gate-nft.service dori-gate-summary.timer; do
+for u in dori-gate.service dori-gate-nft-early.service dori-gate-nft.service; do
   systemctl is-active --quiet "$u" && echo "OK $u active" || { echo "FAIL $u $(systemctl is-active "$u")"; ok=0; }
 done
 nft list table inet dori_gate | grep -q "socket cgroupv2" && echo "OK firewall full form" || { echo "FAIL firewall not in full form"; ok=0; }
