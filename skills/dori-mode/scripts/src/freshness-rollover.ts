@@ -86,11 +86,15 @@ export const rolloverDue = async (deps: FlowDeps, hooks: RolloverHooks, who: Who
     const last = lastAuto(stateDir, who, key, seen.autoAt);
     const acts: SweepAct[] = [];
     let failures = 0;
+    let hit: string[] | undefined;
+    const due = async (): Promise<string[]> => (hit ??= await reasons());
     if (!last) {
       // started but nothing logged yet (still starting) or the run died before it logged: start again after autoRetryMin
       if (now - Date.parse(seen.autoAt) < retryMs) return [];
     } else if (last.result === "refused" && (last.blocked === "work" || last.blocked === "busy")) {
-      // the lane was busy: ask it once per autoRetryMin to reach a safe point, then start again when it can move
+      // the lane was busy: ask it once per autoRetryMin to reach a safe point, then start again when it can move; a session
+      // no longer past a threshold (or held by a rung-4 stuck reason the ladder that set it no longer gives) is asked nothing
+      if (!(await due()).length) return [];
       if (who === "lane" && (!seen.askedAt || now - Date.parse(seen.askedAt) >= retryMs)) {
         const why = (last.reasons[0] ?? "").replace(/\. Ask the lane to reach a safe point.*$/, "");
         const told = await sendVerified(deps.run, deps.clock, deps.config, pane, safePointText(key, why, "auto"));
@@ -125,11 +129,11 @@ export const rolloverDue = async (deps: FlowDeps, hooks: RolloverHooks, who: Who
       failures = (seen.failures ?? 0) + 1;
       if (now - Date.parse(last.at) < retryMs * 2 ** Math.min(3, failures - 1)) return [];
     }
-    const hit = await reasons();
-    if (!hit.length) return acts;
+    const dueNow = await due();
+    if (!dueNow.length) return acts;
     const tries = (seen.tries ?? 1) + 1;
     await save({ ...seen, autoAt: at, tries, failures });
-    return [...acts, { kind: "rollover_auto", lane: key, detail: `start ${tries} (${hit.join(", ")}${last ? `; last: ${last.result}${last.blocked ? ` ${last.blocked}` : ""}` : ""}): ${await auto(who, key)}` }];
+    return [...acts, { kind: "rollover_auto", lane: key, detail: `start ${tries} (${dueNow.join(", ")}${last ? `; last: ${last.result}${last.blocked ? ` ${last.blocked}` : ""}` : ""}): ${await auto(who, key)}` }];
   }
   const hit = await reasons();
   if (!hit.length) return [];
@@ -146,7 +150,7 @@ export const autoReadyLine = (h: DoriConfig["handover"]): string => {
     const name = who === "lane" ? "lanes" : "lead";
     if (!on) return `${name} off`;
     const l = limitsFor(who, h);
-    const what = [l.contextPct > 0 ? `context >= ${l.contextPct}%` : "", l.compactions > 0 ? `compactions >= ${l.compactions}` : "", (l.afterCompactK ?? 0) > 0 ? `context after compaction >= ${l.afterCompactK}k` : "", l.ageH > 0 ? `age >= ${l.ageH} h` : "", who === "lane" ? "stuck rung 4" : ""].filter(Boolean);
+    const what = [l.contextPct > 0 ? `context >= ${l.contextPct}%` : "", l.compactions > 0 ? `compactions >= ${l.compactions}` : "", (l.afterCompactK ?? 0) > 0 ? `context after compaction >= ${l.afterCompactK}k` : "", l.ageH > 0 ? `age >= ${l.ageH} h` : ""].filter(Boolean);
     return `${name} on (${what.join(", ") || "no threshold set"})`;
   };
   const sides = `${side("lane", h.autoRolloverLanes)}, ${side("lead", h.autoRolloverLead)}`;

@@ -2330,7 +2330,7 @@ test("freshness starts with one line that says whether rollovers start by themse
   const h = defaultConfig("/home/test").handover;
   expect(autoReadyLine(h)).toBe("ROLLOVER_AUTO_OFF lanes off, lead off; rollovers wait for the lead's decision");
   expect(autoReadyLine({ ...h, autoRolloverLanes: true, autoRolloverLead: true, laneContextPct: 80, laneCompactions: 4, laneAgeH: 24, leadContextPct: 80, leadCompactions: 4, leadAgeH: 48 })).toBe(
-    "ROLLOVER_AUTO_READY lanes on (context >= 80%, compactions >= 4, age >= 24 h, stuck rung 4), lead on (context >= 80%, compactions >= 4, age >= 48 h); a lane moves at its idle moment (waits up to 20 min), a busy lane is asked for a safe point first, a failed move is retried after 30 min (doubling), with no last try; the owner is told after each move",
+    "ROLLOVER_AUTO_READY lanes on (context >= 80%, compactions >= 4, age >= 24 h), lead on (context >= 80%, compactions >= 4, age >= 48 h); a lane moves at its idle moment (waits up to 20 min), a busy lane is asked for a safe point first, a failed move is retried after 30 min (doubling), with no last try; the owner is told after each move",
   );
   expect(autoReadyLine({ ...h, autoRolloverLead: true })).toBe("ROLLOVER_AUTO_READY lanes off, lead on (no threshold set); a lane moves at its idle moment (waits up to 20 min), a busy lane is asked for a safe point first, a failed move is retried after 30 min (doubling), with no last try; the owner is told after each move");
 });
@@ -3032,4 +3032,3 @@ test("a run started again for a request the lead has since replaced leaves befor
   expect(rolloverRows()).toHaveLength(rows);
   expect(waitingRequest(readRollovers(state.dir), "demo", OLD)?.at).toBe(b);
 });
-

@@ -24,7 +24,7 @@
   "test/herdr-backend.test.ts": 279,
   "test/herdr-revive.test.ts": 349,
   "test/kakao-watch.test.ts": 429,
-  "test/lane-handover.test.ts": 3035,
+  "test/lane-handover.test.ts": 3034,
   "test/lead.test.ts": 331,
   "test/merge-gate.test.ts": 320,
   "test/moodori-vpn-keep.test.ts": 258,
