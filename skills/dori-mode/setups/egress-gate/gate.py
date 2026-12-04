@@ -2126,7 +2126,7 @@ class Gate:
                     raise Refused("resumable-upload-not-allowed")
             for parent in parents:
                 folder = await self.drive_owned(parent, reasons)
-                # The journal names the folder a write went into (daily summary groups by it).
+                # The journal names the folder a write went into (a reader of /_gate/changes groups by it).
                 self.remember(("drive-folder", parent), str(folder.get("name") or ""))
             return "drive", "files." + ("update" if method == "PATCH" else "copy" if match[2] else "create"), snapshot if method == "PATCH" else None
         if host == "docs.googleapis.com":

@@ -38,7 +38,6 @@ def load(name):
 
 
 gate = load("gate")
-summary = load("summary")
 
 
 
@@ -110,7 +109,6 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.state = Path(self.temporary.name)
         self.seen = []
         self.cards = {}
-        self.attachments = {}
         self.card_channels = {}
         self.reactions = {}
         self.threads = {"555"}
@@ -362,9 +360,6 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                             b"Content-Type: " + headers["content-type"].encode() + b"\r\nMIME-Version: 1.0\r\n\r\n" + body)
                         fields = {part.get_param("name", header="content-disposition"): part for part in form.iter_parts()}
                         self.cards[message] = json.loads(fields["payload_json"].get_payload(decode=True)).get("content", "")
-                        self.attachments[message] = {
-                            part.get_filename(): (part.get_payload(decode=True) or b"").decode("utf-8", "replace")
-                            for key, part in fields.items() if key.startswith("files[")}
                     else:
                         self.cards[message] = json.loads(body).get("content", "") if body.startswith(b"{") else ""
                     self.card_channels[message] = parts[2]
@@ -3666,30 +3661,6 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             writer.close()
             await writer.wait_closed()
 
-    async def test_summary_posts_title_and_owner_link(self):
-        self.approval()
-        await self.request(data={"summary": "Daily title"})
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            await asyncio.to_thread(summary.post_summary, self.config, 24)
-        text = "\n".join(self.cards.values())
-        self.assertIn("Daily title", text)
-        self.assertNotIn("https://discord.com/channels/10/20/100", text)
-        self.assertIn("근거 글 <#20>", text)
-        self.assertEqual(text.splitlines()[-1], "자세한 목록은 첨부 파일")
-        (attachment,) = [text for files in self.attachments.values() for text in files.values()]
-        self.assertIn("근거 글 https://discord.com/channels/10/20/100", attachment)
-        self.assertTrue(output.getvalue().startswith("SUMMARY_POSTED"))
-        self.assertTrue(all(len(c) < 1900 for c in self.cards.values()))
-
-    async def test_summary_empty_posts_nothing(self):
-        self.approval()
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            await asyncio.to_thread(summary.post_summary, self.config, 24)
-        self.assertEqual(output.getvalue().strip(), "SUMMARY_EMPTY")
-        self.assertFalse(self.cards)
-
     async def test_startup_example_ready_shutdown_releases_ports(self):
         config = json.loads(Path(__file__).with_name("config.example.json").read_text())
         root = self.state / "startup"
@@ -3719,313 +3690,18 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 process.kill()
                 await process.wait()
 
-    async def test_summary_denials_pending_and_restore_details(self):
-        self.approval()
-        await self.request("PATCH", "/www.googleapis.com/drive/v3/files/f", data={"name": "Summary restore"})
-        await self.request(proof=False)
-        await self.request(data={"attendees": [{"email": "outside@example.net"}]})
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            await asyncio.to_thread(summary.post_summary, self.config, 24)
-        content = "\n".join(self.cards.values())
-        self.assertIn("Summary restore", content)
-        self.assertIn("막힌 쓰기 1건 · 승인 기다림 1건", content)
-        self.assertNotIn("/_gate/restore/", content)
-        self.assertNotIn(self.service.pending()[0]["card"], content)
-        # The post leaves them out; the attachment keeps them.
-        (attachment,) = [text for files in self.attachments.values() for text in files.values()]
-        self.assertIn("되살리기 POST /_gate/restore/", attachment)
-        self.assertIn(self.service.pending()[0]["card"], attachment)
-        self.assertIn("owner-message-required", attachment)
-        self.assertTrue(json.loads((self.state / "changes.jsonl").read_text().splitlines()[0])["restorable"])
-
-    def test_summary_groups_gate_tests_and_names_deletes_from_snapshots(self):
-        now = dt.datetime.now(dt.timezone.utc)
-        def row(op, title, status=200, **extra):
-            return {"id": op + title, "ts": now.isoformat(), "api": "calendar", "op": op, "status": status,
-                    "restorable": False, "resource": {"summary": title} if title else {},
-                    "owner_message": "https://discord.com/channels/1/2/3", **extra}
-        changes = [row("events.insert", "Dentist"), row("events.patch", "Dinner"),
-                   row("events.insert", "게이트 시험"), row("events.delete", "", 204, restorable=True, snapshot="s"),
-                   row("events.insert", "Broken", 500)]
-        text = summary.render(changes, [], [], 24, "유돌", lambda r: "게이트 시험")
-        self.assertEqual(text.splitlines(), [
-            "오늘 유돌이 바꾼 것 4건", "- 일정 추가 1건·수정 1건 · Dentist·Dinner · 근거 글 <#2> 01-01 09:00",
-            "게이트 시험 2건(일정 2)", "되살릴 수 있음 1건", "실패 1건", "자세한 목록은 첨부 파일"])
-
-    def test_summary_counts_only_refused_writes(self):
-        now = dt.datetime.now(dt.timezone.utc).isoformat()
-        def denial(port, method, path, reason):
-            return {"ts": now, "uid": 1005, "port": port, "method": method, "path": path, "reason": reason}
-        denials = [denial("connect", "CONNECT", "http-intake.logs.us5.datadoghq.com:443", "connect-host-denied"),
-                   denial("connect", "CONNECT", "api.anthropic.com:443", "request-failed"),
-                   denial("google", "GET", "/_gate/refusals", "not-found"),
-                   denial("google", "GET", "/www.googleapis.com/drive/v3/files", "upstream-unavailable"),
-                   denial("google", "POST", "/www.googleapis.com/calendar/v3/calendars/primary/events",
-                          "upstream-unavailable"),
-                   denial("google", "PATCH", "/www.googleapis.com/drive/v3/files/f", "owner-message-required"),
-                   denial("discord", "POST", "/api/v10/channels/9/messages", "foreign-channel")]
-        self.assertEqual(summary.render([], denials, [], 24, "유돌").splitlines(),
-                         ["오늘 유돌이 바꾼 것 0건", "막힌 쓰기 2건", "자세한 목록은 첨부 파일"])
-        self.assertEqual(len(summary.refused_writes(denials[:5])), 0)
-
-    async def test_summary_without_refused_writes_posts_nothing(self):
-        self.service.deny(1005, "connect", "CONNECT", "us.i.posthog.com:443", "connect-host-denied")
-        self.service.deny(1005, "connect", "CONNECT", "api.anthropic.com:443", "request-failed")
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            await asyncio.to_thread(summary.post_summary, self.config, 24)
-        self.assertEqual(output.getvalue().strip(), "SUMMARY_EMPTY")
-        self.assertEqual(self.cards, {})
-
-    def write_day(self, changes, pending=(), denials=()):
-        for name, rows in (("changes.jsonl", changes), ("denials.jsonl", denials)):
-            (self.state / name).write_text("".join(json.dumps(row) + "\n" for row in rows))
-        for entry in pending:
-            (self.state / "pending" / (entry["id"] + ".json")).write_text(json.dumps(entry))
-
-    async def test_summary_of_a_day_of_uploads_and_limit_cards_is_one_post_by_job(self):
-        # Given: the 2026-11-23 day - 30 uploads into one folder on one owner message, 40 more parked as one
-        # card each by the owner-message write limit, and two refused writes.
-        self.approval()
-        now = dt.datetime.now(dt.timezone.utc)
-        proof = "https://discord.com/channels/10/77/1574347147820662897"
-        changes = [{"id": f"c{i}", "ts": (now - dt.timedelta(hours=4, seconds=-i)).isoformat(), "uid": 1004,
-                    "api": "drive", "op": "files.create", "method": "POST", "status": 200,
-                    "resource": {"id": f"file{i:02d}", "name": f"p{i:03d}.las"}, "owner_message": proof,
-                    "folders": [{"id": "fold1", "name": "Survey"}], "snapshot": None, "restorable": False}
-                   for i in range(30)]
-        pending = [{"id": f"p{i:02d}", "ts": (now - dt.timedelta(hours=3, seconds=-i)).isoformat(), "uid": 1004,
-                    "api": "drive", "op": "files.create", "reason": "owner-message-write-limit", "status": "pending",
-                    "owner_message": proof, "card": f"https://discord.com/channels/10/20/{900 + i}"}
-                   for i in range(40)]
-        denials = [{"ts": now.isoformat(), "uid": 1004, "port": "google", "method": "POST",
-                    "path": "/www.googleapis.com/upload/drive/v3/files", "reason": "owner-message-required"}] * 2
-        self.write_day(changes, pending, denials)
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            await asyncio.to_thread(summary.post_summary, self.config, 24)
-        # Then: one post, a line for the job and a line for its waiting cards, nothing per file.
-        self.assertEqual(len(self.cards), 1)
-        (message,) = self.cards
-        lines = self.cards[message].splitlines()
-        self.assertLessEqual(len(lines), 10)
-        # The owner message's time carries its date once the day has turned (source() decides both sides).
-        self.assertEqual(lines[1], "- 드라이브 추가 30건 · 폴더 「Survey」 · p000.las 외 29건 · " + summary.source(proof))
-        self.assertIn("막힌 쓰기 2건 · 승인 기다림 40건", lines)
-        self.assertTrue(lines[-2].startswith("- 승인 기다림 드라이브 추가 40건 · 근거 글당 쓰기 한도 · 근거 글 <#77>"))
-        self.assertNotIn("file07", self.cards[message])
-        # And: the one attachment keeps every file, folder, card and the owner message.
-        (attachment,) = self.attachments[message].values()
-        for i in range(30):
-            self.assertIn(f"p{i:03d}.las · 성공 · id file{i:02d}", attachment)
-        for entry in pending:
-            self.assertIn("카드 " + entry["card"], attachment)
-        self.assertIn("- 폴더 Survey (id fold1)", attachment)
-        self.assertIn("근거 글 " + proof, attachment)
-        self.assertEqual(output.getvalue().split()[:3], ["SUMMARY_POSTED", "1", "message"])
-
-    async def test_summary_never_posts_a_credential_from_a_title_or_a_refused_path(self):
-        # Given: a refused request whose path is another service's capability, and titles carrying credentials.
-        self.approval()
-        token = Path(self.config["owner_proof"]["token_file"]).read_text().strip()
-        status, _ = await self.request(path="/hooks.slack.com/services/T000/B000/QA_CAPABILITY_ONLY",
-                                       data={"text": "QA_BODY_ONLY"})
-        self.assertEqual(status, 403)
-        await self.request(data={"summary": "bot " + token})
-        await self.request(data={"summary": "google ya29.QA_ACCESS_TOKEN"})
-        with contextlib.redirect_stdout(io.StringIO()):
-            await asyncio.to_thread(summary.post_summary, self.config, 24)
-        (message,) = self.attachments
-        (attachment,) = self.attachments[message].values()
-        # Then: the refusal names its host, and every credential is masked in the post and the attachment.
-        self.assertIn("POST hooks.slack.com", attachment)
-        for text in (self.cards[message], attachment):
-            for secret in (token, "QA_CAPABILITY_ONLY", "QA_BODY_ONLY", "ya29.QA_ACCESS_TOKEN"):
-                self.assertNotIn(secret, text)
-        self.assertIn("bot [가림]", attachment)
-
-    async def test_summary_masks_the_gates_own_secrets_whole_before_a_title_is_shortened(self):
-        # Given: titles carrying the gate's own secrets, none token-shaped (client secret, refresh tokens of the
-        # default and a named grant, the dashboard token, the bot token, the web search key - review 1 of #554), and a
-        # GitHub token longer than a post title.
-        self.approval()
-        now = dt.datetime.now(dt.timezone.utc)
-        client = json.loads((self.state / "client_secret.json").read_text())
-        client["installed"]["client_secret"] = "client-value-with-no-token-shape"
-        (self.state / "client_secret.json").write_text(json.dumps(client))
-        (self.state / "night-token.json").write_text('{"refresh_token":"night-refresh-value"}')
-        Path(self.config["web"]["search"]["key_file"]).write_text("search-key-with-no-token-shape\n")
-        secrets = ["ghp_" + "A" * 36, "client-value-with-no-token-shape", "refresh-secret", "night-refresh-value",
-                   "dashboard-secret", (self.state / "bot").read_text().strip(), "search-key-with-no-token-shape"]
-        changes = [{"id": f"c{i}", "ts": (now - dt.timedelta(hours=1, seconds=-i)).isoformat(), "uid": 1004,
-                    "api": "drive", "op": "files.create", "method": "POST", "status": 200,
-                    "resource": {"id": f"file{i}", "name": "secret " + value},
-                    "owner_message": f"https://discord.com/channels/10/77/{1574347147820662897 + i}",
-                    "folders": [], "snapshot": None, "restorable": False} for i, value in enumerate(secrets)]
-        self.write_day(changes)
-        with contextlib.redirect_stdout(io.StringIO()):
-            await asyncio.to_thread(summary.post_summary, self.config, 24)
-        (message,) = self.attachments
-        (attachment,) = self.attachments[message].values()
-        # Then: no secret, whole or as the head a shortened title would keep, is in the post or the attachment.
-        for text in (self.cards[message], attachment):
-            for value in secrets:
-                self.assertNotIn(value[:12], text)
-        self.assertIn("secret [가림]", self.cards[message])
-        self.assertEqual(attachment.count("secret [가림]"), len(secrets))
-
-    async def test_summary_posts_with_the_bot_token_whatever_the_config_key_order(self):
-        # Review 2 of #554 (finding 1): the post took the first secret found as its bot token, so a config with web
-        # before owner_proof sent the search key to Discord.
-        self.approval()
-        Path(self.config["web"]["search"]["key_file"]).write_text("search-key-with-no-token-shape\n")
-        self.config = {"web": self.config["web"], **{k: v for k, v in self.config.items() if k != "web"}}
-        now = dt.datetime.now(dt.timezone.utc)
-        self.write_day([{"id": "c0", "ts": (now - dt.timedelta(hours=1)).isoformat(), "uid": 1004, "api": "drive",
-                         "op": "files.create", "method": "POST", "status": 200,
-                         "resource": {"id": "file0", "name": "plain"}, "folders": [], "snapshot": None,
-                         "restorable": False}])
-        with contextlib.redirect_stdout(io.StringIO()):
-            await asyncio.to_thread(summary.post_summary, self.config, 24)
-        (post,) = [seen for seen in self.seen if seen[0] == "POST" and seen[1].endswith("/messages")]
-        # Then: the post went with the bot token, never another secret.
-        self.assertEqual(post[2]["authorization"], "Bot " + (self.state / "bot").read_text().strip())
-
-    async def test_summary_masks_the_vault_private_key_whole_and_line_by_line(self):
-        # Review 2 of #554 (finding 2): the vault's private key is a gate secret too, and has many lines; a title can
-        # hold it as written or with its lines joined by spaces.
-        self.approval()
-        # Built from pieces, body not key-shaped: a whole key literal in the tree sets off secret scanners.
-        label = "OPENSSH " + "PRIVATE KEY"
-        # Review 3 of #554: a short last body line, and the lines joined by any whitespace, not only spaces.
-        body = ["notakey-alpha-" + "q" * 30, "notakey-bravo-" + "z" * 30, "nk" + "9w=="]
-        lines = ["-----BEGIN " + label + "-----", *body, "-----END " + label + "-----"]
-        (self.state / "vault-key").write_text("\n".join(lines) + "\n")
-        self.config["vault"] = {"dir": str(self.state / "vault.git"), "ssh_key": str(self.state / "vault-key"),
-                                "allowed_prefix": "Notes"}
-        now = dt.datetime.now(dt.timezone.utc)
-        self.write_day([{"id": f"c{i}", "ts": (now - dt.timedelta(hours=1, seconds=-i)).isoformat(), "uid": 1004,
-                         "api": "drive", "op": "files.create", "method": "POST", "status": 200,
-                         "resource": {"id": f"file{i}", "name": "key " + title}, "folders": [], "snapshot": None,
-                         "restorable": False}
-                        for i, title in enumerate([sep.join(lines) for sep in ("\n", " ", "\t", "\r\n")]
-                                                  + ["only " + body[-1] + " alone"])])
-        with contextlib.redirect_stdout(io.StringIO()):
-            await asyncio.to_thread(summary.post_summary, self.config, 24)
-        (message,) = self.attachments
-        (attachment,) = self.attachments[message].values()
-        # Then: no line of the key, nor the head a shortened title keeps, is in the post or the attachment; a short
-        # line seen apart from the key is not a secret and stays.
-        self.assertEqual(attachment.count(body[-1]), 1)
-        self.assertIn("only " + body[-1] + " alone", attachment)
-        for text in (self.cards[message], attachment):
-            for line in body[:2]:
-                self.assertNotIn(line[:12], text)
-
-    async def test_summary_keeps_a_discord_port_path_only_when_it_is_the_discord_api(self):
-        # Review 1 of #518 (finding 1): every refusal on the Discord port kept its whole path, so a webhook capability
-        # sent there wrongly went into the attachment.
-        # Given: a write refused on the Discord port whose path is another service's capability, and a refused
-        # Discord API path (its webhook token already masked by safe_path).
-        self.approval()
-        now = dt.datetime.now(dt.timezone.utc)
-        self.write_day([], denials=[{"ts": now.isoformat(), "uid": 1004, "port": "discord", "method": "POST",
-                                     "path": "/api/v10/webhooks/5/[redacted]", "reason": "not-allowed"}])
-        status, _ = await self.request(path="/hooks.slack.com/services/T000/B000/QA_CAPABILITY_ONLY", port="discord",
-                                       data={"content": "QA_BODY_ONLY"})
-        self.assertEqual(status, 403)
-        with contextlib.redirect_stdout(io.StringIO()):
-            await asyncio.to_thread(summary.post_summary, self.config, 24)
-        (message,) = self.attachments
-        (attachment,) = self.attachments[message].values()
-        # Then: the non-API refusal names its host only; the Discord API path stays whole.
-        self.assertIn("POST hooks.slack.com · ", attachment)
-        self.assertIn("POST /api/v10/webhooks/5/[redacted] · ", attachment)
-        for text in (self.cards[message], attachment):
-            self.assertNotIn("QA_CAPABILITY_ONLY", text)
-            self.assertNotIn("QA_BODY_ONLY", text)
-
-    async def test_an_encoded_discord_capability_path_is_masked_in_the_journal_and_the_summary(self):
+    async def test_an_encoded_discord_capability_path_is_masked_in_the_journal(self):
         # Review 2 of #518: the journal masked the raw target, so a percent-encoded webhook or interaction id kept its
-        # token whole in denials.jsonl, and the summary exported that Discord API path.
-        # Given: a row a gate before this fix journaled with the encoded path, then two refused encoded paths now.
+        # token whole in denials.jsonl.
+        # Given: two refused encoded paths.
         self.approval()
-        self.write_day([], denials=[{"ts": dt.datetime.now(dt.timezone.utc).isoformat(), "uid": 1004, "port": "discord",
-                                     "method": "POST", "path": "/api/v10/webhooks/%37/QA_OLD_TOKEN", "reason": "not-allowed"}])
         for path in ("/api/v10/webhooks/%39%39%39/QA_WEBHOOK_TOKEN", "/api/v10/interactions/%31%32/QA_INTERACTION_TOKEN/callback"):
             status, _ = await self.request(path=path, port="discord", data={"content": "x"})
             self.assertNotEqual(status, 200)
-        journal = "".join((self.state / "denials.jsonl").read_text().splitlines(keepends=True)[1:])
+        journal = (self.state / "denials.jsonl").read_text()
         self.assertIn("/api/v10/webhooks/999/[redacted]", journal)
-        with contextlib.redirect_stdout(io.StringIO()):
-            await asyncio.to_thread(summary.post_summary, self.config, 24)
-        (message,) = self.attachments
-        (attachment,) = self.attachments[message].values()
-        for text in (journal, self.cards[message], attachment):
-            self.assertNotIn("QA_WEBHOOK_TOKEN", text)
-            self.assertNotIn("QA_INTERACTION_TOKEN", text)
-        for text in (self.cards[message], attachment):
-            self.assertNotIn("QA_OLD_TOKEN", text)
-
-    async def test_summary_masks_a_fine_grained_github_token(self):
-        # Review 1 of #518 (finding 2): the token shapes knew ghp_ and its kin but not fine-grained github_pat_ tokens.
-        self.approval()
-        token = "github_pat_" + "A1b2C3d4E5" * 2 + "_" + "F6g7H8i9J0" * 6
-        await self.request(data={"summary": "pat " + token})
-        with contextlib.redirect_stdout(io.StringIO()):
-            await asyncio.to_thread(summary.post_summary, self.config, 24)
-        (message,) = self.attachments
-        (attachment,) = self.attachments[message].values()
-        self.assertNotIn(token, self.cards[message])
-        self.assertNotIn("github_pat_", attachment)
-        self.assertIn("pat [가림]", attachment)
-
-    async def test_summary_groups_plain_moves_by_the_folder_they_went_into(self):
-        # Review 1 of #518 (finding 3): a move (files.update with addParents) recorded no folders, so moves into two
-        # folders on one owner message fell into one job and the attachment had no destination folder ids.
-        self.approval()
-        for file_id, to in (("m1", "dest1"), ("m2", "dest2")):
-            status, _ = await self.request("PATCH", f"/www.googleapis.com/drive/v3/files/{file_id}?addParents={to}"
-                                           "&removeParents=old1&fields=id")
-            self.assertEqual(status, 200)
-        self.assertEqual([row.get("folders") for row in self.changes()],
-                         [[{"id": "dest1", "name": "Before"}], [{"id": "dest2", "name": "Before"}]])
-        with contextlib.redirect_stdout(io.StringIO()):
-            await asyncio.to_thread(summary.post_summary, self.config, 24)
-        (message,) = self.attachments
-        (attachment,) = self.attachments[message].values()
-        self.assertEqual(self.cards[message].count("- 드라이브 수정 1건 · 폴더 「Before」"), 2)
-        for folder in ("dest1", "dest2"):
-            self.assertIn(f"- 폴더 Before (id {folder})", attachment)
-
-    async def test_summary_attachment_lists_a_waiting_batch_card_item_by_item(self):
-        self.approval()
-        status, _ = await self.submit_batch(title="Gate QA")
-        self.assertEqual(status, 202)
-        with contextlib.redirect_stdout(io.StringIO()):
-            await asyncio.to_thread(summary.post_summary, self.config, 24)
-        (message,) = self.attachments  # the batch card is a post too; the summary is the one with a file
-        self.assertIn("- 승인 기다림 묶음 「Gate QA」 3개", self.cards[message])
-        (attachment,) = self.attachments[message].values()
-        for item in ("- folder ref f1 · name 짱돌 · parent root1", "- upload name a.md · parent_ref f1",
-                     "- move file m1 · from old1 · to_ref f1"):
-            self.assertIn(item, attachment)
-
-    async def test_summary_of_hundreds_of_jobs_stays_one_post_under_the_limit(self):
-        self.approval()
-        now = dt.datetime.now(dt.timezone.utc).isoformat()
-        changes = [{"id": f"c{i}", "ts": now, "api": "calendar", "op": "events.insert", "status": 200,
-                    "resource": {"summary": "x" * 200}, "owner_message": f"https://discord.com/channels/10/{i}/{i}",
-                    "snapshot": None, "restorable": False} for i in range(300)]
-        self.write_day(changes)
-        with contextlib.redirect_stdout(io.StringIO()):
-            await asyncio.to_thread(summary.post_summary, self.config, 24)
-        (content,) = self.cards.values()
-        self.assertLess(len(content), 2000)
-        self.assertIn("- 외 295묶음 295건", content)
-        (attachment,) = [text for files in self.attachments.values() for text in files.values()]
-        self.assertEqual(attachment.count("근거 글 https://discord.com/channels/10/"), 300)
+        self.assertNotIn("QA_WEBHOOK_TOKEN", journal)
+        self.assertNotIn("QA_INTERACTION_TOKEN", journal)
 
     async def test_a_drive_upload_journals_its_file_name_and_folder(self):
         # A Dori asking fields=id gets only the id back; the journal still names the file and its folder.

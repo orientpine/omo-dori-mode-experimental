@@ -254,7 +254,7 @@ writes still park on the approval card and Gmail send stays refused. The journal
 A card is only for a write that reaches someone other than the owner (owner 2026-11-02 21:35 KST Q447
 "바깥 사람에게 가는 것만: 메일·바깥 초대·바깥 공유", and 21:41 KST "파일 바꾸는 것도 승인 없이 구글 드라이브 다 승인 없이").
 Writes inside the owner's account (spreadsheets, conversions, images by URL, any number of writes or deletes)
-go straight and keep the journal, snapshots, daily summary and restores. The two count limits below are off
+go straight and keep the journal, snapshots and restores. The two count limits below are off
 unless the config sets `limits`. An owner-owned file already shared with named people, groups or a domain is
 edited without a card (the owner made that share, 21:41 KST); a new share, a public (`anyone`) target, a shared
 drive and a file that is not the owner's still need one.
@@ -542,57 +542,11 @@ and resets the gate's clone to its upstream. Never point this at a human checkou
 `GET /_vault/note?path=Notes/example.md` reads;
 `PUT` writes UTF-8 Markdown with owner proof. Without vault config: 503.
 
-## Daily summary
+## Journal reading
 
-```sh
-python3 -I summary.py --hours 24
-python3 -I summary.py --config /etc/dori-gate/config.json --hours 24 --post
-```
-
-The first command reads the gate endpoint (admin UID allowed) and prints nothing
-when no changes exist; otherwise it prints the post and then the attachment text. The second is
-suitable for an external systemd timer, running as the gate user: reads journals, `pending/` and
-`batches/` directly and posts ONE message with ONE attached Markdown file
-(`gate-summary-YYYY-MM-DD.md`), never a run of chunks. The message is grouped by job, not by write:
-a head line (changes in the window), then one line per job - a batch card's writes, or one owner
-message's writes of one kind into the same Drive folders - with kinds and verbs counted
-(`드라이브 추가 30건`), the batch title or folder name, one or two titles (`p000.las 외 29건`)
-and the owner message as `근거 글 <#thread> HH:MM` (Discord shows the thread's name; the raw link
-is in the attachment). At most five job lines, then `- 외 N묶음 M건`. Titles matching
-`게이트 시험`/`gate test` fold into one line, then a count of restorable deletes, one line of
-failed/refused/pending counts, one line per group of waiting cards (same owner message, kind and
-reason: `- 승인 기다림 드라이브 추가 40건 · 근거 글당 쓰기 한도 · 근거 글 <#thread> HH:MM`) and
-per waiting batch card, at most three, and `자세한 목록은 첨부 파일`. Lines drop (into the overflow
-counts) until the message is at most 1900 characters. The attachment lists every write by job (time,
-verb, title, success or HTTP status, link or id, approving card, `되살리기 POST /_gate/restore/<id>`,
-folder ids, the owner message link), every refused write (method, reason, and the path for a Google API
-request or a `/api/v10/` path on the Discord port; only the host for any other path, the Discord port's
-included, since such a path can be a capability; the journal decodes a path before masking webhook and
-interaction tokens, so a percent-encoded id keeps no token, and a still-encoded path is shown by host only) and every
-waiting card with its link, a waiting batch card item by item (kind, names, refs, state). It never
-carries request bodies or headers. The secrets the gate holds (every file a `*_file` config key names, such as
-the bot and dashboard tokens and the web search key, the vault's `ssh_key` whole however its lines are joined and line by line, the Google client
-secret, every `*-token.json` refresh token), whatever their shape, plus token-shaped strings
-(Discord bot, Google access/refresh, Slack, GitHub classic and fine-grained) are masked as `[가림]` in every
-record before a title is shortened, so neither the post nor the attachment keeps a secret or the head of one.
-Not masked, on purpose: a secret's old value after its file was replaced (the summary reads the files when it
-posts; keeping retired values would hold secrets longer), encoded forms (base64, URL or JSON escapes, characters
-split by spaces, reversed text), and a key line under 16 characters seen apart from its key. The post goes only to
-the owner's approval channel; a secret seen there is rotated, the remedy for a leaked one anyway.
-Cards merged into a batch card are not counted as waiting. Drive creates and copies are
-journaled with the request's file `name` when Google's answer has none (a Dori asking `fields=id`) and
-`folders: [{id, name}]` for their parents; a move (`files.update` with `addParents`) is journaled with
-`folders` for where it went, so moves into different folders are different jobs. Optional config `"dori_name"` names the Dori in the head
-line and the attachment title.
-`막힌 쓰기` counts refused writes only: a `denials.jsonl` row whose method is not
-`GET`/`HEAD`/`CONNECT` and whose reason is not an upstream failure (`request-failed`,
-`upstream-unavailable`, ...). Refused CONNECT tunnels (a tool's telemetry host off the allow
-list), refused reads and upstream failures stay in the journal and are not posted; with
-nothing else to say the summary prints `SUMMARY_EMPTY`.
-The journal still keeps everything, and the Dori reads it from `GET /_gate/changes` and
-`GET /_gate/pending`. Posts using the gate bot to the configured approval channel (multipart:
-`payload_json` plus `files[0]`). Prints `SUMMARY_EMPTY` or
-`SUMMARY_POSTED 1 message + gate-summary-YYYY-MM-DD.md`. No service or timer is installed by these files.
+The gate posts no daily summary (owner Q740, 2026-12-04, removed with `summary.py` and `dori-gate-summary.timer`).
+The journal keeps every write, refused request and waiting card; the Dori reads it from `GET /_gate/changes` and
+`GET /_gate/pending`.
 
 ## One gate holds the keys: forward mode and named grants
 
@@ -642,7 +596,7 @@ mail themselves); the reverse API's grant still may not. Consent per grant:
 
 ```sh
 python3 -I -m unittest discover -s . -p test_gate.py -v
-python3 -I -m py_compile gate.py gatectl.py summary.py test_gate.py
+python3 -I -m py_compile gate.py gatectl.py test_gate.py
 ```
 
 Tests use ephemeral loopback fake Google/Discord upstreams and temporary private
