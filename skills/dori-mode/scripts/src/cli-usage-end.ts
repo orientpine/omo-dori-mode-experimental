@@ -49,11 +49,6 @@ export const USAGE_END = `                                       --text-file pos
   reopen <Qn> / resolve <Qn> [--answer TEXT]
                                        put a card's buttons back / forget a settled question; a card still open (the
                                        owner answered in text) folds into its record with TEXT as the answer
-  compaction-trial [--json]           the early-compaction trial (config compactionTrial): each arm's lanes and their
-                                       context per call, calls >= 300k, tokens and usage per lane, compactions (fallback),
-                                       re-reads per compaction, lead not-done and fix attempts, from the session logs;
-                                       the daily rows freshness wrote are in <stateDir>/compaction-trial/daily.jsonl;
-                                       with compactionTrial.allLanes a first line says every lane compacts early
   thread open <title> [--from MSG_ID] [--first TEXT] [--session S]
                                        open and map a work thread; standalone threads require --first
   thread map discord:<id> <session|none>

@@ -27,6 +27,20 @@ test("all retired rollover keys warn once while legacy frozen close and inbox se
   }
 });
 
+test("the retired compactionTrial object is dropped with one CONFIG_OLD_KEY warning", async () => {
+  const fixture = withState();
+  try {
+    const file = join(fixture.dir, "config.json");
+    writeFileSync(file, JSON.stringify({ compactionTrial: { from: "", until: "", atK: 300, exclude: "[", allLanes: true } }));
+    const warnings: string[] = [];
+    const config = await loadConfig(file, "/home/ana", (line) => warnings.push(line));
+    expect(config).not.toHaveProperty("compactionTrial");
+    expect(warnings).toEqual([`CONFIG_OLD_KEY compactionTrial is no longer read: the early-compaction trial and automatic early compaction were removed (owner Q743); remove it from the config (${file})`]);
+  } finally {
+    fixture.done();
+  }
+});
+
 test("the shipped example config loads, with ~ paths expanded and unset fields defaulted", async () => {
   const c = await loadConfig(join(import.meta.dir, "../../references/config.example.json"), "/home/ana");
   expect(c.stateDir).toBe("/home/ana/.dori/state");
