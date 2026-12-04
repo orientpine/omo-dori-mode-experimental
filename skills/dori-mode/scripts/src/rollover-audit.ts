@@ -22,7 +22,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statS
 import { closeFrozen, readFrozen } from "./frozen.ts";
 import { basename, dirname, join } from "node:path";
 
-import { ChallengeError, checkReviewers, reviewerOrder, reviewers } from "./challenge.ts";
+import { checkReviewers, ModelCheckError, reviewerOrder, reviewers } from "./reviewer-models.ts";
 import { runWithPrompt } from "./config.ts";
 import { laneDirectiveWords } from "./directive-audit.ts";
 import { endedWatch, rearmable, sameWatch, workEnded } from "./handover-monitors.ts";
@@ -301,7 +301,7 @@ export const reviewerClassify = (deps: LaneHandoverDeps): Classify => async (ite
   try {
     checks = await checkReviewers(deps, reviewers(ctx.model, reviewerOrder(cfg.models, cfg.first)));
   } catch (e) {
-    if (!(e instanceof ChallengeError)) throw e;
+    if (!(e instanceof ModelCheckError)) throw e;
     failures.push(e.message);
   }
   const prompt = classifyPrompt(items, ctx);

@@ -1,6 +1,6 @@
 import { statSync } from "node:fs";
 
-import { adoptLane, doneWeakWarning, goalWarning, laneStartText, launchEnvArgs, launchLane, relatedGate, renderBrief, reopenLaneThread, setDone, setGpu, setThread, threadGate, ThreadMissingError, validateLaunch } from "./launch.ts";
+import { adoptLane, doneWeakWarning, laneStartText, launchEnvArgs, launchLane, relatedGate, renderBrief, reopenLaneThread, setDone, setGpu, setThread, threadGate, ThreadMissingError, validateLaunch } from "./launch.ts";
 import { syncRegistry } from "./sync.ts";
 import { postLaneStart } from "./messenger/discord-thread.ts";
 import type { Command } from "./cli-context.ts";
@@ -10,7 +10,7 @@ import { makeDiscordDeps } from "./cli-deps-discord.ts";
 const launchCommand: Command = async (context) => {
   const { key, need, threadOpt, noThreadOpt, whyNewOpt, opt, tags, flags, many, budgetOpts, deps, config, discordToken } = context;
   const { ownDiscord } = makeDiscordDeps(context);
-  const input = { key: key ?? "", title: need("title"), brief: need("brief"), done: need("done"), thread: threadOpt(), noThread: noThreadOpt(), whyNew: whyNewOpt(), model: opt("model"), cwd: opt("cwd"), tags: tags(), doneWeakOk: Boolean(flags.values["done-weak-ok"]), goal: opt("goal"), challengeBefore: many("challenge-before"), useGpu: Boolean(flags.values["use-gpu"]), budget: budgetOpts(), activityPaths: many("activity-path") };
+  const input = { key: key ?? "", title: need("title"), brief: need("brief"), done: need("done"), thread: threadOpt(), noThread: noThreadOpt(), whyNew: whyNewOpt(), model: opt("model"), cwd: opt("cwd"), tags: tags(), doneWeakOk: Boolean(flags.values["done-weak-ok"]), goal: opt("goal"), useGpu: Boolean(flags.values["use-gpu"]), budget: budgetOpts(), activityPaths: many("activity-path") };
   // checked first, before any warning, ledger read, model call or write (upstream sisyphuslabs/dori-superagent#243): a
   // missing --cwd went on through every gate to the runtime
   if (!statSync(input.brief, { throwIfNoEntry: false })?.isFile()) die(`brief not found: ${input.brief}`);
@@ -18,8 +18,6 @@ const launchCommand: Command = async (context) => {
   // place (upstream sisyphuslabs/dori-superagent#303, https://github.com/sisyphuslabs/dori-superagent/pull/303)
   const cwd = input.cwd || die(`LAUNCH_NO_CWD ${input.key}: ${await cwdChoices(deps.registry, config.defaultCwd)}; nothing was written or opened`);
   if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) die(`LAUNCH_NO_CWD ${input.key}: no directory ${cwd}; nothing was written or opened`);
-  const noGoal = goalWarning(input);
-  if (noGoal) console.log(noGoal);
   // LAUNCH_THREAD_IS_CHANNEL / LAUNCH_RELATED_THREAD: nothing opened, exit 4
   const threadMissing = (e: unknown): never => {
     if (e instanceof ThreadMissingError) die(e.message, 4);
@@ -56,8 +54,8 @@ const launchCommand: Command = async (context) => {
 };
 
 const adoptCommand: Command = async (context) => {
-  const { deps, key, need, threadOpt, tags, opt, many, flags, config } = context;
-  const l = await adoptLane(deps, { key: key ?? "", title: need("title"), brief: need("brief"), done: need("done"), thread: threadOpt(), pane: need("pane"), tags: tags(), goal: opt("goal"), challengeBefore: many("challenge-before"), useGpu: Boolean(flags.values["use-gpu"]) });
+  const { deps, key, need, threadOpt, tags, opt, flags, config } = context;
+  const l = await adoptLane(deps, { key: key ?? "", title: need("title"), brief: need("brief"), done: need("done"), thread: threadOpt(), pane: need("pane"), tags: tags(), goal: opt("goal"), useGpu: Boolean(flags.values["use-gpu"]) });
   console.log(`ADOPTED ${l.key} pane=${l.pane} thread=${l.thread}`);
   const reopened = await reopenLaneThread(deps, l);
   if (reopened) console.log(reopened);
@@ -66,11 +64,10 @@ const adoptCommand: Command = async (context) => {
 };
 
 const syncCommand: Command = async (context) => {
-  const { deps, flags, openSignals } = context;
+  const { deps, flags } = context;
   const r = await syncRegistry(deps, Boolean(flags.values.write));
   console.log("key | thread | pane | session | status");
   for (const row of [...r.rows, ...r.unregistered]) console.log([row.key, row.thread, row.pane, row.session, row.status].join(" | "));
-  for (const s of await openSignals()) console.log(s);
   console.log(r.drift.length ? `DRIFT (${r.drift.length}):\n${r.drift.map((d) => `- ${d}`).join("\n")}` : "DRIFT none");
   console.log(flags.values.write ? "WROTE session ids" : "READ_ONLY");
   return;

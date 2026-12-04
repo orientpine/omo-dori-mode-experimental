@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { closeLane, closeLessons } from "../src/done-flow.ts";
 import { READ_ONLY_RULE } from "../src/backlog.ts";
 import { leadText } from "../src/directives.ts";
-import { briefForCheck } from "../src/intent-check.ts";
 import { renderBrief } from "../src/launch.ts";
 import { GLOBAL_LESSON_CAP, Lessons } from "../src/lessons.ts";
 import type { Lane } from "../src/registry.ts";
@@ -143,17 +142,6 @@ test("a brief launched again drops a lesson retired since and keeps what was add
   expect(again).toContain(READ_ONLY_RULE);
 });
 
-test("the lessons section is not the lead's or the owner's words for the directive audit and intent-check", async () => {
-  const deps = depsFor(newWorld(), fakeClock(T0), state.dir);
-  new Lessons(state.dir).add({ rule: "Screenshot the dashboard UI at phone width", evidence: "/e", lane: "earlier", cwd: "/repo" }, T0);
-  const brief = join(state.dir, "brief.md");
-  await Bun.write(brief, "# Port it\n");
-  const { text } = await renderBrief(deps, { key: "lesson-scope", title: "scope", brief, done: "merged acme/app#2", cwd: "/repo" });
-  expect(text).toContain("Screenshot the dashboard UI at phone width");
-  expect(leadText(text)).not.toContain("dashboard UI");
-  expect(briefForCheck(text)).not.toContain("dashboard UI");
-});
-
 test("a repo with no lessons gets no lessons section", async () => {
   const brief = join(state.dir, "brief.md");
   await Bun.write(brief, "# Port it\n");
@@ -181,7 +169,6 @@ test("the lead's global lessons reach a brief in any repo, under their own headi
   expect(elsewhere).not.toContain("## Lessons for this repo");
   // not the lead's or the owner's words for the directive audit and intent-check
   expect(leadText(here)).not.toContain("global Git identity");
-  expect(briefForCheck(here)).not.toContain("global Git identity");
 });
 
 test("global lessons add at most their cap of lines to a brief, and a brief launched again carries them once", async () => {

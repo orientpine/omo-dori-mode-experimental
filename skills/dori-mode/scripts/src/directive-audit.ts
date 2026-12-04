@@ -6,7 +6,7 @@ import type { FlowDeps } from "./done-flow.ts";
 import { laneRepo } from "./launch.ts";
 import type { Lane } from "./registry.ts";
 
-// The directives in scope for a lane, which intent-check and the rollover audit read as the owner's words. dori
+// The directives in scope for a lane, which the rollover audit reads as the owner's words. dori
 // directive-audit and dori directives (table, check, hint, links) were removed with owner Q740 (2026-12-04).
 
 // A lane launched before briefs were stored absolute keeps the path the lead typed, relative to the lane's cwd.
@@ -14,7 +14,7 @@ const briefOf = (lane: Pick<Lane, "brief" | "cwd">, defaultCwd: string): string 
 
 const readBrief = async (path: string): Promise<string> => ((await Bun.file(path).exists()) ? await Bun.file(path).text() : "");
 
-// The directives in scope for a lane, as the owner's words: intent-check reads them next to the brief.
+// The directives in scope for a lane, as the owner's words: the rollover audit reads them next to the brief.
 export const laneDirectiveWords = async (deps: Pick<FlowDeps, "run" | "config">, lane: Lane, ledger: Ledger): Promise<string[]> => {
   const brief = await readBrief(briefOf(lane, deps.config.defaultCwd));
   const ctx = scopeContext(brief, ledger, { repo: await laneRepo(deps, lane.cwd ?? deps.config.defaultCwd) });

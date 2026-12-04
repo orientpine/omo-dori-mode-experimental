@@ -3,7 +3,6 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { ConfigError, defaultConfig, fill, loadConfig, loadEnvFile } from "../src/config.ts";
-import { run } from "../src/run.ts";
 import { configKeys, knownConfigKeys } from "../src/config-keys.ts";
 import { withState } from "./fakes.ts";
 
@@ -64,19 +63,6 @@ test("an env file with Windows CRLF line ends fills its values like an LF one", 
   expect(env).toEqual({ DORI_DISCORD_TOKEN: "from-file", DORI_DISCORD_CHANNEL: "222" });
 });
 
-test("a researchText that does not start with 'ulw research ' or lacks {question} is refused, and dori says why", async () => {
-  expect(defaultConfig().explore.researchText).toStartWith("ulw research {question} ");
-  const path = join(state.dir, "research.json");
-  writeFileSync(path, JSON.stringify({ explore: { researchText: "[LEAD] ulw research {question}" } }));
-  await expect(loadConfig(path, "/home/ana")).rejects.toThrow(ConfigError);
-  await expect(loadConfig(path, "/home/ana")).rejects.toThrow('must start with "ulw research "');
-  writeFileSync(path, JSON.stringify({ explore: { researchText: "ulw research the symptom" } }));
-  await expect(loadConfig(path, "/home/ana")).rejects.toThrow("must contain {question}");
-  const cli = await run(["env", `DORI_CONFIG=${path}`, `DORI_STATE_DIR=${state.dir}`, `DORI_ENV_FILE=${join(state.dir, "missing.env")}`, "bun", join(import.meta.dir, "../src/cli.ts"), "signals"]);
-  expect(cli.code).toBe(2);
-  expect(cli.err).toContain("CONFIG_INVALID");
-});
-
 test("a stateGit.everyMin that is not a number of minutes, or is under 1 ms, is refused instead of committing back to back", async () => {
   const path = join(state.dir, "every.json");
   for (const everyMin of ["5m", -1, 1e-9, null]) {
@@ -112,7 +98,7 @@ test("documents every configuration field when defaultConfig defines it", async 
   const documented = new Set([...text.matchAll(/`([a-zA-Z][\w.]*)`/g)].map((match) => match[1]));
   const required = [
     ...Object.keys(defaults),
-    ...configKeys({ scorecard: defaults.scorecard, update: defaults.update, stuck: defaults.stuck, reviewers: defaults.reviewers, signals: defaults.signals, explore: defaults.explore, autoSignals: defaults.autoSignals, handover: defaults.handover }),
+    ...configKeys({ scorecard: defaults.scorecard, update: defaults.update, reviewers: defaults.reviewers, explore: defaults.explore, handover: defaults.handover }),
   ];
   // When
   const missing = required.filter((key) => !documented.has(key));
@@ -165,7 +151,7 @@ test("expands update paths and defaults watchLog and alertPane when config overr
   } finally { fixture.done(); }
 });
 
-test("old keys of the stuck ladder, the reviewer list and the attempt patterns still work, each with one CONFIG_OLD_KEY line; a key with no new home is ignored", async () => {
+test("old reviewer-list keys still move to reviewers, and the keys of the removed stuck ladder, signals and research (owner Q740) are dropped, each with one CONFIG_OLD_KEY line", async () => {
   // Given
   const fixture = withState();
   try {
@@ -182,21 +168,16 @@ test("old keys of the stuck ladder, the reviewer list and the attempt patterns s
     // When
     const config = await loadConfig(file, "/home/ana", (line) => warned.push(line));
     // Then
-    expect(config.stuck).toMatchObject({ hypothesesAt: 3, researchAt: 4, fixatedAfter: 5 });
-    expect(config.signals.numberedAttemptPattern).toBe("try (\\d)");
-    expect(config.autoSignals.inferAttemptPattern).toBe("처방");
+    expect(["sameFix", "stuck", "signals", "autoSignals"].filter((k) => k in config)).toEqual([]);
     // both old lists: one list holding both, the challenge order first (challenge, grok-4.7)
     expect(config.reviewers.models).toEqual(["xai/grok-4.7", "chatgpt-subscription/gpt-6-luna"]);
-    // the removed periodic check (2026-11-02): its reviewer settings move to reviewers, what intent-check reads to
-    // autoSignals.intentCheck, its schedule keys are dropped
+    // the removed periodic check (2026-11-02): its reviewer settings move to reviewers, the rest is dropped
     expect(config.reviewers).toMatchObject({ first: "chatgpt-subscription/gpt-6-luna", minutes: 2 });
-    expect(config.autoSignals.intentCheck).toEqual({ reports: 4, maxReports: 20, relays: 8 });
-    expect(Object.keys(config.autoSignals)).not.toContain("ownerCheck");
-    expect("stagePattern" in config.explore).toBe(false);
+    expect(Object.keys(config.explore).sort()).toEqual(["authCommand", "challengeCommand", "challengeMinutes", "modelsCommand"]);
     expect("laneRepeats" in config.handover).toBe(false);
     expect(["reportText", "frozenText", "sizeText"].filter((k) => k in config.handover)).toEqual([]);
-    expect(warned.map((w) => w.split(" ")[1])).toEqual(["sameFix.after", "sameFix.sendToLane", "explore.hypothesesFrom", "explore.researchAt", "explore.driftBelow", "explore.stagePattern", "handover.laneRepeats", "handover.reportText", "handover.frozenText", "handover.sizeText", "autoSignals.repeatAfter", "signals.attemptPattern", "autoSignals.attemptPattern", "explore.challengeModels", "autoSignals.ownerCheck.models", "autoSignals.ownerCheck.minutes", "autoSignals.ownerCheck.reports", "autoSignals.ownerCheck.enabled", "autoSignals.ownerCheck.perTick"]);
-    expect(warned[0]).toBe(`CONFIG_OLD_KEY sameFix.after -> stuck.fixatedAfter (both set: the new key wins); rename it in the config (${file})`);
+    expect(warned.map((w) => w.split(" ")[1])).toEqual(["handover.laneRepeats", "handover.reportText", "handover.frozenText", "handover.sizeText", "explore.challengeModels", "autoSignals.ownerCheck.models", "autoSignals.ownerCheck.minutes", "autoSignals.ownerCheck.reports", "autoSignals.ownerCheck.enabled", "autoSignals.ownerCheck.perTick", "sameFix.after", "sameFix.sendToLane", "stuck.fixatedAfter", "signals.attemptPattern", "autoSignals.repeatAfter", "autoSignals.attemptPattern", "explore.hypothesesFrom", "explore.researchAt", "explore.driftBelow", "explore.stagePattern"]);
+    expect(warned.find((w) => w.includes(" stuck.fixatedAfter "))).toBe(`CONFIG_OLD_KEY stuck.fixatedAfter is no longer read: the stuck ladder, dori tree, challenge, fork-explore, research and intent-check were removed (owner Q740); remove it from the config (${file})`);
     expect(warned.every((w) => w.startsWith("CONFIG_OLD_KEY "))).toBe(true);
     // a config without old keys loads quietly, and scorecard.lanesLog defaults to the watch log
     writeFileSync(file, JSON.stringify({ watchLog: "~/w.log" }));

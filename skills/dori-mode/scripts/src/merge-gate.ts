@@ -1,7 +1,7 @@
 import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
-import { checkReviewers, familyOf, reviewers } from "./challenge.ts";
+import { checkReviewers, familyOf, reviewers } from "./reviewer-models.ts";
 import { runWithPrompt } from "./config.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { parseSignal, splitDone } from "./done-signals.ts";
@@ -19,7 +19,7 @@ import { holdHead, prDiff } from "./merge-gate-head.ts";
 // a clean checkout at that head) stands in for checks, and a PR that has GitHub checks or an auto-merge request is
 // refused as unsupported (MERGE_REFUSED unsupported:checks / unsupported:workflows / unsupported:queue, merge-gate-head.ts).
 // The reviewer is a fresh run (explore.challengeCommand: omo -p, no session, read-only tools) of a reviewers.models id of
-// another family than the lane's model, the same machinery as dori challenge. A review inside the lane's own session
+// another family than the lane's model (reviewer-models.ts). A review inside the lane's own session
 // (omo-native-code-reviewer) leaves its only copy with the lane; this one the CLI runs and records itself.
 
 export class GateRefusal extends Error {}
@@ -325,7 +325,7 @@ export const reviewPr = async (deps: FlowDeps, pr: PrRef, opts: ReviewOptions): 
   const diff = await prDiff(deps, pr, root, sha);
   if (diff.code !== 0) throw new GateRefusal(`REVIEW_REFUSED cannot read the diff of ${pr.id}: ${why(diff)}`);
   await still("after reading the diff");
-  // always another family, --model too: reviewers.allowSameFamily is for dori challenge only
+  // always another family, --model too
   const own = opts.lane?.model ?? deps.config.defaultModel;
   const candidates = reviewers(own, opts.model ? [opts.model] : deps.config.reviewers.models);
   if (!candidates.length) throw new GateRefusal(opts.model ? `REVIEW_REFUSED --model ${opts.model} is of the lane's own family (${familyOf(own)}); pick another family` : `REVIEW_REFUSED no reviewer in reviewers.models is of another family than ${own} (${familyOf(own)})`);

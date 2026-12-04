@@ -8,13 +8,13 @@ import { homeSelectors } from "./home-env.ts";
 import { type LaunchInput, LaunchError } from "./launch-types.ts";
 import { footer } from "./launch-footer.ts";
 import { intentFields } from "./launch-state.ts";
-import { pastSignals, treeContext, withoutLessons, repoLessons } from "./launch-context.ts";
+import { withoutLessons, repoLessons } from "./launch-context.ts";
 import { leadModel } from "./lane-model.ts";
 
 const draftLane = (deps: FlowDeps, input: LaunchInput): Lane => ({
   ...(input.noThread?.trim() ? { noThread: input.noThread.trim() } : {}),
   ...(input.whyNew?.trim() ? { whyNew: input.whyNew.trim() } : {}),
-  // the brief as an absolute path: the audit, intent-check and freshness read it from another directory than the lead's
+  // the brief as an absolute path: the audit and freshness read it from another directory than the lead's
   key: input.key, title: input.title, thread: input.thread ?? "none", brief: resolve(input.brief), done: input.done, cwd: input.cwd ?? deps.config.defaultCwd, model: input.model ?? leadModel(deps.config) ?? deps.config.defaultModel,
   ...(input.model ? { modelPinned: true } : {}),
   ...(input.tags?.length ? { tags: input.tags } : {}), ...intentFields(input), openedAt: iso(deps.clock),
@@ -28,8 +28,7 @@ export type Rendered = {
   readonly lines: readonly string[];
 };
 
-// The brief as the lane will read it: the lead's text as written, then the repo's lessons, Past signals, the hypothesis tree,
-// and the footer. Nothing of the directive ledger and no step block goes in (owner Q738, 2026-12-04: what a lane must keep
+// The brief as the lane will read it: the lead's text as written, then the repo's lessons and the footer. Nothing of the directive ledger and no step block goes in (owner Q738, 2026-12-04: what a lane must keep
 // is held by checks in the code, not by brief text).
 export const renderBrief = async (deps: FlowDeps, input: LaunchInput): Promise<Rendered> => {
   const briefFile = Bun.file(input.brief);
@@ -38,8 +37,6 @@ export const renderBrief = async (deps: FlowDeps, input: LaunchInput): Promise<R
   // anew; text added after the footer since (backlog's read-only rule, an owner's answer) stays as it is
   const lead = withoutLessons(await briefFile.text()).replace(/\s*$/, "");
   const draft = draftLane(deps, input);
-  const past = await pastSignals(deps, input, draft.cwd ?? deps.config.defaultCwd);
-  const tree = await treeContext(deps, draft);
   const lessons = repoLessons(deps, draft.cwd ?? deps.config.defaultCwd, lead);
   const instance = { config: resolve(configPath()), stateDir: resolve(deps.config.stateDir) };
   // https://github.com/sisyphuslabs/dori-superagent/pull/284: bind terminal-lane reports only for an explicit lead placement.
@@ -48,7 +45,7 @@ export const renderBrief = async (deps: FlowDeps, input: LaunchInput): Promise<R
   const selectors = sendTo ? homeSelectors(deps.config) : undefined;
   const leadSelectors = selectors ? { config: selectors.DORI_CONFIG, stateDir: selectors.DORI_STATE_DIR } : undefined;
   const envFile = selectors && process.env["DORI_ENV_FILE"] ? selectors.DORI_ENV_FILE : undefined;
-  return { draft, lines: lessons.warnings, text: `${lead}\n${lessons.section ? `${lessons.section}\n` : ""}${past ? `${past}\n` : ""}${tree ? `${tree}\n` : ""}${footer(draft, deps.config.leadPane, deps.config.backend, Object.keys(deps.config.mergeGate.repos), { ...instance, ...(sendTo && leadSelectors ? { sendTo, lead: leadSelectors } : {}), ...(envFile ? { envFile } : {}) })}` };
+  return { draft, lines: lessons.warnings, text: `${lead}\n${lessons.section ? `${lessons.section}\n` : ""}${footer(draft, deps.config.leadPane, deps.config.backend, Object.keys(deps.config.mergeGate.repos), { ...instance, ...(sendTo && leadSelectors ? { sendTo, lead: leadSelectors } : {}), ...(envFile ? { envFile } : {}) })}` };
 };
 
 // The first lines of the lead's brief (headings and blank lines left out), for the thread's first message.
@@ -66,5 +63,3 @@ export const laneStartText = (template: string, lane: Lane, brief: string): stri
   return text.length > 1900 ? `${text.slice(0, 1899)}…` : text;
 };
 
-export const goalWarning = (input: LaunchInput): string | undefined =>
-  input.goal?.trim() ? undefined : `LAUNCH_NO_GOAL ${input.key}: no --goal "<the owner's words>"; dori intent-check cannot compare the lane's direction with what the owner asked`;

@@ -3,7 +3,6 @@ import { laneLimits } from "./supervision.ts";
 import { appendRollover, holdTyped, outcomeLine, pendingStuck, readRollovers } from "./rollover.ts";
 import { claimDone, closeLane, closeLessons, GoalUnverifiedError, objectDone, pauseLane, resumeLane, typeIntoPane } from "./done-flow.ts";
 import { plainSummaryProblem } from "./close-summary.ts";
-import { challengeMissing } from "./challenge.ts";
 import { gateMissing } from "./merge-gate.ts";
 import { realClock } from "./run.ts";
 import type { Command } from "./cli-context.ts";
@@ -29,8 +28,6 @@ const typeCommand: Command = async (context) => {
 const claimDoneCommand: Command = async (context) => {
   const { lane, key, deps, opt, postable, config, flags, evidence, postedId } = context;
   const l = await lane(key);
-  const missing = challengeMissing(l);
-  if (missing) die(missing, 5);
   const ungated = await gateMissing(deps, l.done);
   if (ungated.length) die(ungated.join("\n"), 5);
   const summary = opt("summary");

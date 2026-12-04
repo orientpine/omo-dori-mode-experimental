@@ -33,7 +33,6 @@ import { iso, openingRuntime, type Runner } from "./run.ts";
 import { AGENT, descendants, ended, type Proc, sessionDirFor } from "./session-id.ts";
 import { commandExecutable } from "./executable.ts";
 import { appendRollover, type OwnerMessage, ownerMessagesFor, approvalProblem, autoReason, type Blocked, clearQuiet, COMMITTED, contextK, decidedBy, heldTyped, inboxMessages, LEAD_PREFIX, lastProposal, leadLines, limitsFor, ownerRolloverText, readRollovers, reportToOwner, rolloverCause, type RolloverEntry, type RolloverRequest, type Said, sessionFile, sessionFixes, filledApproval, measuredSignal, type Signals, sessionSignals, setQuiet, type Sizes, sizePct, type Step, type Supplement, takeAutoGrant, userLines } from "./rollover.ts";
-import { stuckTop } from "./explore.ts";
 import { bulletsIn, covered, flat, type Missing, missingHeadings, quoted, quotesIn, section, wholeBullet } from "./restatement.ts";
 import { watchLog } from "./watch-log.ts";
 import { type WorklogFacts, worklogFacts, worklogSection } from "./worklog-notes.ts";
@@ -731,7 +730,7 @@ const attempt = async (deps: LaneHandoverDeps, key: string, here: string, opts: 
     }
   }
   // the signal of a lead's approval is the one measured for this session, read from the records (owner Q475)
-  const filled = filledApproval(opts.approvedBy, measuredSignal({ pane: lane.pane, stuck: stuckTop(lane), due: lane.rolloverDue, proposal: lastProposal(readRollovers(config.stateDir), key) }));
+  const filled = filledApproval(opts.approvedBy, measuredSignal({ pane: lane.pane, due: lane.rolloverDue, proposal: lastProposal(readRollovers(config.stateDir), key) }));
   if (filled) {
     emit(`HANDOVER_APPROVAL_FILLED ${key}: ${JSON.stringify(filled)} (the signal read from the records)`);
     opts = { ...opts, approvedBy: filled };
@@ -861,9 +860,8 @@ const attempt = async (deps: LaneHandoverDeps, key: string, here: string, opts: 
   if (blocked) emit(`HANDOVER_REFUSED ${key}: ${blockedWhy}`);
   else if (blockers.length) emit(`HANDOVER_FORCED ${key}: ${blockers.join("; ")}`);
   if (real !== old.path) emit(`HANDOVER_CWD_SYMLINK ${key}: the lane runs from ${old.path}, a symlink to ${real}; the new session opens in ${real}`);
-  const stuck = stuckTop(lane);
   const blockedTurns = compactionStuckOn(screen);
-  const signals: Signals = { ...(shown.contextPct !== undefined ? { contextPct: shown.contextPct } : {}), ...sessionSignals(sessionDir, session, now), ...(stuck ? { stuck } : {}), ...(blockedTurns ? { compactionStuck: blockedTurns } : {}) };
+  const signals: Signals = { ...(shown.contextPct !== undefined ? { contextPct: shown.contextPct } : {}), ...sessionSignals(sessionDir, session, now), ...(blockedTurns ? { compactionStuck: blockedTurns } : {}) };
   const laneNote = [ready?.note ?? "", opts.note ? readFileSync(opts.note, "utf8") : ""].filter((t) => t.trim()).join("\n\n");
   const since = lane.history?.findLast((h) => h.note.startsWith("pane moved "))?.at ?? lane.openedAt;
   const leadWords = leadLines(userLines(oldLog), Date.parse(since) || 0);

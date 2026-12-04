@@ -2,7 +2,6 @@ import { afterEach, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { readLeadRelays } from "../src/auto-signals.ts";
 import { leadLines, userLines } from "../src/rollover.ts";
 import { withState } from "./fakes.ts";
 
@@ -39,7 +38,3 @@ test("the lead's [LEAD] lines hc tagged with its sender are the lead's instructi
   ]);
 });
 
-test("the lead relays read for the directive audit and the intent check include the hc-tagged ones", async () => {
-  const got = (await readLeadRelays([oldLog()], Date.parse("2026-11-26T01:47:46Z"))).map((r) => r.text);
-  expect(got).toEqual(['[LEAD] h3-scene-chain 새 세션: 형(1576742225528758376): "장면은 한 줄로"\n둘째 줄', "[LEAD] h3-scene-chain: typed through herdr, no tag", "[LEAD] your work thread has had no update for 15 min", "[LEAD] h3-scene-chain: strip only the outer </hc> tag; keep the rest"]);
-});

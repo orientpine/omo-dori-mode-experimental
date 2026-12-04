@@ -10,9 +10,7 @@ import { closeDueFrozen, readFrozen } from "../src/frozen.ts";
 import { ackHandover, manifestPath } from "../src/handover.ts";
 import { compactionStuckOn, type LaneFacts, laneHandover, type LaneHandoverDeps, type LaneHandoverOptions, markReady, missingFrom, pendingFile, readyFile, statusLine, trainingMark, waitingRequest } from "../src/lane-handover.ts";
 import { appendRollover, approvalProblem, AUTO_GRANT_MS, filledApproval, measuredSignal, mintAutoGrant, takeAutoGrant, compactionScan, holdTyped, inboxMessages, compactionsIn, crossed, ownerRolloverText, peerStuckLines, quietReason, readRollovers, rolloverCause, rolloverStats, sessionSignals } from "../src/rollover.ts";
-import { stuckTop, stuckView } from "../src/explore.ts";
 import { Worklog } from "../src/worklog.ts";
-import { recordFix } from "../src/same-fix.ts";
 import { QuestionStore } from "../src/messenger/discord-cards.ts";
 import type { Lane } from "../src/registry.ts";
 import type { Proc } from "../src/session-id.ts";
@@ -563,31 +561,6 @@ test("a lane told not done keeps working and is moved like a working one; it get
   expect(sent(w).some((t) => t.includes("no update for"))).toBe(false);
 });
 
-test("a lane's stuck rollover point is rung 4 of the ladder: its STUCK line, not a ROLLOVER_DUE of its own, and the rung goes into the handover log", async () => {
-  // Given
-  const deps = await setup();
-  const fix = (at: string, hypothesis = "lr too high") => ({ at, metric: "loss", hypothesis, via: "report" as const });
-  const quiet = { ...deps, config: { ...deps.config, explore: { ...deps.config.explore, sendResearchToLane: false } } };
-  await recordFix(quiet, "demo", fix("2026-10-11T10:00:00Z"));
-  await recordFix(quiet, "demo", fix("2026-10-11T11:00:00Z", "seed"));
-  await recordFix(quiet, "demo", fix("2026-10-11T11:30:00Z"));
-  const third = await recordFix(quiet, "demo", fix("2026-10-11T12:00:00Z"));
-  await deps.registry.patch("demo", { lastReplyAt: deps.clock.now() });
-  // When
-  const due = await freshnessTick(deps, "/home/test", { signals: async () => ({ contextPct: 99, compactions: 99, ageH: 999 }) });
-  const top = stuckTop(await readLane(deps));
-  ready(deps, [15]);
-  const r = await laneHandover(deps, "demo", "aoe_lead_x", OK);
-  // Then
-  expect(third.notes[0]).toContain('"loss" rung 4 (tagged 4, inferred 0, hypotheses 2, fixated)');
-  expect(due.filter((a) => a.kind === "rollover_due")).toEqual([]);
-  expect(top).toEqual({ metric: "loss", n: 4, rung: 4 });
-  expect(r.code).toBe(0);
-  // the new session starts its own ladder
-  expect(stuckTop(await readLane(deps))).toBeUndefined();
-  expect(readRollovers(state.dir)[0]).toMatchObject({ kind: "rollover", signals: { stuck: { metric: "loss", n: 4, rung: 4 } } });
-});
-
 test("refuses without the owner's approval and opens nothing; --dry-run needs none", async () => {
   // Given
   const deps = await setup();
@@ -724,21 +697,6 @@ test("a threshold is crossed at its value, not just above it, and 0 turns it off
   expect(crossed({ contextPct: 100, compactions: 99, ageH: 999 }, { contextPct: 0, compactions: 0, ageH: 0 })).toEqual([]);
   expect(crossed({}, limits)).toEqual([]);
   expect(crossed({ repeats: 9 }, limits)).toEqual([]);
-});
-
-test("the tagged half of the stuck count counts the lane's current session only, the way fix-attempt counts them", () => {
-  // Given
-  const fix = (at: string, hypothesis: string, via: "report" | "lead" = "report") => ({ at, metric: "loss", hypothesis, via });
-  const moved = { ...lane(), history: [{ at: "2026-10-11T12:00:00Z", status: "working" as const, note: `pane moved aoe_old_1 -> ${OLD} (dori handover --lane)` }] };
-  const cfg = { stuck: { hypothesesAt: 2, researchAt: 3, fixatedAfter: 3, rereadText: "" }, autoSignals: { aliases: {} } } as never;
-  const view = (l: Lane) => stuckView(l, "loss", cfg);
-  // When / Then
-  expect(view({ ...lane(), fixes: [fix("2026-10-11T10:00:00Z", "lr"), fix("2026-10-11T11:00:00Z", "lr"), fix("2026-10-11T11:30:00Z", "lr"), fix("2026-10-11T11:40:00Z", "seed")] })).toMatchObject({ tagged: 4, hypotheses: 2, fixated: true });
-  expect(view({ ...moved, fixes: [fix("2026-10-11T10:00:00Z", "lr"), fix("2026-10-11T11:00:00Z", "lr"), fix("2026-10-11T13:00:00Z", "lr")] })).toMatchObject({ tagged: 1, fixated: false });
-  expect(view({ ...lane(), fixes: [fix("2026-10-11T10:00:00Z", "lr", "lead"), fix("2026-10-11T10:05:00Z", "lr")] }).tagged).toBe(1);
-  // a fix marked improved (the one before it moved the metric) starts that metric's count again
-  expect(view({ ...lane(), fixes: [fix("2026-10-11T10:00:00Z", "lr"), fix("2026-10-11T11:00:00Z", "lr"), { ...fix("2026-10-11T11:30:00Z", "lr"), improved: true }] })).toMatchObject({ tagged: 1, fixated: false });
-  expect(view(lane()).n).toBe(0);
 });
 
 test("an approval is an answered rollover card for this lane's current session, a Discord message link, or auto only with the key on", () => {
@@ -2372,7 +2330,7 @@ test("freshness starts with one line that says whether rollovers start by themse
   const h = defaultConfig("/home/test").handover;
   expect(autoReadyLine(h)).toBe("ROLLOVER_AUTO_OFF lanes off, lead off; rollovers wait for the lead's decision");
   expect(autoReadyLine({ ...h, autoRolloverLanes: true, autoRolloverLead: true, laneContextPct: 80, laneCompactions: 4, laneAgeH: 24, leadContextPct: 80, leadCompactions: 4, leadAgeH: 48 })).toBe(
-    "ROLLOVER_AUTO_READY lanes on (context >= 80%, compactions >= 4, age >= 24 h, stuck rung 4), lead on (context >= 80%, compactions >= 4, age >= 48 h); a lane moves at its idle moment (waits up to 20 min), a busy lane is asked for a safe point first, a failed move is retried after 30 min (doubling), with no last try; the owner is told after each move",
+    "ROLLOVER_AUTO_READY lanes on (context >= 80%, compactions >= 4, age >= 24 h), lead on (context >= 80%, compactions >= 4, age >= 48 h); a lane moves at its idle moment (waits up to 20 min), a busy lane is asked for a safe point first, a failed move is retried after 30 min (doubling), with no last try; the owner is told after each move",
   );
   expect(autoReadyLine({ ...h, autoRolloverLead: true })).toBe("ROLLOVER_AUTO_READY lanes off, lead on (no threshold set); a lane moves at its idle moment (waits up to 20 min), a busy lane is asked for a safe point first, a failed move is retried after 30 min (doubling), with no last try; the owner is told after each move");
 });
@@ -2868,13 +2826,11 @@ test("review 320 round 3: a request that keeps coming back busy past readyMin is
   expect(sent(w).filter((x) => x.startsWith("[DORI] demo: the handover you asked for") && x.includes("stayed busy"))).toHaveLength(1);
 });
 
-test("a lead's approval without a signal gets the measured one from the records: the stuck rung, the crossed threshold, the last proposal; nothing measured, nothing filled", () => {
+test("a lead's approval without a signal gets the measured one from the records: the crossed threshold, the last proposal; nothing measured, nothing filled", () => {
   // Given: 17 of 81 refusals were the approval's wording (no signal word 9), each typed again within a minute
-  const stuck = { metric: "dori review #318", n: 3, rung: 4 };
   const due = { pane: OLD, at: "2026-10-11T16:00:00Z", crossed: ["context after compaction 310k >= 300k"] };
   const proposal = { kind: "proposal" as const, who: "lane" as const, at: "2026-10-11T16:10:00Z", key: "demo", pane: OLD, signals: {}, crossed: ["compactions 3 >= 3"], blockers: "" };
   // When / Then
-  expect(measuredSignal({ pane: OLD, stuck })).toBe("STUCK rung 4 on dori review #318 (3 failed attempts)");
   expect(measuredSignal({ pane: OLD, due })).toBe("context after compaction 310k >= 300k");
   expect(measuredSignal({ pane: OLD, proposal })).toBe("compactions 3 >= 3");
   // a threshold or proposal of another session is not this one's
@@ -3076,4 +3032,3 @@ test("a run started again for a request the lead has since replaced leaves befor
   expect(rolloverRows()).toHaveLength(rows);
   expect(waitingRequest(readRollovers(state.dir), "demo", OLD)?.at).toBe(b);
 });
-

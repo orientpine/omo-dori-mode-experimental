@@ -2,11 +2,10 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { laneSessionFiles } from "../src/auto-signals.ts";
 import { defaultConfig } from "../src/config.ts";
-import { logSources, readLaneLogs } from "../src/lane-signals.ts";
 import { leadSessionFiles, leadSessionIds } from "../src/lead-sessions.ts";
 import type { Lane } from "../src/registry.ts";
+import { laneSessionFiles } from "../src/skill-check.ts";
 import { withState } from "./fakes.ts";
 
 let state: ReturnType<typeof withState>;
@@ -53,7 +52,6 @@ test.each([
 
   // When: the readers scan the same mixed folder.
   const files = leadSessionFiles(dir, state.dir);
-  const logs = (await readLaneLogs([lane], logSources(config))).get(lane.key);
   const repeatFiles = laneSessionFiles(config, lane);
 
   // Then: each reader uses the same identities.
@@ -61,8 +59,6 @@ test.each([
   expect([...leadSessionIds(state.dir)].sort()).toEqual([...ids]);
   expect(files.sort()).toEqual(expected);
   expect(repeatFiles.sort()).toEqual(expected);
-  expect(logs?.sends).toBe(expected.length);
-  expect(logs?.mentions.filter((m) => m.via === "report")).toHaveLength(expected.length);
 });
 
 test("lead selection ignores incomplete records and keeps the lane's own files", () => {
@@ -80,7 +76,7 @@ test("lead selection ignores incomplete records and keeps the lane's own files",
   for (const id of [OLD, OTHER]) writeFileSync(join(leadDir, fileName(id)), "");
   writeFileSync(join(own, fileName(OTHER)), "");
 
-  // When: auto-signals combines its own files with the filtered lead files.
+  // When: skill-check combines its own files with the filtered lead files.
   const files = laneSessionFiles(config, lane);
 
   // Then: the unrelated file is admitted only from the lane's own folder.

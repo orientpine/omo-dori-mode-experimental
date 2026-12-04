@@ -4,7 +4,6 @@ import { join } from "node:path";
 
 import { closeLane } from "../src/done-flow.ts";
 import { footer, LaunchError, setDone } from "../src/launch.ts";
-import { formatLane, laneSignals } from "../src/lane-signals.ts";
 import { type Lane, statusOf } from "../src/registry.ts";
 import { depsFor, fakeClock, newWorld, sent, withState, type World } from "./fakes.ts";
 
@@ -43,7 +42,6 @@ test("a changed Done line is read now, recorded with the old one, logged, writte
   expect(brief).not.toContain(`- Done = ${OLD}.`);
   expect(sent(world).some((t) => t.startsWith("[LEAD] Done line changed for demo-lane"))).toBe(true);
   expect(lines).toContain("LANE_TOLD w:p1");
-  expect(formatLane(laneSignals(after, undefined, deps().config)).join("\n")).toContain("Done changed 01-01 12:00 (live when set): plan changed: the work landed in PR 1");
   const closed = await closeLane(deps(), after, "x");
   expect(closed.closed).toBe(true);
   expect(statusOf((await deps().registry.read("demo-lane")) as Lane)).toBe("closed");
