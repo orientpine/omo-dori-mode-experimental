@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 
 import { liveSessions, sessionFor } from "./aoe.ts";
 import { sessionFile } from "./background.ts";
+import { currentTranscript } from "./current-transcript.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { sendVerified } from "./panes.ts";
 import { statusOf } from "./registry.ts";
@@ -18,7 +19,6 @@ const cutTail = (text: string, bytes: number): string => {
   const cut = text.slice(-bytes);
   return cut.slice(cut.indexOf("\n") + 1);
 };
-const tailOf = (path: string, bytes: number): string => cutTail(readFileSync(path, "utf8"), bytes);
 
 // The lead's model replies, oldest first: an assistant message, with its error when the call failed.
 export const leadReplies = (transcript: string): LeadReply[] => {
@@ -96,9 +96,11 @@ export const limitResumeTick = async (deps: FlowDeps): Promise<string[]> => {
     if (!t.cwd || !sessionFor(sessions, t.pane)) continue;
     let replies: LeadReply[];
     try {
-      const file = await sessionFile(deps.run, deps.config.sessionsDir, t.pane, t.cwd, table);
+      // the session the agent runs now: argv and its surviving children still name the old one after a /clear, so the
+      // pane's recorded session and the newest log of its title decide (current-transcript.ts), as the lead's replies are read
+      const file = await sessionFile(deps.run, deps.config.sessionsDir, t.pane, t.cwd, table, deps.config.stateDir);
       if (!file) continue;
-      replies = leadReplies(tailOf(file.path, TAIL_BYTES));
+      replies = leadReplies(cutTail(currentTranscript(file, sessionFor(sessions, t.pane)?.title ?? ""), TAIL_BYTES));
     } catch (e) {
       out.push(`LANE_WATCH_WARN limit resume check ${t.key}: ${String(e).slice(0, 160)}`);
       continue;
