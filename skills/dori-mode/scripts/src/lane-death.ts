@@ -9,7 +9,7 @@ import { herdrAgentPid, isHerdrPane } from "./herdr.ts";
 import { isHcPane } from "./hc-pane.ts";
 import { reviveGoneLane } from "./lane-revive.ts";
 import { type Hold, holdOf, readStat } from "./job-control.ts";
-import { leadResumeNoticeTick, leadResumeTick, leadSignal, type LeadResumeIO } from "./lead-resume.ts";
+import { leadResumeTick, leadSignal, type LeadResumeIO } from "./lead-resume.ts";
 import { procTable, topAgent } from "./session-id.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { submitToPane } from "./panes.ts";
@@ -89,7 +89,6 @@ export const laneSuspendTick = async (deps: FlowDeps, io: SuspendIO = suspendIO(
   const lanes = (await deps.registry.open()).filter((l) => l.pane && l.pane !== lead && !ignorePanes.includes(l.pane) && statusOf(l) !== "paused");
   const targets = [...(lead ? [{ who: "lead" as const, key: "lead", pane: lead }] : []), ...lanes.map((l) => ({ who: "lane" as const, key: l.key, pane: l.pane as string }))];
   for (const t of targets) {
-    if (t.who === "lead") out.push(...(await leadResumeNoticeTick(deps, t.pane)));
     const off = (): boolean => frozenPanes(stateDir).includes(t.pane) || handoverRunning(stateDir, t.who, t.key, alive);
     if (off()) {
       seenHeld.delete(t.pane);

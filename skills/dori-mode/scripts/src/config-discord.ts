@@ -30,17 +30,6 @@ export type DiscordWords = {
   readonly leadPausedText: string;
   readonly leadRepeatText: string;
   readonly leadCompactionStuckText: string;
-  // the owner's line from dori watch when the lead's model calls fail while his message waits (lead-limit.ts):
-  // leadLimitText names the retry time the error gives ({until}, discord.timeZone), leadLimitNoTimeText the error
-  // ({reason}) when it gives none; leadBackText goes to the same place once a reply works again
-  readonly leadLimitText: string;
-  readonly leadLimitNoTimeText: string;
-  readonly leadBackText: string;
-  // the owner's line when dori watch starts a lead that was down (lead-down.ts; {since}: when it went down, discord.timeZone)
-  readonly leadDownText: string;
-  // the owner's line when dori watch brought a stopped lead back, or could not ({reason}) (lead-resume.ts)
-  readonly leadResumedText: string;
-  readonly leadResumeFailText: string;
   // minutes a done (✅) thread in DORI_DISCORD_CHANNEL stays quiet before freshness archives it (0: never; a thread an open
   // lane, an open card or a pending rename holds is left open)
   readonly autoArchiveMin: number;
@@ -82,12 +71,6 @@ export const defaultDiscordWords: DiscordWords = {
   leadPausedText: "omo paused the lead {pane} after {turns} turns on its own ({reason}, since {since}). Other Dori: type one short check message into {pane}; do not stop it.",
   leadRepeatText: "The lead {pane} is still on its own ({turns} turns). A check was already asked for {min} min ago ({at}): send no new message.",
   leadCompactionStuckText: "The lead {pane} answers every message with \"compaction did not complete\" ({turns} times on its screen, due since {since}) and was not moved to a new session: {reason}. Other Dori: tell your lead; this lead needs dori handover to a new session on its host.",
-  leadLimitText: "I can't answer right now: my model is at its usage limit until about {until}. I'll read your messages then.",
-  leadLimitNoTimeText: "I can't answer right now: my model calls fail ({reason}). I'll read your messages once they work again.",
-  leadBackText: "My model works again; reading your messages now.",
-  leadDownText: "My session went down at {since}; I'm starting it again in the same conversation and will answer in a few minutes.",
-  leadResumedText: "My session had stopped; it runs again and I'm reading your messages now.",
-  leadResumeFailText: "My session has stopped and I could not start it again ({reason}). Your messages wait until it runs.",
   autoArchiveMin: 30,
   working: "working",
   waiting: "waiting",

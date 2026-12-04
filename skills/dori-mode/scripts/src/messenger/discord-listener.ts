@@ -1,5 +1,5 @@
 import { appendInboxRow, inboxRows } from "../inbox-append.ts";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import type { DiscordWords } from "../config.ts";
@@ -157,8 +157,7 @@ const pairNote = (id: string): string => `the owner wrote in the pair channel wi
 
 // dori eyes off <message id | link>: the lead read an owner message that is not its own and will not answer it (owner
 // 2026-11-03 09:58 KST): only this bot's reaction comes off (@me), in the link's channel, else the one whose eyes.json entry
-// tracks the id, else fallbackChannel. eyes.json is only read (the listener owns it and drops the id at its next sweep);
-// the id goes into eyes-off.jsonl beside it, so LEAD_OWNER_WAITING no longer counts it (owner-waiting.ts EYES_OFF_FILE).
+// tracks the id, else fallbackChannel. eyes.json is only read (the listener owns it and drops the id at its next sweep).
 export async function eyesOff(dc: Discord, eyesFile: string, ref: string, fallbackChannel: string): Promise<string> {
   const link = [...ref.matchAll(MESSAGE_LINK)][0];
   const id = link?.[2] ?? (/^\d{15,}$/.test(ref.trim()) ? ref.trim() : "");
@@ -167,7 +166,6 @@ export async function eyesOff(dc: Discord, eyesFile: string, ref: string, fallba
   const channel = link?.[1] ?? Object.keys(eyes).find((ch) => eyes[ch]?.includes(id)) ?? fallbackChannel;
   if (!channel) throw new Error(`eyes off: ${id} is not in ${eyesFile} and no pair channel is set; give its link`);
   await dc.unreact(channel, id, EYES);
-  appendFileSync(join(dirname(eyesFile), "eyes-off.jsonl"), `${JSON.stringify({ ts: new Date().toISOString(), channel, id })}\n`);
   return `EYES_OFF ${channel} ${id}`;
 }
 

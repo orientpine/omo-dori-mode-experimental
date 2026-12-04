@@ -2,13 +2,12 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { watchTick } from "../src/done-flow.ts";
 import { QuestionStore } from "../src/messenger/discord-cards.ts";
-import { readAnswerHistory } from "../src/missed-answers.ts";
-import { sessionDirFor } from "../src/session-id.ts";
+import { readAnswerHistory, reconcileRows } from "../src/missed-answers.ts";
+import { procTable, sessionDirFor } from "../src/session-id.ts";
 import { depsFor, fakeClock, newWorld, withState } from "./fakes.ts";
 
-test.each(["committed", "chain", "wrong-pane", "wrong-id", "wrong-cwd", "wrong-target", "rolled-back"])("card delivery then %s handover and old pane removal survives the first watcher tick", async (kind) => {
+test.each(["committed", "chain", "wrong-pane", "wrong-id", "wrong-cwd", "wrong-target", "rolled-back"])("card delivery then %s handover and old pane removal survives the first answer reconciliation", async (kind) => {
   const state = withState(), at = Date.parse("2026-01-01T12:00:00Z"), min = 60_000, iso = (t: number) => new Date(t).toISOString();
   const old = "11111111-1111-1111-1111-111111111111", current = "22222222-2222-2222-2222-222222222222", middle = "33333333-3333-3333-3333-333333333333";
   const oldPane = "aoe_Old_11111111", pane = "aoe_Dori_22222222", cwd = "/repo/dori", owner = "100000000000000001";
@@ -44,14 +43,13 @@ test.each(["committed", "chain", "wrong-pane", "wrong-id", "wrong-cwd", "wrong-t
   world.ps = `10 1 /bin/bash\n11 10 /x/senpi/dist/bundle/cli.js --session-id ${current}\n`;
   world.agentStart = iso(at + 3 * min);
   world.screen = "❯ \n Claude │ pool\n(OmO) mem:repo just now ◉ watching inbox";
-  const inbox = join(state.dir, "inbox.jsonl");
-  writeFileSync(inbox, [delivered, pending].map((row) => JSON.stringify(row)).join("\n"));
-  const deps = { ...depsFor(world, fakeClock(at + 20 * min), state.dir, { backend: "aoe", leadPane: pane, sessionsDir, leadInboxMin: 0 }), readGoal: async () => ({ status: "active" }), ownerInbox: { path: inbox, ownerId: owner, ownerChannel: "C" }, answeredCards: () => store.all(), answerHistory: () => readAnswerHistory(store.answersFile) };
+  const deps = { ...depsFor(world, fakeClock(at + 20 * min), state.dir, { backend: "aoe", leadPane: pane, sessionsDir }), answeredCards: () => store.all(), answerHistory: () => readAnswerHistory(store.answersFile) };
   try {
     expect(existsSync(join(state.dir, "lead-answered.json"))).toBe(false);
     expect(await deps.registry.list()).toEqual([]);
     const good = kind === "committed" || kind === "chain";
-    expect(await watchTick(deps)).toEqual([`LEAD_OWNER_WAITING ${pane} ${good ? 1 : 2} owner message(s), oldest ${good ? pending.ts : delivered.ts} (${good ? 18 : 19} min); woke the lead (SUBMITTED)`]);
+    const rows = [delivered, pending].map((r) => ({ ...r, at: Date.parse(r.ts), channel: r.channel_id }));
+    expect((await reconcileRows({ rows, cards: store.all(), lead: { pane, path: currentPath, title: "Dori" }, sessions: world.aoe, table: await procTable(deps.run), deps })).waiting).toEqual(good ? rows.slice(1) : rows);
     expect(existsSync(join(state.dir, "lead-answered.json")) ? JSON.parse(readFileSync(join(state.dir, "lead-answered.json"), "utf8")) : []).toEqual(good ? [delivered.id] : []);
   } finally { state.done(); }
 });

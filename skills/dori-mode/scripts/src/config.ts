@@ -45,6 +45,9 @@ export const migrateOldKeys = (input: Raw): { readonly raw: Raw; readonly warnin
   const drop = (from: string, key: string, why: string): void => {
     if (take(from, key) !== undefined) warnings.push(`CONFIG_OLD_KEY ${from}.${key} is no longer read: ${why}; remove it from the config`);
   };
+  const removedLeadAlerts = "the lead wake and owner alerts were removed (owner Q740)";
+  for (const key of ["leadWakeMin", "leadInboxMin"]) if (Object.hasOwn(raw, key)) { delete raw[key]; warnings.push(`CONFIG_OLD_KEY ${key} is no longer read: ${removedLeadAlerts}; remove it from the config`); }
+  for (const key of ["leadLimitText", "leadLimitNoTimeText", "leadBackText", "leadDownText", "leadResumedText", "leadResumeFailText"]) drop("discord", key, removedLeadAlerts);
   const userReviewers = "models" in (input["reviewers"] ?? {});
   drop("handover", "laneRepeats", "the stuck ladder, dori tree, challenge, fork-explore, research and intent-check were removed (owner Q740)");
   drop("discord", "doneText", "a close posts the lane's own summary for the owner (dori claim-done --summary), and nothing without one");

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,8 +10,6 @@ import { hcStaleBlock, isHcPane } from "./hc-pane.ts";
 import { herdrLeadSession, readHerdrSessions, reviveHerdr } from "./herdr-sessions.ts";
 import { sendVerified } from "./panes.ts";
 import { findLead } from "./lead.ts";
-import { clock, ownerRows, placeOf, tailOf } from "./lead-limit.ts";
-import { waitingOwnerRows } from "./owner-waiting.ts";
 import type { Runner } from "./run.ts";
 
 // The lead died and nothing started it again (2026-10-22 18:23-18:50 KST): a lane's QA cleanup ran
@@ -23,7 +21,6 @@ import type { Runner } from "./run.ts";
 // - LEAD_REVIVE_STARTED after it stayed down leadReviveMin minutes: self-restart.sh --start in its own transient user unit
 //   (KillMode=none, so a tmux server it starts outlives the unit and a restart of dori-lanes), which resumes the same
 //   conversation through aoe and types revivedText; again every REVIVE_EVERY_MS while still down, at most REVIVE_MAX times.
-//   The first one also posts discord.leadDownText as this Dori's bot where the owner last wrote (no model).
 // - LEAD_UP when the session is back.
 // Only the lead now is checked: watchTick hands every check the leadPane the config names on that pass (2026-11-11:
 // LEAD_REVIVE_WARN w1:p37 ... herdr has no such pane every ten minutes after ZzangDori's handover w1:p37 -> w1:p4C, from a
@@ -32,12 +29,10 @@ import type { Runner } from "./run.ts";
 const REVIVE_EVERY_MS = 10 * 60_000;
 const RECORD_EVERY_MS = 10 * 60_000;
 const REVIVE_MAX = 3;
-const DAY_MS = 24 * 60 * 60_000;
-const INBOX_TAIL_BYTES = 512 * 1024;
 
 export const REVIVE_SCRIPT = fileURLToPath(new URL("../../setups/discord-aoe/self-restart.sh", import.meta.url));
 
-type DownMark = { readonly pane: string; readonly since: string; readonly revives: number; readonly lastReviveAt?: string; readonly notice?: string; readonly gaveUp?: boolean };
+type DownMark = { readonly pane: string; readonly since: string; readonly revives: number; readonly lastReviveAt?: string; readonly gaveUp?: boolean };
 
 const markPath = (deps: FlowDeps): string => join(deps.config.stateDir, "lead-down.json");
 const readMark = (deps: FlowDeps, pane: string): DownMark | undefined => {
@@ -70,6 +65,9 @@ const staleBlockNotice = async (deps: FlowDeps, pane: string, now: number): Prom
   return [`LEAD_STALE_BLOCKED ${pane} hc has said blocked since ${new Date(since).toISOString()} but omo's idle input box is on screen and no dialog: the owner's phone shows Needs you with nothing to answer. dori type still gets through; the status clears only when the lead restarts in the same conversation while idle (ask Soodori in #dori-pair)`];
 };
 
+const clock = (deps: FlowDeps, at: number): string =>
+  new Date(at).toLocaleTimeString(deps.config.discord.locale, { timeZone: deps.config.discord.timeZone, hour: "2-digit", minute: "2-digit", hour12: false });
+
 export const revivedText = (since: string, what = "tmux session"): string =>
   `[DORI] LEAD_REVIVED: your session was down since ${since} (its ${what} was gone) and dori watch started it again in the same conversation. Read the owner's messages in the inbox since then and answer him.`;
 
@@ -101,8 +99,7 @@ export const leadDownTick = async (deps: FlowDeps, env: Readonly<Record<string, 
   const now = deps.clock.now();
   if (await leadAlive(deps.run, pane)) {
     // a herdr lead's conversation and model are kept for its revive and its lanes (herdr-sessions.ts), read again at most
-    // every RECORD_EVERY_MS since the model was last read (modelAt: reads that only see the session, as an owner row's
-    // lead-limit check, move at but not the model; no record yet, as after a handover moved the lead: read it now)
+    // every RECORD_EVERY_MS since the model was last read (records without a model are read immediately).
     const recordedAt = Date.parse(readHerdrSessions(deps.config.stateDir)[pane]?.modelAt ?? "");
     if (isHerdrPane(pane) && !(now - recordedAt < RECORD_EVERY_MS)) await herdrLeadSession(deps.run, deps.config, pane, true).catch(() => "");
     const stale = isHcPane(pane) ? await staleBlockNotice(deps, pane, now) : [];
@@ -141,7 +138,6 @@ export const leadDownTick = async (deps: FlowDeps, env: Readonly<Record<string, 
   const [id = "", tmux = pane] = lead.split(" ");
   if (isHerdrPane(tmux)) {
     // the herdr server owns the agent it starts, so no unit of its own is needed (a restart of dori-lanes leaves it)
-    // next itself, so the notice saved below keeps the count
     next = { ...next, revives: next.revives + 1, lastReviveAt: new Date(now).toISOString() };
     save(next);
     const line = await reviveHerdr(deps.run, deps.clock, deps.config, tmux, revivedText(clock(deps, since), "herdr agent"), (p, t) => sendVerified(deps.run, deps.clock, deps.config, p, t));
@@ -153,7 +149,6 @@ export const leadDownTick = async (deps: FlowDeps, env: Readonly<Record<string, 
   } else {
     const unit = `dori-lead-revive-${now}`;
     const started = await deps.run(reviveArgv(unit, id, tmux, revivedText(clock(deps, since)), env));
-    // next itself, so the notice saved below keeps the count
     next = { ...next, revives: next.revives + 1, lastReviveAt: new Date(now).toISOString() };
     save(next);
     if (started.code !== 0) {
@@ -162,16 +157,5 @@ export const leadDownTick = async (deps: FlowDeps, env: Readonly<Record<string, 
     }
     out.push(`LEAD_REVIVE_STARTED ${pane} down since ${next.since}; ${unit} runs self-restart.sh --start ${id} (${next.revives}/${REVIVE_MAX})`);
   }
-  if (next.notice) return out;
-  const inbox = deps.ownerInbox;
-  // where his newest message still waiting on this lead is, as LEAD_OWNER_WAITING picks it (owner-waiting.ts)
-  const tail = inbox && existsSync(inbox.path) ? tailOf(inbox.path, INBOX_TAIL_BYTES) : "";
-  const rows = inbox && tail ? waitingOwnerRows(ownerRows(tail, inbox.ownerId).filter((r) => now - r.at < DAY_MS), tail, inbox.path) : [];
-  const channel = placeOf(rows, inbox?.ownerChannel ?? "");
-  const cannot = !deps.postOwner ? "no bot token" : !channel ? "no owner channel" : "";
-  const text = deps.config.discord.leadDownText.replaceAll("{since}", clock(deps, since));
-  const posted = cannot ? `NOT_POSTED ${cannot}` : await deps.postOwner!(channel, text).then((m) => `POSTED ${channel} ${m}`, (e: unknown) => `NOT_POSTED ${String(e).slice(0, 160)}`);
-  save({ ...next, notice: posted });
-  out.push(`LEAD_DOWN_NOTICE ${pane} ${posted}`);
   return out;
 };

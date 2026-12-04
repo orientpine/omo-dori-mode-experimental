@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { target } from "./aoe.ts";
@@ -6,26 +6,20 @@ import type { FlowDeps } from "./done-flow.ts";
 import { hcRead, isHcPane } from "./hc-pane.ts";
 import { herdrOk, herdrReadAnsi, isHerdrPane } from "./herdr.ts";
 import { holdOf, jobSignal, resumeAgent, type StatOf } from "./job-control.ts";
-import { ownerRows, placeOf, tailOf } from "./lead-limit.ts";
-import { waitingOwnerRows } from "./owner-waiting.ts";
 import { execOf } from "./run.ts";
 import { hcCall } from "./runtime/hc/exec.ts";
 
 // 2026-11-09 02:18Z the lead's omo stopped (T, its shell holding the tty) and stayed so until 07:20Z: LANE_SUSPENDED named it
-// once, the inbox monitor kept waking a process that could not read, and every LEAD_OWNER_WAITING ended NOT_SUBMITTED, so the
-// owner's messages went unanswered for five hours. dori watch now brings the lead back when it names it, and retries each tick:
+// once and the inbox monitor kept waking a process that could not read. dori watch brings it back and retries each tick:
 // - resumeAgent first: a stopped foreground group is continued, a cooked tty gets its raw mode back and a redraw; no key typed;
 // - a job its shell holds needs fg typed in that shell, the one key this watch types into a shell, and only at an empty prompt
 //   (atEmptyPrompt), at most FG_MAX times per stop, because a typed line races whoever else types there (review of #332, round 5);
 // - LEAD_RESUMED <pane> <pid> or LEAD_RESUME_FAIL <pane> <why>, a new line only when the reason changes;
-// - the owner hears one line per outcome per agent: a lead that keeps stopping is told once, a repair that then fails once more.
 // Only the lead: a lane stays read-only here. lane-death.ts keeps panes a handover froze or is moving out of this.
 
 const FG_MAX = 3;
 const FG_CHECKS = 15;
 const FG_CHECK_MS = 200;
-const DAY_MS = 24 * 60 * 60_000;
-const INBOX_TAIL_BYTES = 512 * 1024;
 
 export type LeadResumeIO = { readonly stat: StatOf; readonly signal: (pid: number, sig: "SIGSTOP" | "SIGCONT") => boolean; readonly tty?: (pid: number) => string | undefined; readonly jobGroups?: (shellPid: number) => Promise<readonly number[] | undefined> };
 
@@ -82,12 +76,9 @@ export const atEmptyPrompt = (screen: string): boolean => {
   return !rows.slice(job + 2).some((r) => PROMPT.test(r.text));
 };
 
-type Told = "resumed" | "failed";
 type Seen = { readonly pid: number; readonly incident?: string; readonly fgTyped: number; readonly reason?: string };
-type Notice = { readonly key: string; readonly pane: string; readonly pid: number; readonly kind: Told; readonly text: string; readonly postedAt?: string };
 
 const recordFile = (deps: FlowDeps): string => join(deps.config.stateDir, "lead-resume.json");
-const noticesFile = (deps: FlowDeps): string => join(deps.config.stateDir, "lead-resume-notices.json");
 const readSeen = (deps: FlowDeps, pid: number): Seen => {
   try {
     const r = JSON.parse(readFileSync(recordFile(deps), "utf8")) as Seen;
@@ -96,21 +87,6 @@ const readSeen = (deps: FlowDeps, pid: number): Seen => {
     return { pid, fgTyped: 0 };
   }
 };
-const readNotices = (deps: FlowDeps): Notice[] => {
-  try {
-    const rows = JSON.parse(readFileSync(noticesFile(deps), "utf8")) as Notice[];
-    return Array.isArray(rows) ? rows : [];
-  } catch {
-    return [];
-  }
-};
-const writeNotices = (deps: FlowDeps, rows: readonly Notice[]): void => void writeFileSync(noticesFile(deps), `${JSON.stringify(rows)}\n`);
-const queueNotice = (deps: FlowDeps, pane: string, pid: number, kind: Told, text: string): void => {
-  const rows = readNotices(deps);
-  const key = `${pid}:${kind}`;
-  if (!rows.some((n) => n.key === key)) writeNotices(deps, [...rows, { key, pane, pid, kind, text }]);
-};
-
 const screenWithColours = async (deps: FlowDeps, pane: string): Promise<string> => {
   if (isHcPane(pane)) return hcRead(deps.run, pane, 0);
   return isHerdrPane(pane) ? herdrReadAnsi(deps.run, pane) : (await deps.run(["tmux", "capture-pane", "-p", "-e", "-J", "-t", target(pane)])).out;
@@ -171,36 +147,6 @@ const tryResume = async (deps: FlowDeps, io: LeadResumeIO, pane: string, pid: nu
   return liveRunning() ? { ok: true, typed: true } : { ok: false, reason: `fg was typed and it still does not run (${after})`, typed: true };
 };
 
-const ownerChannel = (deps: FlowDeps): string => {
-  const inbox = deps.ownerInbox;
-  // where his newest message still waiting on this lead is, as LEAD_OWNER_WAITING picks it (owner-waiting.ts)
-  const tail = inbox && existsSync(inbox.path) ? tailOf(inbox.path, INBOX_TAIL_BYTES) : "";
-  const rows = inbox && tail ? waitingOwnerRows(ownerRows(tail, inbox.ownerId).filter((r) => deps.clock.now() - r.at < DAY_MS), tail, inbox.path) : [];
-  return placeOf(rows, inbox?.ownerChannel ?? "");
-};
-
-// A notice stays pending until Discord accepts it. The watch flushes it even after the lead runs again, and a posted
-// notice remains in the file so a later stop of the same agent does not tell the owner twice.
-const flushNotices = async (deps: FlowDeps, pane: string, includeUnavailable = false): Promise<string[]> => {
-  const rows = readNotices(deps);
-  const pending = rows.filter((n) => n.pane === pane && !n.postedAt);
-  if (!pending.length) return [];
-  const channel = ownerChannel(deps);
-  const cannot = !deps.postOwner ? "no bot token" : !channel ? "no owner channel" : "";
-  if (cannot && !includeUnavailable) return [];
-  const out: string[] = [];
-  let next = rows;
-  for (const notice of pending) {
-    const posted = cannot ? `NOT_POSTED ${cannot}` : await deps.postOwner!(channel, notice.text).then((id) => `POSTED ${channel} ${id}`, (e: unknown) => `NOT_POSTED ${String(e).slice(0, 160)}`);
-    out.push(`LEAD_RESUME_NOTICE ${pane} ${posted}`);
-    if (posted.startsWith("POSTED ")) next = next.map((n) => (n.key === notice.key ? { ...n, postedAt: new Date(deps.clock.now()).toISOString() } : n));
-  }
-  if (next !== rows) writeNotices(deps, next);
-  return out;
-};
-
-export const leadResumeNoticeTick = async (deps: FlowDeps, pane: string): Promise<string[]> => flushNotices(deps, pane);
-
 // off: the lead is frozen or being moved now, read again right before anything is sent to it
 export const leadResumeTick = async (deps: FlowDeps, io: LeadResumeIO, pane: string, pid: number, incident: string, off: () => boolean): Promise<string[]> => {
   const known = readSeen(deps, pid);
@@ -208,14 +154,9 @@ export const leadResumeTick = async (deps: FlowDeps, io: LeadResumeIO, pane: str
   const got = await tryResume(deps, io, pane, pid, fresh.fgTyped, off);
   if (got.skipped) return [];
   const out: string[] = [];
-  const kind: Told = got.ok ? "resumed" : "failed";
-  const words = deps.config.discord;
   const newReason = !got.ok && got.reason !== fresh.reason;
   if (got.ok) out.push(`LEAD_RESUMED ${pane} ${pid}`);
   else if (newReason) out.push(`LEAD_RESUME_FAIL ${pane} ${got.reason}`);
-  const event = got.ok || newReason;
-  if (event) queueNotice(deps, pane, pid, kind, got.ok ? words.leadResumedText : words.leadResumeFailText.replaceAll("{reason}", got.reason ?? ""));
-  out.push(...(await flushNotices(deps, pane, event)));
   const next: Seen = { pid, incident, fgTyped: fresh.fgTyped + (got.typed ? 1 : 0), ...(got.ok || !got.reason ? {} : { reason: got.reason }) };
   writeFileSync(recordFile(deps), `${JSON.stringify(next)}\n`);
   return out;
