@@ -17,7 +17,7 @@ import { listPanes, sendVerified } from "../src/panes.ts";
 import { SUBMIT_TIMING } from "../src/submit.ts";
 import type { Lane } from "../src/registry.ts";
 import { argvSessionId, resolveSession } from "../src/session-id.ts";
-import { depsFor, fakeClock, launchReadyPath, NEW_AOE_ID, newWorld, RUNNING, sent, withState, type World } from "./fakes.ts";
+import { depsFor, fakeClock, launchReadyPath, NEW_AOE_ID, newWorld, sent, withState, type World } from "./fakes.ts";
 import "./lead-limit-evidence.test.ts";
 const T0 = Date.parse("2026-01-01T12:00:00.000Z");
 const MIN = 60_000;
@@ -814,57 +814,6 @@ test("an aoe pane resumed with --session <session file> gets the uuid from the f
   expect(hit).toEqual({ id: "01a11bb6-6f02-7f43-932d-4f19bae69e1c", via: "argv", pid: 11 });
 });
 
-test("a working lane whose aoe session waits for a human is reported once as LANE_BLOCKED, never while its turn still runs", async () => {
-  const lane: Lane = { key: "fix-a", title: "fix-a", thread: "none", pane: PANE, brief: "/b.md", done: "file /etc/hostname", cwd: "/repo", openedAt: new Date(T0).toISOString() };
-  await at(T0).registry.write(lane);
-  const state = (s: string) => { world.aoePs = [{ session: LANE_ID, state: s }, { session: "0a1b2c3d4e5f6a7b", state: "waiting" }]; };
-  const busy = "Working (12s • esc to interrupt)\n❯ ";
-  state("running");
-  world.screen = busy;
-  expect(await watchTick(at(T0))).toEqual([]);
-  state("waiting");
-  expect(await watchTick(at(T0))).toEqual([]);
-  world.screen = "Allow this command? (y/n)\n❯ ";
-  expect(await watchTick(at(T0))).toEqual([`LANE_BLOCKED fix-a waiting ${PANE}`]);
-  expect(await watchTick(at(T0))).toEqual([]);
-  state("error");
-  expect(await watchTick(at(T0))).toEqual([`LANE_BLOCKED fix-a error ${PANE}`]);
-  // aoe shows an open omo question as idle; the question UI on screen says otherwise
-  state("idle");
-  world.screen = " Ask user · 2m\n dori-qa: pick A or B?\n → 1. A\n Submit (0/1 answered) — Enter advances";
-  expect(await watchTick(at(T0))).toEqual([`LANE_BLOCKED fix-a question ${PANE}`]);
-  world.screen = busy;
-  expect(await watchTick(at(T0))).toEqual([]);
-  // a turn that ended counts once it stays idle for the settle time, not before, and not while a goal wake is due
-  world.screen = "All done here.\n❯ ";
-  expect(await watchTick(at(T0 + MIN))).toEqual([]);
-  expect(await watchTick(at(T0 + MIN + 30_000))).toEqual([]);
-  expect(await watchTick(at(T0 + 2 * MIN))).toEqual([`LANE_BLOCKED fix-a idle ${PANE}`]);
-  expect(await watchTick(at(T0 + 3 * MIN))).toEqual([]);
-  world.screen = "Pursuing goal · goal continues in 4m\n❯ ";
-  expect(await watchTick(at(T0 + 4 * MIN))).toEqual([]);
-  world.screen = "All done here.\n❯ ";
-  expect(await watchTick(at(T0 + 4 * MIN + 30_000))).toEqual([]);
-  expect((await at(T0).registry.read("fix-a"))?.idleSince).toBe(T0 + 4 * MIN + 30_000);
-});
-
-test("an idle lane that waits on its own monitor, wake source or goal is never LANE_BLOCKED idle; a question or aoe waiting still is", async () => {
-  const lane: Lane = { key: "fix-a", title: "fix-a", thread: "none", pane: PANE, brief: "/b.md", done: "file /etc/hostname", cwd: "/repo", openedAt: new Date(T0).toISOString() };
-  await at(T0).registry.write(lane);
-  world.aoePs = [{ session: LANE_ID, state: "idle" }];
-  const status = (s: string) => `❯ \n Claude │ pool\n(OmO) mem:repo just now ${s}`;
-  let t = T0;
-  for (const mark of ["◉ watching local_ci approval-path-audit #2 (2m)", "2 wake source(s) on duty", "goal continues in 4m", "Pursuing goal (18m)"]) {
-    world.screen = status(mark);
-    for (let i = 0; i < 4; i++, t += 30_000) expect(await watchTick(at(t))).toEqual([]);
-  }
-  world.screen = ` Ask user · 2m\n Submit (0/1 answered)\n${status("Pursuing goal (18m)")}`;
-  expect(await watchTick(at(t))).toEqual([`LANE_BLOCKED fix-a question ${PANE}`]);
-  world.aoePs = [{ session: LANE_ID, state: "waiting" }];
-  world.screen = watching("ci (1m)");
-  expect(await watchTick(at(t + 30_000))).toEqual([`LANE_BLOCKED fix-a waiting ${PANE}`]);
-});
-
 const SESSION_ID = "40ccbe13-33d4-4c1e-9d0e-0123456789ab";
 const bgWorld = (agentStart: number) => {
   const sessionsDir = join(state.dir, "sessions");
@@ -884,94 +833,6 @@ const bgWorld = (agentStart: number) => {
   };
 };
 const idleLane = async () => at(T0).registry.write({ key: "fix-a", title: "fix-a", thread: "none", pane: PANE, brief: "/b.md", done: "file /etc/hostname", cwd: "/repo", openedAt: new Date(T0).toISOString() });
-
-test("an idle lane waiting on a detached eval cell, background bash or task it started is BG_WAITING, not LANE_BLOCKED, until blockedWaitMin", async () => {
-  await idleLane();
-  const w = bgWorld(T0 - 60 * MIN);
-  w.result(T0 - 20_000, "eval", "Eval cell toolu_01RfMaz detached and is running in the js kernel (0 other live cells). Completion arrives as a notification; do not re-run it.", {}, "toolu_01RfMaz");
-  w.result(T0 - 15_000, "eval", "started", { toolCalls: [{ name: "bash", resultPreview: "Command running in background with ID: bash_3" }, { name: "monitor", resultPreview: "Monitor started with ID: mon_X" }] });
-  w.result(T0 - 12_000, "task", "Started task explore the code (st_01a14301, running). Completion is automatically delivered.", { task_id: "st_01a14301", status: "running", run_in_background: true });
-  // what a lane printed (a grep of logs or of omo's source) starts nothing
-  w.result(T0 - 11_000, "eval", "Eval cell toolu_Z detached and is running\nCommand running in background with ID: bash_9\nStarted task x (st_01a19999, running)", {}, "toolu_01Grep");
-  w.said(T0 - 10_000, "Waiting on the browser cell.");
-  world.screen = "Waiting on the browser cell.\n❯ ";
-  expect(await watchTick(w.deps(T0))).toEqual([]);
-  expect(await watchTick(w.deps(T0 + 30_000))).toEqual([]);
-  expect(await watchTick(w.deps(T0 + MIN))).toEqual([`BG_WAITING fix-a eval:toolu_01RfMaz,bash:bash_3,monitor:mon_X,task:st_01a14301 ${PANE}`]);
-  for (let t = T0 + MIN + 30_000; t < T0 + 60 * MIN; t += 10 * MIN) expect(await watchTick(w.deps(t))).toEqual([]);
-  expect((await at(T0).registry.read("fix-a"))?.waitingOn).toBe("eval:toolu_01RfMaz,bash:bash_3,monitor:mon_X,task:st_01a14301");
-  // waiting too long: blocked after all, once
-  expect(await watchTick(w.deps(T0 + 60 * MIN))).toEqual([`LANE_BLOCKED fix-a idle ${PANE}`]);
-  expect(await watchTick(w.deps(T0 + 61 * MIN))).toEqual([]);
-});
-
-test("once its background work ended, or when the work is from before the agent started, an idle lane is LANE_BLOCKED idle as before", async () => {
-  await idleLane();
-  const w = bgWorld(T0 - 60 * MIN);
-  w.result(T0 - 20_000, "eval", "Eval cell toolu_A detached and is running in the py kernel (0 other live cells).", {}, "toolu_A");
-  w.result(T0 - 19_000, "eval", "x", { toolCalls: [{ name: "bash", resultPreview: "Command is still running; auto-detached to background with ID: bash_7 (not killed; the or" }] });
-  w.result(T0 - 18_000, "task", "Batch running.\n1. L1-horizon st_01a14025 (running)", { task_id: "st_01a14025", status: "running", run_in_background: true, items: [{ task_id: "st_01a14025", status: "running" }] });
-  w.result(T0 - 18_000, "bash", "Command running in background with ID: bash_8", { bash_id: "bash_8", background: true });
-  w.said(T0 - 17_000, "Eval cell toolu_Q detached and is running — I only quote it.");
-  world.screen = "Waiting.\n❯ ";
-  expect(await watchTick(w.deps(T0))).toEqual([]);
-  expect(await watchTick(w.deps(T0 + MIN))).toEqual([`BG_WAITING fix-a eval:toolu_A,bash:bash_7,task:st_01a14025,bash:bash_8 ${PANE}`]);
-  w.notified(T0 + 2 * MIN, "<system-reminder>Detached eval cell toolu_A (py) completed.\nok</system-reminder>");
-  w.notified(T0 + 2 * MIN, "<system-reminder>Background terminal session bash_7 finished: completed (exit code 0).</system-reminder>");
-  w.notified(T0 + 2 * MIN, "Terminal state after restart (offline up to 58s): restored 1 - 1 \"post13\" (respawned); background: bash_8 exited.");
-  // the task's end is newer than the settle time: it may not have woken the lane yet
-  w.notified(T0 + 3 * MIN, "task completion name:L1-horizon id:st_01a14025 agent:explore status:completed");
-  expect(await watchTick(w.deps(T0 + 3 * MIN + 30_000))).toEqual([`BG_WAITING fix-a task:st_01a14025 ${PANE}`]);
-  expect(await watchTick(w.deps(T0 + 4 * MIN))).toEqual([`LANE_BLOCKED fix-a idle ${PANE}`]);
-  // a new agent process: jobs its predecessor started died with it
-  world.screen = `${RUNNING}\n❯ `;
-  expect(await watchTick(w.deps(T0 + 5 * MIN))).toEqual([]);
-  w.result(T0 + 5 * MIN, "eval", "Eval cell toolu_B detached and is running in the js kernel (0 other live cells).");
-  world.agentStart = new Date(T0 + 6 * MIN).toString();
-  world.screen = "Waiting.\n❯ ";
-  expect(await watchTick(w.deps(T0 + 7 * MIN))).toEqual([]);
-  expect(await watchTick(w.deps(T0 + 8 * MIN))).toEqual([`LANE_BLOCKED fix-a idle ${PANE}`]);
-  // a server it left running for longer than blockedWaitMin is not what it waits on
-  world.screen = `${RUNNING}\n❯ `;
-  expect(await watchTick(w.deps(T0 + 70 * MIN))).toEqual([]);
-  w.result(T0 + 8 * MIN, "bash", "Command running in background with ID: bash_1", { bash_id: "bash_1", background: true });
-  world.screen = "Waiting.\n❯ ";
-  expect(await watchTick(w.deps(T0 + 70 * MIN + 1))).toEqual([]);
-  expect(await watchTick(w.deps(T0 + 71 * MIN))).toEqual([`LANE_BLOCKED fix-a idle ${PANE}`]);
-});
-
-// replay dashboard-save-403 2026-10-21T13:04:08Z (one of 8 such false alarms in 30 days): the lane armed a persistent
-// merge watcher from a cell and ended its turn; omo's status line did not show it, and the lane was LANE_BLOCKED idle
-const monitorStart = { name: "monitor", ok: true, args: { description: "PR 166 merge-pr", command: "merge-pr.sh 166", persistent: true }, resultPreview: "Monitor started with ID: mon_P1DBNZEPY6J5A5H8" };
-const monitorEvent = (kinds: string[]) => ({ type: "custom_message", customType: "senpi-monitor:notification", content: "<system-reminder>Monitor event(PR 166 merge-pr): MERGE_DONE rc=0</system-reminder>", details: { monitors: [{ id: "bash_2", description: "PR 166 merge-pr", eventCount: 1, kinds }] } });
-
-test("replay dashboard-save-403: an idle lane waiting on a monitor it armed is BG_WAITING until the watched command ends, a line event does not end it", async () => {
-  await idleLane();
-  const w = bgWorld(T0 - 60 * MIN);
-  w.result(T0 - 20_000, "eval", "Monitor started with ID: mon_P1DBNZEPY6J5A5H8", { toolCalls: [monitorStart] });
-  world.screen = "PR #166 merge running in a watcher.\n❯ ";
-  expect(await watchTick(w.deps(T0))).toEqual([]);
-  expect(await watchTick(w.deps(T0 + MIN))).toEqual([`BG_WAITING fix-a monitor:mon_P1DBNZEPY6J5A5H8 ${PANE}`]);
-  w.entry(T0 + 2 * MIN, monitorEvent(["line"]));
-  expect(await watchTick(w.deps(T0 + 4 * MIN))).toEqual([]);
-  w.entry(T0 + 5 * MIN, monitorEvent(["line", "summary"]));
-  expect(await watchTick(w.deps(T0 + 7 * MIN))).toEqual([`LANE_BLOCKED fix-a idle ${PANE}`]);
-});
-
-// replay pingpong-analytics 2026-11-02T00:20:03Z: bash_19 started about 40 minutes before the lane went idle and ran 85
-// minutes; once it was an hour old it no longer counted and the lane was LANE_BLOCKED idle while it still ran
-test("replay pingpong-analytics: a job the lane started shortly before it went idle still counts after it is an hour old; it ends, then the lane is blocked", async () => {
-  await idleLane();
-  const w = bgWorld(T0 - 120 * MIN);
-  w.result(T0 - 40 * MIN, "bash", "Command running in background with ID: bash_19", { bash_id: "bash_19", background: true });
-  world.screen = "Waiting on the analysis run.\n❯ ";
-  expect(await watchTick(w.deps(T0))).toEqual([]);
-  expect(await watchTick(w.deps(T0 + MIN))).toEqual([`BG_WAITING fix-a bash:bash_19 ${PANE}`]);
-  expect(await watchTick(w.deps(T0 + 20 * MIN))).toEqual([]);
-  expect(await watchTick(w.deps(T0 + 36 * MIN))).toEqual([]);
-  w.notified(T0 + 45 * MIN, "<system-reminder>Background terminal session bash_19 finished: completed (exit code 0).</system-reminder>");
-  expect(await watchTick(w.deps(T0 + 47 * MIN))).toEqual([`LANE_BLOCKED fix-a idle ${PANE}`]);
-});
 
 test("a stopped agent in an aoe session is reported once two reads a tick apart agree, and the lead's session is skipped", async () => {
   world.screen = "omo has stopped\n$ ";

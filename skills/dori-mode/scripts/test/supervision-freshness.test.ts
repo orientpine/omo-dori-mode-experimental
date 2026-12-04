@@ -42,7 +42,7 @@ describe("supervision in the freshness sweep and the close", () => {
     } finally { state.done(); }
   });
 
-  test("a stalled structured lane is still supervised without nudges or report relays", async () => {
+  test("a stalled structured lane is still supervised without nudges", async () => {
     const state = withState();
     try {
       const world = newWorld();
@@ -52,7 +52,7 @@ describe("supervision in the freshness sweep and the close", () => {
       const acts = await freshnessTick(deps, "/home/test");
       expect(acts.map((a) => a.kind)).toContain("stalled");
       expect(acts.filter((a) => a.kind === "lane_cap").map((a) => a.detail.split(";")[0])).toEqual(["wallMinutes ceiling reached (5)"]);
-      expect(acts.filter((a) => a.kind === "nudged" || a.kind === "lead-told")).toEqual([]);
+      expect(acts.filter((a) => a.kind === "nudged" || a.kind === "nudge-failed")).toEqual([]);
     } finally { state.done(); }
   });
 
@@ -67,7 +67,7 @@ describe("supervision in the freshness sweep and the close", () => {
       const acts = await freshnessTick(deps, "/home/test", { signals: async () => ({ contextPct: 85 }) });
       expect(acts.map((a) => a.kind)).toContain("stalled");
       expect(acts.map((a) => a.kind)).toContain("rollover_due");
-      expect(acts.filter((a) => a.kind === "nudged" || a.kind === "lead-told")).toEqual([]);
+      expect(acts.filter((a) => a.kind === "nudged" || a.kind === "nudge-failed")).toEqual([]);
     } finally { state.done(); }
   });
 

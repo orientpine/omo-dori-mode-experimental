@@ -1,4 +1,4 @@
-// Upstream #30 journal-driven freshness, with this fork's lead-notification policy.
+// Upstream #30 journal-driven freshness.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, mkdirSync, readFileSync } from "node:fs";
 import { freshnessTick } from "../src/freshness.ts";
@@ -64,17 +64,15 @@ test.each(["blocker", "halted", "done"] as const)("pane activity cannot overwrit
   expect(new Reports(state.dir).read(lane.key)?.state).toBe(expected);
 });
 
-test("freshness tells the lead a durable report after it has scrolled off", async () => {
-  // Given a report that survives only in the journal.
+test("freshness records the newest durable report after it has scrolled off", async () => {
   const world = newWorld();
   world.screen = "Working (2m)\n❯ ";
   const deps = depsFor(world, fakeClock(T0 + 21 * MIN), state.dir);
   await deps.registry.write({ ...lane, lastNudgeAt: T0 + 20 * MIN });
-  reports.report(lane.key, "milestone", "all checks green", T0);
-  // When freshness reads it; then the lead, not the owner thread, receives it.
-  expect((await freshnessTick(deps, "/home/test")).map((act) => act.kind)).toEqual(["lead-told"]);
-  expect(sent(world).join("\n")).toContain("all checks green");
-  expect(world.calls.some((call) => call[0] === "notify")).toBe(false);
+  reports.report(lane.key, "milestone", "first checks green", T0);
+  reports.report(lane.key, "milestone", "all checks green", T0 + MIN);
+  expect(await freshnessTick(deps, "/home/test")).toEqual([]);
+  expect((await deps.registry.read(lane.key))?.lastReport).toBe("[REPORT] report-lane | milestone | all checks green");
 });
 
 test("new report time suppresses nudges even when registry lastReplyAt is old", async () => {
@@ -82,15 +80,15 @@ test("new report time suppresses nudges even when registry lastReplyAt is old", 
   const deps = depsFor(world, fakeClock(T0 + 30 * MIN), state.dir);
   await deps.registry.write(lane);
   reports.report(lane.key, "milestone", "just completed step", T0 + 29 * MIN);
-  expect((await freshnessTick(deps, "/home/test")).map((act) => act.kind)).toEqual(["lead-told"]);
+  expect(await freshnessTick(deps, "/home/test")).toEqual([]);
   expect(sent(world).filter((text) => text.includes("[LEAD] your work thread"))).toEqual([]);
 });
 
-test("a stalled structured lane alerts once and is not nudged or told again", async () => {
+test("a stalled structured lane with no report alerts once without a nudge or NO-REPORT", async () => {
   const world = newWorld();
   const deps = depsFor(world, fakeClock(T0 + 21 * MIN), state.dir);
-  await deps.registry.write({ ...lane, thread: "none" });
-  reports.report(lane.key, "milestone", "started", T0);
+  await deps.registry.write(lane);
+  reports.append({ type: "activity", key: lane.key, at: new Date(T0).toISOString(), state: "running", text: "lane launched" });
   expect((await freshnessTick(deps, "/home/test")).map((act) => act.kind)).toEqual(["stalled"]);
   expect(await freshnessTick(deps, "/home/test")).toEqual([]);
   expect(sent(world)).toEqual([]);
@@ -124,49 +122,14 @@ test("a stalled lane that starts waiting on work it handed off runs again", () =
   expect(reports.observe(lane.key, "❯ ", T0 + 20 * MIN, 15 * MIN, true, "task:st_0e2e")?.lastEvent.at).toBe(new Date(T0 + 18 * MIN).toISOString());
 });
 
-test.each(["blocker", "halted", "done", "question"] as const)("a %s report reaches the lead without nudging the lane", async (kind) => {
+test.each(["blocker", "halted", "done", "question"] as const)("freshness records a %s report without nudging the lane", async (kind) => {
   const world = newWorld();
   const deps = depsFor(world, fakeClock(T0 + 30 * MIN), state.dir);
   await deps.registry.write(lane);
   reports.report(lane.key, kind, "needs the owner", T0);
-  expect((await freshnessTick(deps, "/home/test")).map((act) => act.kind)).toEqual(["lead-told"]);
-  expect(sent(world).filter((text) => text.includes("needs the owner"))).toHaveLength(1);
-  expect(sent(world).filter((text) => text.includes("[LEAD] your work thread"))).toEqual([]);
-});
-
-test("frequent journal reports still reach the lead at most once per postAfterMin", async () => {
-  const world = newWorld();
-  const clock = fakeClock(T0 + 21 * MIN);
-  const deps = depsFor(world, clock, state.dir);
-  await deps.registry.write(lane);
-  world.screen = "Working (1m)\n❯ ";
-  reports.report(lane.key, "milestone", "step one", T0 + 5 * MIN);
-  reports.report(lane.key, "milestone", "step two", T0 + 15 * MIN);
-  expect((await freshnessTick(deps, "/home/test")).map((act) => act.kind)).toEqual(["lead-told"]);
-  expect(sent(world).join("\n")).toContain("step two");
-  reports.report(lane.key, "milestone", "step three", T0 + 30 * MIN);
-  clock.at = T0 + 31 * MIN;
   expect(await freshnessTick(deps, "/home/test")).toEqual([]);
-  clock.at = T0 + 41 * MIN;
-  expect((await freshnessTick(deps, "/home/test")).map((act) => act.kind)).toEqual(["lead-told"]);
-  expect(sent(world).filter((text) => text.includes("[DORI] report-lane"))).toHaveLength(2);
-  expect(sent(world).join("\n")).toContain("step three");
-});
-
-test("a report written in the same millisecond as the last lead note is delivered later once", async () => {
-  const world = newWorld();
-  const clock = fakeClock(T0 + 21 * MIN);
-  const deps = depsFor(world, clock, state.dir);
-  await deps.registry.write(lane);
-  reports.report(lane.key, "milestone", "step one", T0 + 15 * MIN);
-  expect((await freshnessTick(deps, "/home/test")).map((act) => act.kind)).toEqual(["lead-told"]);
-  reports.report(lane.key, "blocker", "needs the owner", T0 + 21 * MIN);
-  clock.at = T0 + 45 * MIN;
-  expect((await freshnessTick(deps, "/home/test")).map((act) => act.kind)).toEqual(["lead-told"]);
-  clock.at = T0 + 70 * MIN;
-  await freshnessTick(deps, "/home/test");
-  expect(sent(world).filter((text) => text.includes("[DORI] report-lane"))).toHaveLength(2);
-  expect(sent(world).join("\n")).toContain("needs the owner");
+  expect((await deps.registry.read(lane.key))?.lastReport).toBe(`[REPORT] report-lane | ${kind} | needs the owner`);
+  expect(sent(world).filter((text) => text.includes("[LEAD] your work thread"))).toEqual([]);
 });
 
 test("an adopted lane ignores a journal record and keeps the screen path", async () => {
@@ -198,7 +161,7 @@ test("one corrupt journal is reported once and does not stop another lane", asyn
   appendFileSync(reports.path("bad-lane"), "{partial\n");
   reports.report(lane.key, "milestone", "started", T0);
   const first = await freshnessTick(deps, "/home/test");
-  expect(first.map((act) => `${act.kind} ${act.lane}`).sort()).toEqual(["journal-error bad-lane", "lead-told report-lane", `nudged ${lane.key}`]);
+  expect(first.map((act) => `${act.kind} ${act.lane}`).sort()).toEqual(["journal-error bad-lane", `nudged ${lane.key}`]);
   expect(first.find((act) => act.kind === "journal-error")?.detail).toContain("reports.jsonl:2:");
   expect((await freshnessTick(deps, "/home/test")).map((act) => act.kind)).toEqual([]);
 });
@@ -212,7 +175,8 @@ test("a journal directory is a lane-scoped I/O error and the second lane still r
   mkdirSync(reports.path("bad-lane"), { recursive: true });
   reports.report(lane.key, "milestone", "started", T0);
   const acts = await freshnessTick(deps, "/home/test");
-  expect(acts.map((act) => `${act.kind} ${act.lane}`).sort()).toEqual(["journal-error bad-lane", "lead-told report-lane", `nudged ${lane.key}`]);
+  expect(acts.map((act) => `${act.kind} ${act.lane}`).sort()).toEqual(["journal-error bad-lane", `nudged ${lane.key}`]);
+  expect((await deps.registry.read(lane.key))?.lastReport).toBe("[REPORT] report-lane | milestone | started");
   expect(acts.find((act) => act.kind === "journal-error")?.detail).toContain("EISDIR");
 });
 

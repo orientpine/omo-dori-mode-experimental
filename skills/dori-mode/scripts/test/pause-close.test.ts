@@ -35,16 +35,12 @@ beforeEach(async () => {
 });
 afterEach(() => state.done());
 
-const waitingForHuman = () => {
-  world.aoePs = [{ session: "abcdef1200112233", state: "waiting" }];
-  world.screen = "[REPORT] fix-a | question | A or B?\nAllow this command? (y/n)\n❯ ";
-};
-
-test("a paused lane gets no freshness nudge or post, no LANE_BLOCKED and no DEAD_PANE; resume brings them back a full interval later", async () => {
+test("a paused lane gets no freshness nudge, thread post or DEAD_PANE; a report after resume resets the nudge interval", async () => {
   expect(await pauseLane(at(T0), lane, "waiting on the owner's pick")).toEqual(["LANE_PAUSED fix-a (was working) waiting on the owner's pick", `GOAL_SKIPPED fix-a ${PANE}: no goal in its session`]);
-  waitingForHuman();
+  const report = "[REPORT] fix-a | question | A or B?\n❯ ";
+  world.screen = report;
   expect(await freshnessTick(at(T0 + 30 * MIN), "/home/test")).toEqual([]);
-  expect(await watchTick(at(T0 + 30 * MIN))).toEqual([]);
+  expect((await read()).lastReport).toBeUndefined();
   world.screen = "omo has stopped\n$ ";
   const paused = (await at(T0).registry.open()).flatMap((l) => (statusOf(l) === "paused" && l.pane ? [l.pane] : []));
   const panes = newDeadPaneState();
@@ -56,11 +52,10 @@ test("a paused lane gets no freshness nudge or post, no LANE_BLOCKED and no DEAD
   const resumed = await read();
   expect(statusOf(resumed)).toBe("working");
   expect(resumed.history?.map((h) => [h.status, h.note])).toEqual([["paused", "PAUSED: waiting on the owner's pick"], ["working", "RESUMED"]]);
-  waitingForHuman();
+  world.screen = report;
   expect(await freshnessTick(at(T0 + 41 * MIN), "/home/test")).toEqual([]);
   // the report first read at +41 min is the last word from the lane, so the nudge is due a full interval after it
   expect((await freshnessTick(at(T0 + 41 * MIN + at(T0).config.nudgeAfterMin * MIN), "/home/test")).map((a) => a.kind)).toEqual(["nudged"]);
-  expect(await watchTick(at(T0 + 60 * MIN))).toEqual([`LANE_BLOCKED fix-a waiting ${PANE}`]);
 });
 
 test("resume returns a lane to not-done when it was paused from not-done; pausing twice or resuming a running lane is refused", async () => {
