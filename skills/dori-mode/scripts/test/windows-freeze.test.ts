@@ -119,14 +119,14 @@ test.skipIf(process.platform !== "win32")("native Windows freeze blocks submit a
     expect(sentKeys(world.calls)).toEqual([]);
     writeFrozen(dir, { pane: PANE, aoeId: PANE, at: new Date(0).toISOString(), agentPid: child.pid, pids: [...ice.pids, ...ice.pids] });
     child.send("RESUMED");
-    // Exercise the real CLI wiring as well as a fresh process's native resume handle.
-    const configPath = join(dir, "config.json");
-    writeFileSync(configPath, JSON.stringify({ backend: "herdr", stateDir: dir, watchLog: join(dir, "watch.log") }));
-    const thawer = Bun.spawn([process.execPath, join(import.meta.dir, "../src/cli.ts"), "handover", "thaw", PANE], {
-      env: {
-        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("DORI_"))),
-        DORI_CONFIG: configPath, DORI_ENV_FILE: join(dir, "dori.env"), DORI_STATE_DIR: dir,
-      },
+    // Exercise the kept signal wiring (makeSignal) as well as a fresh process's native resume handle.
+    const thaw = [
+      `import { thawFrozen } from ${JSON.stringify(join(import.meta.dir, "../src/frozen.ts"))};`,
+      `import { makeSignal } from ${JSON.stringify(join(import.meta.dir, "../src/cli-deps-frozen.ts"))};`,
+      `console.log(thawFrozen({ signal: makeSignal() }, ${JSON.stringify(dir)}, ${JSON.stringify(PANE)}));`,
+    ].join("\n");
+    const thawer = Bun.spawn([process.execPath, "-e", thaw], {
+      env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("DORI_"))),
       stdout: "pipe", stderr: "pipe",
     });
     const [code, out, err] = await Promise.all([thawer.exited, new Response(thawer.stdout).text(), new Response(thawer.stderr).text()]);
