@@ -104,9 +104,9 @@ footer はレーンに `[REPORT] <key> | <milestone|blocker|question|done> | <te
 ["tmux", "send-keys", "-t", "=aoe_Dori_0a1b2c3d:", "Enter"]
 ```
 
-`dori freshness` はまずリードの画面から報告を読み、次にレーンの画面を見ます。新しい報告は沈黙のタイマーをリセットします。既定では 15 分後に声をかけ、20 分後にレーンの最後の報告をリードの画面に送り(沈黙の期間につき 1 回)、スレッドには何も投稿していないと伝えます。所有者が知る必要があれば、リードが平易な一行で書きます。所有者のスレッドに自分からは何も投稿しません。 レーンの上限と止まったように見える呼び出しも確認します(`supervision`。上限は既定でオフ)。上限に達するか呼び出しが止まったように見えると、リードに一度だけ知らせ、レーンを止めたりレーンに入力したりはしません。`close` はレーンの `COST` を表示します。
+`dori freshness` はまずリードの画面から報告を読み、次にレーンの画面を見ます。新しい報告は沈黙のタイマーをリセットします。既定では 15 分後に声をかけます。所有者のスレッドに自分からは何も投稿しません。 レーンの上限と止まったように見える呼び出しも確認します(`supervision`。上限は既定でオフ)。上限に達するか呼び出しが止まったように見えると、リードに一度だけ知らせ、レーンを止めたりレーンに入力したりはしません。`close` はレーンの `COST` を表示します。
 
-aoe では `dori watch` が、working または not-done のレーンが人を待って止まると `LANE_BLOCKED <key> <waiting|error|question|idle> <pane>` を出力します。`aoe ps --json` と画面を合わせて判断し、ターンの実行中は出力しません。idle は 45 秒続く必要があり、モニター、wake source、実行中や予約済みの goal を待つ状態は idle ではありません。セッション自身が始めた切り離し済みの eval セル、バックグラウンド bash セッション、バックグラウンド task を待つ状態も idle ではなく、監視ログに静かな `BG_WAITING` 行だけを残し、`blockedWaitMin`(既定 60 分)を過ぎると `LANE_BLOCKED` になります。閉じると aoe セッションを停止してゴミ箱に移し、完全削除はしません。
+閉じると aoe セッションを停止してゴミ箱に移し、完全削除はしません。
 
 ## オンボーディング
 
@@ -167,8 +167,8 @@ watcher はレーンを閉じるときに、シェルを通さずこの確認を
 | `dori adopt <key> --pane ID ...` | すでに動いているレーンを登録 |
 | `dori sync [--write]` | レジストリと実際の pane を比べ、ずれを表示 |
 | `dori claim-done` / `object-done` / `close` | 完了フロー。`DORI_DISCORD_TOKEN` があれば、close は `discord:` の作業スレッドを完了にしてアーカイブする |
-| `dori pause <key> <理由>` / `dori resume <key>` | 人を待っているレーンを止めておく。freshness の催促・投稿、`LANE_BLOCKED`、`DEAD_PANE` を出さず、完了申告が来ても自動では閉じない。aoe ではレーンのセッションの omo goal も止めて読み戻す(`/goal pause`、確認できなければ `PAUSE_UNVERIFIED`、exit 3)。`resume` で止める前の状態と止めた goal を戻す |
-| `dori watch` | 自動クローズの watcher と aoe の `LANE_BLOCKED` イベント。常駐モニターとして動かします |
+| `dori pause <key> <理由>` / `dori resume <key>` | 人を待っているレーンを止めておく。freshness の催促・投稿、`DEAD_PANE` を出さず、完了申告が来ても自動では閉じない。aoe ではレーンのセッションの omo goal も止めて読み戻す(`/goal pause`、確認できなければ `PAUSE_UNVERIFIED`、exit 3)。`resume` で止める前の状態と止めた goal を戻す |
+| `dori watch` | 自動クローズの watcher。常駐モニターとして動かします |
 | `dori freshness [--loop MIN]` | 静かになったレーンに声をかけ、最後の報告をリードに渡す(スレッドには何も投稿しない) |
 | `dori dead-panes [--loop MIN]` | 止まったエージェントの pane を報告 |
 | `dori guard [--loop MIN]` | 負荷、メモリ、ディスク、pane 数の警告 |

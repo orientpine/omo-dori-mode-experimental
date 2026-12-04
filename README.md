@@ -107,9 +107,9 @@ The footer tells lanes to send `[REPORT] <key> | <milestone|blocker|question|don
 ["tmux", "send-keys", "-t", "=aoe_Dori_0a1b2c3d:", "Enter"]
 ```
 
-`dori freshness` reads reports from the lead first, then the lane screen. A new report resets the silence timer; by default it nudges after 15 minutes and after 20 sends the lane's last report to the lead pane, once per silence, saying nothing was posted in its thread; the lead tells the owner in one plain line if he needs it. It never posts in the owner's thread on its own. It also checks lane caps and hung calls (`supervision`; the caps are off by default): at a cap, or a call that looks hung, it tells the lead once and never stops or types into the lane. `close` prints the lane's `COST`.
+`dori freshness` reads reports from the lead first, then the lane screen. A new report resets the silence timer; by default it nudges after 15 minutes. It never posts in the owner's thread on its own. It also checks lane caps and hung calls (`supervision`; the caps are off by default): at a cap, or a call that looks hung, it tells the lead once and never stops or types into the lane. `close` prints the lane's `COST`.
 
-With aoe, `dori watch` emits `LANE_BLOCKED <key> <waiting|error|question|idle> <pane>` when a working or not-done lane stops for a human. It combines `aoe ps --json` with the screen: no blocked event during a running turn; idle must last 45 seconds, and a monitor, wake source or active/scheduled goal is not idle, nor is a lane whose session still waits on a detached eval cell, background bash session or background task it started (a quiet `BG_WAITING` log line; `LANE_BLOCKED` after `blockedWaitMin`, 60 minutes). Closing stops the aoe session and moves it to trash, never purges it.
+Closing stops the aoe session and moves it to trash, never purges it.
 
 ## Onboarding
 
@@ -171,8 +171,8 @@ The watcher runs each check itself when it closes the lane, with no shell, and n
 | `dori set-thread <key> <adapter>:<id>` | point a lane at another work thread; `launch`, `adopt` and `set-thread` refuse an empty or malformed ref such as `discord:` |
 | `dori sync [--write]` | registry against live panes, plus drift and a `SIGNALS` line per open lane with a record |
 | `dori claim-done` / `object-done` / `close` | the done flow; `claim-done` warns `SKILL_NOT_READ` when a skill named in the brief has no read or attached pointer in the lane's sessions (a warning for now; refusal is reviewed on 2026-12-01; claim unchanged); a close with no usable thread prints `THREAD_MISSING <key>` instead of skipping the thread hook silently; with `DORI_DISCORD_TOKEN` set, a close also marks a `discord:` work thread done and archives it, unless another open lane or an open question card still uses it: then it only posts the lane's result there |
-| `dori pause <key> <reason>` / `dori resume <key>` | park a lane that waits on you: no freshness nudge or post, `LANE_BLOCKED` or `DEAD_PANE` for it, and a done claim doesn't close it; with aoe it also pauses the omo goal of the lane's session (`/goal pause`, read back; `PAUSE_UNVERIFIED`, exit 3, if not confirmed); `resume` puts back the status it had and the goal it paused |
-| `dori watch` | the auto-close watcher, plus aoe `LANE_BLOCKED` events; run it as a persistent monitor |
+| `dori pause <key> <reason>` / `dori resume <key>` | park a lane that waits on you: no freshness nudge or post or `DEAD_PANE` for it, and a done claim doesn't close it; with aoe it also pauses the omo goal of the lane's session (`/goal pause`, read back; `PAUSE_UNVERIFIED`, exit 3, if not confirmed); `resume` puts back the status it had and the goal it paused |
+| `dori watch` | the auto-close watcher; run it as a persistent monitor |
 | `dori freshness [--loop MIN]` | nudge lanes that went quiet, then hand the last report to the lead (nothing is posted in their thread); `HEAVY_BYPASS` warns once per lane/GPU pid outside `dori heavy` |
 | `dori dead-panes [--loop MIN]` | report agent panes that stopped |
 | `dori guard [--loop MIN]` | alert on load, memory, disk and pane count |

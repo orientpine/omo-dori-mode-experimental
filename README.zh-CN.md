@@ -104,9 +104,9 @@ footer 要求 lane 向 lead 发送 `[REPORT] <key> | <milestone|blocker|question
 ["tmux", "send-keys", "-t", "=aoe_Dori_0a1b2c3d:", "Enter"]
 ```
 
-`dori freshness` 先从 lead 屏幕读取报告，再看 lane 屏幕。新报告会重置静默计时；默认 15 分钟后提醒，20 分钟后把 lane 的最后一条报告发到 lead 屏幕(每段静默期一次)，并说明线程里没有发布任何内容；所有者需要知道时，由 lead 用一句简单的话写。它不会自行在所有者线程里发布任何内容。 它也检查 lane 上限和看起来卡住的调用(`supervision`,上限默认关闭)。到达上限或调用看起来卡住时，只通知 lead 一次，不会停止 lane,也不向 lane 输入。`close` 会输出 lane 的 `COST`。
+`dori freshness` 先从 lead 屏幕读取报告，再看 lane 屏幕。新报告会重置静默计时；默认 15 分钟后提醒。它不会自行在所有者线程里发布任何内容。 它也检查 lane 上限和看起来卡住的调用(`supervision`,上限默认关闭)。到达上限或调用看起来卡住时，只通知 lead 一次，不会停止 lane,也不向 lane 输入。`close` 会输出 lane 的 `COST`。
 
-aoe 下，working 或 not-done 的 lane 停下来等人时，`dori watch` 输出 `LANE_BLOCKED <key> <waiting|error|question|idle> <pane>`。它结合 `aoe ps --json` 和屏幕判断：回合运行中不会输出，idle 必须持续 45 秒，等待 monitor、wake source 或正在执行/已安排的 goal 不算 idle。等待会话自己启动的已分离 eval 单元、后台 bash 会话或后台 task 也不算 idle：监控日志只留一行安静的 `BG_WAITING`，超过 `blockedWaitMin`(默认 60 分钟)后才输出 `LANE_BLOCKED`。关闭时会停止 aoe 会话并移入回收站，绝不永久删除。
+关闭时会停止 aoe 会话并移入回收站，绝不永久删除。
 
 ## 初次了解(Onboarding)
 
@@ -167,8 +167,8 @@ Done = command ["bun","test"] stdout~" 0 fail"; file qa/report.json json:.passed
 | `dori adopt <key> --pane ID ...` | 登记一条已经在运行的 lane |
 | `dori sync [--write]` | 对照登记表和实际 pane,列出不一致 |
 | `dori claim-done` / `object-done` / `close` | 完成流程；设置了 `DORI_DISCORD_TOKEN` 时，close 会把 `discord:` 工作线程标为完成并归档 |
-| `dori pause <key> <原因>` / `dori resume <key>` | 暂停一条在等人的 lane:不再催促或代发进度、不报 `LANE_BLOCKED` 和 `DEAD_PANE`,完成声明也不会自动关闭它；使用 aoe 时还会暂停该 lane 会话的 omo goal 并读回确认(`/goal pause`,未确认则 `PAUSE_UNVERIFIED`,exit 3);`resume` 恢复暂停前的状态和被暂停的 goal |
-| `dori watch` | 自动关闭的 watcher,以及 aoe `LANE_BLOCKED` 事件，作为常驻监控运行 |
+| `dori pause <key> <原因>` / `dori resume <key>` | 暂停一条在等人的 lane:不再催促或代发进度,不报 `DEAD_PANE`,完成声明也不会自动关闭它；使用 aoe 时还会暂停该 lane 会话的 omo goal 并读回确认(`/goal pause`,未确认则 `PAUSE_UNVERIFIED`,exit 3);`resume` 恢复暂停前的状态和被暂停的 goal |
+| `dori watch` | 自动关闭的 watcher,作为常驻监控运行 |
 | `dori freshness [--loop MIN]` | 提醒变安静的 lane,把最后一条汇报交给 lead(线程里不发布任何内容) |
 | `dori dead-panes [--loop MIN]` | 报告已停止的智能体 pane |
 | `dori guard [--loop MIN]` | 负载、内存、磁盘和 pane 数量告警 |
