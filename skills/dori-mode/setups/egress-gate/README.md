@@ -150,6 +150,34 @@ and its code must live under an account the relay Dori's agent cannot use (`../d
 `relay_user` to the relay Dori's own account: when it is missing, unknown or the same account as `watcher_user`, the
 feature is off, because that agent could stop the watcher and answer in its place.
 
+An optional `owner_proof.owner_call` accepts what the owner said on a phone call from or to his own number as his
+command (owner 2026-12-04 09:06 KST "통할 때 내가 시키는 것도 디스코드에서 이렇게 시키는 것과 동등한 권한", "내 전화번호만", ledger
+`call-owner-authority`). Omit it to keep it off. It is a list of relays, one per voice bot (the bot may move to
+another Dori's account, owner 2026-12-04 "유도리에게 넘길 거니까": add that Dori's relay, no code change): `bot_id` the
+bot's user id, `channels` the channel ids its handoff posts go to (a thread of them does not count), and `kat_file` a
+file only the gate user can read holding `KAT_API_KEY` and `OWNER_PHONE` lines in the voice bot's `kat.env` form
+(`api_base`, `call_seconds` 900 and `grace_seconds` 120 are optional). A relay speaks for its own bot in its own
+channels only. `group_id` is the KAT group (project) id the key is bound to, an integer (`GET /group` lists it);
+KAT refuses a call lookup without it. A Dori's inbox row of the call (`owner_call`, `call_id`) is not proof by itself, since that Dori can
+write it; the row's post link is what the gate checks. A post passes when it is that bot's own post (never a webhook) at the requested
+coordinates, opens with `형 통화 지시: ` or `형 통화 지시 (전화로 알림): ` (so a `[시험]` post or a `형 통화 받아쓰기` post never
+does) and ends with the one line the bot adds for a call with his number, `(형 번호 통화 <call id>)`. The bot and its phone bridge run under the relay Dori's
+account, so nothing they write proves the number: the gate asks KAT itself (`GET /call-history/<call id>?groupId=<group_id>`, 5 seconds)
+and needs that very call id back, `connection: STREAM` (the bridge's media stream), `callPhase` `AI_TALKING`, `TALKING` or
+`ANSWERED` (a call that connected: one he never picked up is `MISSED`, `RINGING`, `REJECTED` and so on, and the legacy
+`status` reads `ANSWERED` for every outbound call, so it is not used), and the other party (`fromNumber`
+of an inbound call, `toNumber` of an outbound one) equal to `OWNER_PHONE`, a Korean mobile number. The post's time (its
+message id) must lie between a minute before the call began and its end plus `grace_seconds` (a call not yet `ANSWERED` counts
+as `call_seconds` long, an ended call without a duration as none), and so must its last edit (`edited_timestamp`, checked afresh on every write: a call handoff's proof is not cached;
+the bot edits a handoff only to add the phone-reply mark while he talks, and a later edit could turn any post of
+that call into an order), and within `owner_proof.max_age_hours`. Anything else, another number, a post without that last line or with a
+second one, a KAT error or a missing setting, refuses with `owner-message-required`. Use the post's own `channel_id/message_id`
+as `X-Dori-Owner-Message` (a Dori handed the link through the pair channel uses that link); the owner-message,
+card-answer and KakaoTalk branches run first. Change records keep `owner_call: {"kat", "direction", "call_at"}`, also
+after an approval card, never a phone number. Outbound mail, outside invites and shares still need their cards, and
+the web window takes no URL from such a post. Only the number is proven, not the words: the post is the voice bot's
+transcript, so the relay Dori's account can still word a post during a real call of his.
+
 The receipt comes from the gate's own Discord gateway session with the proof token (`owner_proof.gateway_url`, default
 `wss://gateway.discord.gg/?v=10&encoding=json`; Discord sends every session of a bot the same events), which records
 each `INTERACTION_CREATE`: who tapped, which button, on which message in which channel. Only an `UPDATE_MESSAGE`
