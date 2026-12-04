@@ -1,15 +1,15 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-import { laneGapSplit, applyDirectives, auditOrReport, auditStampPath, checkMeaning, dailyAuditHook, dailyAuditSince, leadThreadGaps, linkRows, meaningCachePath, memoryRepoFor, pushLinks, runDirectiveAudit, withApplied } from "../src/directive-audit.ts";
+import { auditOrReport, auditStampPath, checkMeaning, dailyAuditHook, dailyAuditSince, leadThreadGaps, linkRows, meaningCachePath, memoryRepoFor, pushLinks, runDirectiveAudit } from "../src/directive-audit.ts";
 import { loadConfig } from "../src/config.ts";
 import { freshnessTick } from "../src/freshness.ts";
 import { run as realRun } from "../src/run.ts";
-import { APPLIED_HEADING, appliesUnder, appliesWhy, briefGaps, checkedLedger, COMMON_LEDGER, DirectiveError, directiveLine, directiveText, hasDirective, ledgerProblems, loadLedger, planDirectives, requireMissing, retiredError, scopeContext, textDirectives, trimProblem } from "../src/directives.ts";
+import { appliesWhy, checkedLedger, COMMON_LEDGER, directiveLine, directiveText, ledgerProblems, loadLedger, retiredError, scopeContext, textDirectives, trimProblem } from "../src/directives.ts";
 import type { Runner } from "../src/run.ts";
 import { messageLines } from "../src/directive-hints.ts";
-import { DirectiveMissingError, eightSteps, launchLane, renderBrief, uiSteps } from "../src/launch.ts";
+import { eightSteps, launchLane, renderBrief, uiSteps } from "../src/launch.ts";
 import { depsFor, fakeClock, fakeRunner, newWorld, sent, withState, type World } from "./fakes.ts";
 
 let state: ReturnType<typeof withState>;
@@ -40,6 +40,21 @@ const local = {
 const ledgerDeps = async (patch = {}) => depsFor(world, fakeClock(T0), state.dir, { directives: { common: COMMON_LEDGER, local: await write("local.json", JSON.stringify(local)) }, watchLog: join(state.dir, "watch.log"), ...patch });
 const input = (brief: string, extra = {}) => ({ key: "lane-a", title: "t", brief, done: 'command ["bun","test"]', cwd: "/work/hr35-isaac", goal: "g", noThread: "test lane", ...extra });
 const count = (text: string, s: string) => text.split(s).length - 1;
+
+// owner Q738 (2026-12-04): what a lane must keep is held by checks in the code, not by text launch adds to its brief
+test("launch puts the lead's brief in as written: no directive of the ledger, no step block, and a brief without the four fields still launches", async () => {
+  const deps = await ledgerDeps({ backend: "aoe", leadPane: "aoe_Dori_0a1b2c3d" });
+  // in scope for every directive kind the ledger had launch add: all lanes (docs-same-pr), the repo (options-ledger), UI words
+  const bare = "ulw\n\n대시보드 화면의 프론트엔드 디자인을 고친다\n";
+  const brief = await write("bare.md", bare);
+  const r = await renderBrief(deps, input(brief));
+  expect(r.text.startsWith(bare)).toBe(true);
+  for (const block of [await eightSteps(), await uiSteps(), "## 형 지침", "[형 지침 ", "[리드 규칙 "]) expect(r.text).not.toContain(block);
+  expect(r.lines).toEqual([]);
+  const l = await launchLane(deps, input(brief));
+  expect((await deps.registry.read("lane-a"))?.pane).toBe(l.lane.pane);
+  expect(count(await Bun.file(brief).text(), "## Lane footer")).toBe(1);
+});
 
 test("the fork ledger validates, carries the template's directives and holds no links, paths or ids; a local entry overrides by id", async () => {
   const fork = loadLedger({ directives: { common: COMMON_LEDGER, local: "" } });
@@ -89,88 +104,17 @@ test("words are his original with only fillers and whole sentences left out: a r
   expect(trimProblem("기간 내 다이제스트 붙여줄게요", "기관메일 다이제스트 붙여줘", [])).toContain("words is not his original");
 });
 
-test("launch puts an inject directive in scope into the brief as the ledger writes it, once; LAUNCH_DIRECTIVE_ADDED says which and why", async () => {
-  const deps = await ledgerDeps();
-  const options = loadLedger(deps.config).entries.find((e) => e.id === "options-ledger");
-  const r = await renderBrief(deps, input(await write("brief.md", fields)));
-  expect(r.missing).toEqual([]);
-  expect(count(r.text, directiveText(options!))).toBe(1);
-  // the prompt written from his words under a one-line tag (his spoken words stay in the ledger); never the rule or a summary
-  expect(r.text).toContain(`\n[형 지침 options-ledger, 2026-10-16]\n${options?.prompt}\n`);
-  expect(r.text).not.toContain(options?.words ?? "-");
-  expect(r.text).not.toContain(options?.rule ?? "-");
-  for (const e of loadLedger(deps.config).entries) {
-    if (e.basis) expect(r.text).not.toContain(e.basis);
-    if (e.trigger) expect(r.text).not.toContain(e.trigger);
-  }
-  expect(r.text.indexOf("## 형 지침 (지침 장부에서 dori launch가 넣음)")).toBeGreaterThan(r.text.indexOf("8. 보고:"));
-  expect(r.text.indexOf("## 형 지침")).toBeLessThan(r.text.indexOf("## Lane footer"));
-  expect(r.lines.find((l) => l.startsWith("LAUNCH_DIRECTIVE_ADDED lane-a:"))).toContain("options-ledger (repo hr35-isaac)");
-  // another repo: not in scope
-  expect((await renderBrief(deps, input(await write("b2.md", fields), { cwd: "/work/app" }))).text).not.toContain("[지침 options-ledger]");
-  // a relaunch of the written brief adds nothing again
-  const again = await renderBrief(deps, input(await write("b3.md", r.text)));
-  expect(count(again.text, "[형 지침 options-ledger,")).toBe(1);
-  expect(again.lines.some((l) => l.startsWith("LAUNCH_DIRECTIVE_ADDED"))).toBe(false);
-});
-
-test("entries with via stay in the ledger and in scope but go into a brief as their one pointer; the pointer counts for them", async () => {
+test("via must name another inject entry with its own text", async () => {
   const repoRule = (id: string, rule: string) => ({ id, name: id, by: "owner", basis: "fixture basis line", words: "", rule, date: "2026-07-14", source: "x", scope: { repos: ["hr35-isaac"] }, mode: "inject", via: "repo-rules" });
   const pointer = { id: "repo-rules", name: "저장소 규칙", by: "lead", basis: "fixture basis line", rule: "이 저장소 AGENTS.md의 규칙을 읽고 그대로 따른다.", date: "2026-10-20", source: "x", scope: { repos: ["hr35-isaac"] }, mode: "inject" };
   const withPointer = { ...local, entries: [...local.entries, repoRule("rule-a", "규칙 A 원문"), repoRule("rule-b", "규칙 B 원문"), pointer] };
   const deps = await ledgerDeps({ directives: { common: COMMON_LEDGER, local: await write("pointer.json", JSON.stringify(withPointer)) }, backend: "aoe" });
   const ledger = loadLedger(deps.config);
   expect(ledgerProblems(ledger)).toEqual([]);
-  const r = await renderBrief(deps, input(await write("p.md", fields)));
-  expect(count(r.text, "[리드 규칙 repo-rules]")).toBe(1);
-  expect(r.text).not.toContain("규칙 A 원문");
-  expect(r.text).not.toContain("규칙 B 원문");
-  expect(r.lines.find((l) => l.startsWith("LAUNCH_DIRECTIVE_ADDED"))).toContain("repo-rules (repo hr35-isaac, for rule-a)");
-  // in another repo neither goes in
-  expect((await renderBrief(deps, input(await write("p2.md", fields), { cwd: "/work/app" }))).text).not.toContain("repo-rules");
-  const blocks = { "eight-steps": await eightSteps(), "ui-steps": await uiSteps() };
-  expect(briefGaps({ key: "p" }, r.text, ledger, "hr35-isaac", blocks)).toEqual([]);
-  // a brief launched before the pointer still carries the full texts: no gap either, the pointer included
-  const old = `${fields}\n[형 결정 rule-a, 2026-07-14, 원문 없음: 리드 기록]\n규칙 A 원문\n\n[형 결정 rule-b, 2026-07-14, 원문 없음: 리드 기록]\n규칙 B 원문\n`;
-  expect(briefGaps({ key: "p" }, old, ledger, "hr35-isaac", blocks).filter((g) => /rule/.test(g.id))).toEqual([]);
-  // with only one of the texts the pointer is still sent
-  const half = `${fields}\n[형 결정 rule-a, 2026-07-14, 원문 없음: 리드 기록]\n규칙 A 원문\n`;
-  expect(briefGaps({ key: "p" }, half, ledger, "hr35-isaac", blocks).filter((g) => /rule/.test(g.id)).map((g) => g.id)).toEqual(["repo-rules"]);
-  // a brief with neither: one gap, the pointer, and apply sends the pointer only
-  const lane = await laneOf(deps, "pl", await write("pl.md", fields));
-  expect(briefGaps(lane, fields, ledger, "hr35-isaac", blocks).filter((g) => /rule/.test(g.id)).map((g) => g.id)).toEqual(["repo-rules"]);
-  const dry = await applyDirectives(deps, lane, { dryRun: true });
-  expect(dry.added).toContain("repo-rules");
-  expect(dry.added).not.toContain("rule-a");
-  expect(dry.message).not.toContain("규칙 A 원문");
   // via must name another inject entry with its own text
   const bad = (via: string) => ledgerProblems({ ...ledger, entries: ledger.entries.map((e) => (e.id === "rule-a" ? { ...e, via } : e)) });
   expect(bad("nope")).toEqual(["directive rule-a: via nope must name another inject entry with its own text and no via"]);
   expect(bad("rule-b")).toEqual(["directive rule-a: via rule-b must name another inject entry with its own text and no via"]);
-});
-
-test("a brief without the four fields stops the launch (LAUNCH_DIRECTIVE_MISSING, nothing opened); --waive with a reason lets it through and records it", async () => {
-  const deps = await ledgerDeps({ backend: "aoe", leadPane: "aoe_Dori_0a1b2c3d" });
-  const bare = "ulw\n\nfix the login loop\n";
-  const brief = await write("bare.md", bare);
-  const warned: string[] = [];
-  const stopped = await launchLane(deps, input(brief), (l) => warned.push(l)).catch((e: unknown) => e);
-  expect(stopped).toBeInstanceOf(DirectiveMissingError);
-  expect(warned.find((l) => l.startsWith("LAUNCH_DIRECTIVE_MISSING lane-a four-fields:"))).toContain('--waive four-fields "<reason>"');
-  expect(await deps.registry.read("lane-a")).toBeNull();
-  expect(world.calls.some((c) => c[0] === "aoe" && c[1] === "add")).toBe(false);
-  expect(await Bun.file(brief).text()).toBe(bare);
-  expect(await Bun.file(deps.config.watchLog).text()).toMatch(/^\S+ launch LAUNCH_DIRECTIVE_MISSING lane-a four-fields:/m);
-  // --thread new opens its thread only once nothing else stops the launch: a stopped launch leaves no empty thread
-  const opened: string[] = [];
-  const withOpen = { ...deps, openThread: async (title: string) => (opened.push(title), "discord:100000000000000009") };
-  expect(await launchLane(withOpen, input(brief, { noThread: undefined, thread: "new" })).catch((e: unknown) => e)).toBeInstanceOf(DirectiveMissingError);
-  expect(opened).toEqual([]);
-  await expect(launchLane(deps, input(brief, { waive: { "four-feilds": "typo" } }))).rejects.toBeInstanceOf(DirectiveError);
-  const r = await launchLane(deps, input(brief, { waive: { "four-fields": "a one-line ops fix" } }));
-  expect(r.lane.directives?.waived).toEqual([{ id: "four-fields", reason: "a one-line ops fix", at: new Date(T0).toISOString() }]);
-  expect((await deps.registry.read("lane-a"))?.directives?.applied).toContain("docs-same-pr");
-  expect(await Bun.file(deps.config.watchLog).text()).toMatch(/^\S+ launch LAUNCH_DIRECTIVE_WAIVED lane-a four-fields: 네 칸 left out on the lead's word: a one-line ops fix/m);
 });
 
 test("scope comes from the work, not from names or quotes: a brief about directives is not UI, learning, GPU or autophagy work", async () => {
@@ -181,23 +125,17 @@ test("scope comes from the work, not from names or quotes: a brief about directi
     "[끝난 상태] (1) 지침 장부: 적용 범위(모든 lane / UI / 학습 / 릴리스·외부효과 / 노드·GPU / 오토파지 / 특정 저장소 등). 지금 지침에서 채움: 8단계 틀, UI 7단계, 이 PC 학습 금지, GPU 규칙, 관문 통과 시 미룬 결정 찾기, 승인 표 \"코드에 있음\" 열, 결과 본 뒤 바꾼 정의 표시, 문서 갱신 규칙, 옵션 장부·순서 기록 등 — 출처는 각 저장소 AGENTS.md(hr35·cytoplasm). (2) 강제: dori launch가 --ui·--cwd 저장소로 판정. (5) 시험, 문서, PR 머지·푸시, 재시작.",
   ].join("\n");
   const ctx = scopeContext(meta, ledger, { repo: "src" });
-  expect(ctx.ui).toBe(false);
+  expect(ctx.uiFromText).toEqual([]);
   expect(ctx.kinds).toEqual({});
   // the same words as work
-  expect(scopeContext("[목표] 대시보드 화면을 고친다. 프론트엔드 디자인", ledger, { repo: "app" }).ui).toBe(true);
+  expect(scopeContext("[목표] 대시보드 화면을 고친다. 프론트엔드 디자인", ledger, { repo: "app" }).uiFromText.length).toBeGreaterThan(0);
   const rl = scopeContext("E7 강화학습 학습을 노드에서 돌리고 보상 항을 고친다. 체크포인트는 iter 400.", ledger, { repo: "x" });
   expect(Object.keys(rl.kinds).sort()).toEqual(["learning"]);
-  const r = await renderBrief(await ledgerDeps(), input(await write("meta.md", `ulw\n\n${meta}\n[사용자와 장면] x\n[넘으면 안 되는 선] 없음\n`), { cwd: "/work/src" }));
-  expect(r.lines.some((l) => l.startsWith("LAUNCH_UI_HINT"))).toBe(false);
-  expect(r.text).not.toContain("[UI 지침]");
-  expect(r.text).not.toContain("no-rl-here");
-  expect(r.text).not.toContain("gate-deferred");
 });
 
-test("directive-audit: gaps of the day go to the watch log and one summary to the lead; a day without gaps stays quiet", async () => {
+test("directive-audit: gaps of the day go to the watch log and one summary to the lead; a day without gaps stays quiet; a brief is not read against the ledger", async () => {
   const deps = await ledgerDeps();
-  const full = (await renderBrief(deps, input(await write("full.md", fields)))).text;
-  const clean = { key: "clean", title: "c", thread: "discord:42", brief: await write("clean.md", full), done: "x", cwd: "/work/hr35-isaac", openedAt: "2026-10-16T05:00:00.000Z" };
+  const clean = { key: "clean", title: "c", thread: "discord:42", brief: await write("clean.md", "ulw\n\nfix the login loop\n"), done: "x", cwd: "/work/hr35-isaac", openedAt: "2026-10-16T05:00:00.000Z" };
   await deps.registry.write(clean);
   // an older lane is outside the window
   await deps.registry.write({ ...clean, key: "old", thread: "none", brief: "/nope.md", openedAt: "2026-10-14T00:00:00.000Z" });
@@ -206,8 +144,7 @@ test("directive-audit: gaps of the day go to the watch log and one summary to th
   expect(quiet.lines).toEqual(["DIRECTIVE_AUDIT_OK since 2026-10-15T06:00:00.000Z: 1 lanes and the owner's messages read against 54 directives, no gap"]);
   expect(await Bun.file(deps.config.watchLog).exists()).toBe(false);
   expect(sent(world)).toEqual([]);
-  // a lane whose brief lacks a directive and has no thread, and a standing directive of the owner nobody put in the ledger
-  // opened after every ledger entry (long-work-thread is dated 2026-10-19): an entry newer than the lane is not its gap
+  // a lane with no thread, and a standing directive of the owner nobody put in the ledger
   const afterLedger = "2099-01-01T00:00:00.000Z";
   await deps.registry.write({ ...clean, key: "gappy", thread: "none", brief: await write("gappy.md", fields), cwd: "/work/hr35-isaac", openedAt: afterLedger });
   await Bun.write(inbox, [
@@ -218,111 +155,15 @@ test("directive-audit: gaps of the day go to the watch log and one summary to th
   ].join("\n"));
   const r = await runDirectiveAudit(deps, { since: "2026-10-15T06:00:00.000Z", inbox, owner: "7" });
   const kinds = r.gaps.map((g) => `${g.lane} ${g.id}`);
-  expect(kinds).toEqual(expect.arrayContaining(["gappy docs-same-pr", "gappy options-ledger", "gappy lane-thread", "gappy long-work-thread", "- 777"]));
-  expect(kinds.some((k) => k.startsWith("clean ") || k === "- 900" || k === "- 901" || k === "- 902")).toBe(false);
+  expect(kinds.sort()).toEqual(["- 777", "gappy lane-thread", "gappy long-work-thread"]);
   expect(r.lines.find((l) => l.startsWith("DIRECTIVE_UNLEDGERED"))).toContain("https://discord.com/channels/1/2/777");
   const log = await Bun.file(deps.config.watchLog).text();
-  expect(log).toMatch(/^\S+ directive-audit DIRECTIVE_GAP gappy docs-same-pr:/m);
+  expect(log).toMatch(/^\S+ directive-audit DIRECTIVE_LEAD gappy lane-thread:/m);
   expect(sent(world).filter((t) => t.startsWith("[DIRECTIVE_AUDIT] "))).toHaveLength(1);
-  // a waiver on record is not a gap
-  await deps.registry.write({ ...clean, key: "gappy", thread: "none", openedAt: afterLedger, brief: await write("gappy.md", fields), directives: { applied: [], waived: [{ id: "lane-thread", reason: "ops", at: "t" }] } });
-  expect((await runDirectiveAudit(deps, { since: "2026-10-15T06:00:00.000Z", inbox, owner: "7", dryRun: true })).gaps.some((g) => g.id === "lane-thread")).toBe(false);
   // a lane launched with --no-thread "<reason>" has no thread on the lead's word: not a thread gap
   await deps.registry.write({ ...clean, key: "gappy", thread: "none", openedAt: afterLedger, noThread: "an internal check", brief: await write("gappy.md", fields) });
   const threadGaps = (await runDirectiveAudit(deps, { since: "2026-10-15T06:00:00.000Z", inbox, owner: "7", dryRun: true })).gaps.filter((g) => g.lane === "gappy" && (g.id === "lane-thread" || g.id === "long-work-thread"));
   expect(threadGaps).toEqual([]);
-});
-
-test("directive-audit: a local entry enters the ledger no earlier than the earliest owner message its source links, so a lane opened that morning is not its gap; a fork entry keeps its date and commits", async () => {
-  const flake = (at: string) => String((BigInt(Date.parse(at)) - 1420070400000n) << 22n);
-  // guild and channel are older than the day; the owner spoke at 16:30 and again at 18:00 KST on 2026-10-16
-  const link = (at: string) => `https://discord.com/channels/${flake("2025-01-01T00:00:00Z")}/${flake("2026-10-01T00:00:00Z")}/${flake(at)}`;
-  const said = `${link("2026-10-16T09:00:00Z")} ${link("2026-10-16T07:30:00Z")}`;
-  const withLinks = { ...local, entries: local.entries.map((e) => (e.id === "options-ledger" || e.id === "docs-same-pr" ? { ...e, source: said } : e)) };
-  const deps = await ledgerDeps({ directives: { common: COMMON_LEDGER, local: await write("links.json", JSON.stringify(withLinks)) } });
-  const inbox = await write("inbox.jsonl", "");
-  const lane = { title: "g", thread: "discord:42", done: "x", cwd: "/work/hr35-isaac" };
-  // 09:30 KST, before he said it; 17:00 KST, after his first message and before the second
-  await deps.registry.write({ ...lane, key: "morning", brief: await write("morning.md", fields), openedAt: "2026-10-16T00:30:00.000Z" });
-  await deps.registry.write({ ...lane, key: "after", brief: await write("after.md", fields), openedAt: "2026-10-16T08:00:00.000Z", directives: { applied: [], waived: [], ledger: loadLedger(deps.config).entries.map((e) => e.id) } });
-  const r = await runDirectiveAudit(deps, { since: "2026-10-15T15:00:00.000Z", inbox, owner: "7", dryRun: true });
-  const ids = r.gaps.map((g) => `${g.lane} ${g.id}`);
-  expect(ids).not.toContain("morning options-ledger");
-  expect(r.lines.some((l) => l.startsWith("DIRECTIVE_LATE morning options-ledger:") && l.includes("2026-10-16T07:30:00.000Z"))).toBe(true);
-  expect(ids).toContain("after options-ledger");
-  // docs-same-pr is a fork entry: the local line's links do not move it
-  expect(ids).toEqual(expect.arrayContaining(["morning docs-same-pr", "after docs-same-pr"]));
-});
-
-test("directive-audit: a directive that entered the ledger after the lane opened, or that the lead relayed to the lane in a [LEAD] line, is not its gap; one it never got still is", async () => {
-  const sessions = join(state.dir, "sessions");
-  const repo = join(state.dir, "ledger-repo");
-  mkdirSync(repo, { recursive: true });
-  // both ledger files in one real repo: the fork's as it is now, and the host's
-  const forkText = await Bun.file(COMMON_LEDGER).text();
-  const commonFile = join(repo, "common.json");
-  const localFile = join(repo, "local.json");
-  await Bun.write(commonFile, forkText);
-  await Bun.write(localFile, JSON.stringify(local));
-  const base = await ledgerDeps({ sessionsDir: sessions, directives: { common: commonFile, local: localFile } });
-  // git on that repo is real; the rest is the fake world
-  const run: Runner = (argv, opts) => (argv[0] === "git" && argv.includes(repo) ? realRun(argv, opts) : base.run(argv, opts));
-  const deps = { ...base, run };
-  const inbox = await write("inbox.jsonl", "");
-  const lane = { key: "gappy", title: "g", thread: "discord:42", brief: await write("gappy.md", fields), done: "x", cwd: "/work/hr35-isaac", openedAt: "2026-10-16T05:00:00.000Z" };
-  await deps.registry.write(lane);
-  // opened 2026-10-15 19:00 KST, before the day options-ledger is dated (2026-10-16)
-  await deps.registry.write({ ...lane, key: "early", brief: await write("early.md", fields), openedAt: "2026-10-15T10:00:00.000Z" });
-  const audit = async () => {
-    const r = await runDirectiveAudit(deps, { since: "2026-10-15T06:00:00.000Z", inbox, owner: "7", dryRun: true });
-    return { ids: r.gaps.map((g) => `${g.lane} ${g.id}`), lines: r.lines };
-  };
-  // the ledger's date: an entry dated after the day the lane opened is not its gap (a same-day local one: order unknown, below)
-  let r = await audit();
-  expect(r.ids).toEqual(expect.arrayContaining(["gappy docs-same-pr", "early docs-same-pr"]));
-  expect(r.ids).not.toContain("early options-ledger");
-  expect(r.lines.some((l) => l.startsWith("DIRECTIVE_LATE early options-ledger:"))).toBe(true);
-  // the commits that put eight-steps (fork, dated 2026-10-14) and options-ledger (local) into the ledger came an hour after
-  // gappy opened
-  expect(r.ids).toContain("gappy eight-steps");
-  const git = (args: string[], at: string) => Bun.$`git -C ${repo} -c user.name=t -c user.email=t@t ${args}`.env({ ...process.env, GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at }).quiet();
-  await git(["init", "-q"], "2026-10-15T00:00:00Z");
-  const fork = JSON.parse(forkText) as { entries: { id: string }[] };
-  await Bun.write(commonFile, JSON.stringify({ ...fork, entries: fork.entries.filter((e) => e.id !== "eight-steps") }, null, 2));
-  await Bun.write(localFile, JSON.stringify({ ...local, entries: local.entries.filter((e) => e.id !== "options-ledger") }, null, 2));
-  await git(["add", "common.json", "local.json"], "2026-10-15T00:00:00Z");
-  await git(["commit", "-qm", "before"], "2026-10-15T00:00:00Z");
-  await Bun.write(commonFile, forkText);
-  await Bun.write(localFile, JSON.stringify(local, null, 2));
-  await git(["commit", "-qam", "eight-steps, options-ledger"], "2026-10-16T06:00:00Z");
-  r = await audit();
-  // the fork ledger is read as committed: its commit time counts
-  expect(r.ids).not.toContain("gappy eight-steps");
-  expect(r.lines.some((l) => l.startsWith("DIRECTIVE_LATE gappy eight-steps:") && l.includes("2026-10-16T06:00:00.000Z"))).toBe(true);
-  // the local ledger is read live and committed later (often in batches): only its date counts, so a same-day entry is order unknown
-  expect(r.lines.some((l) => l.startsWith("DIRECTIVE_LATE gappy options-ledger:") && l.includes("order unknown"))).toBe(true);
-  // an entry already in the ledger when the lane opened and in neither its brief nor a relay: still a gap
-  expect(r.ids).toEqual(expect.arrayContaining(["gappy docs-same-pr", "early docs-same-pr"]));
-  // a [LEAD] line that names it, typed into another lane's session, does not supply it to gappy
-  const folder = join(sessions, "--work-hr35-isaac--");
-  mkdirSync(folder, { recursive: true });
-  const user = (at: string, text: string) => JSON.stringify({ type: "message", timestamp: at, message: { role: "user", content: [{ type: "text", text }] } });
-  const relay = "[LEAD] 지침 보충(docs-same-pr): 세션은 작업할 때 관련 문서도 같이 업데이트한다.";
-  await Bun.write(join(folder, "other.jsonl"), [user("2026-10-16T05:30:00.000Z", relay), user("2026-10-16T05:40:00.000Z", "[REPORT] other | milestone | x")].join("\n"));
-  expect((await audit()).ids).toContain("gappy docs-same-pr");
-  // nor does one typed before the lane opened (the session was another lane's then)
-  await Bun.write(join(folder, "gappy.jsonl"), [user("2026-10-16T04:30:00.000Z", relay), user("2026-10-16T05:40:00.000Z", "[REPORT] gappy | milestone | x")].join("\n"));
-  expect((await audit()).ids).toContain("gappy docs-same-pr");
-  // the lead's [LEAD] line in gappy's own session after it opened, by id: supplied
-  await Bun.write(join(folder, "gappy.jsonl"), [user("2026-10-16T05:30:00.000Z", relay), user("2026-10-16T05:40:00.000Z", "[REPORT] gappy | milestone | x")].join("\n"));
-  r = await audit();
-  expect(r.ids).not.toContain("gappy docs-same-pr");
-  expect(r.lines.some((l) => l.startsWith("DIRECTIVE_RELAYED gappy docs-same-pr:"))).toBe(true);
-  // by its text without the id: supplied too; early, which got neither, keeps the gap
-  await Bun.write(join(folder, "gappy.jsonl"), [user("2026-10-16T05:30:00.000Z", "[LEAD] 이것도 따른다: 세션은 작업할 때 관련 문서도 같이 업데이트한다."), user("2026-10-16T05:40:00.000Z", "[REPORT] gappy | milestone | x")].join("\n"));
-  r = await audit();
-  expect(r.ids).not.toContain("gappy docs-same-pr");
-  expect(r.ids).toContain("early docs-same-pr");
 });
 
 test("directives.dailyAudit false keeps the freshness loop from auditing this Dori; omitted or true it runs; dori directive-audit by hand still runs", async () => {
@@ -344,7 +185,7 @@ test("directives.dailyAudit false keeps the freshness loop from auditing this Do
   expect(manual.lines.some((l) => /^DIRECTIVE_AUDIT_(OK|DONE) /.test(l))).toBe(true);
 });
 
-test("an owner entry with words goes into briefs as its prompt: a prompt is required, may not ask, and is only for owner words", async () => {
+test("an owner entry with words carries a prompt: a prompt is required, may not ask, and is only for owner words", async () => {
   const both = loadLedger((await ledgerDeps()).config);
   expect(both.entries.filter((e) => e.by === "owner" && e.words && !e.prompt).map((e) => e.id)).toEqual([]);
   const owner = both.entries.find((e) => e.id === "docs-same-pr")!;
@@ -354,84 +195,6 @@ test("an owner entry with words goes into briefs as its prompt: a prompt is requ
     expect(ledgerProblems({ ...both, entries: [{ ...owner, prompt: asks }] })[0]).toContain("prompt is a question");
   expect(ledgerProblems({ ...both, entries: [{ ...lead, prompt: "무언가 한다." }] })[0]).toContain("prompt is for an owner entry with words");
   expect(directiveText(owner)).toBe(`[형 지침 docs-same-pr, 2026-10-10]\n${owner.prompt}`);
-  // a field with a note after its name ("[끝난 상태 — 2단계]") is that field; a missing one is not
-  const four = both.entries.find((e) => e.id === "four-fields")!;
-  expect(requireMissing(fields.replace("[끝난 상태]", "[끝난 상태 — 2단계]"), four)).toEqual([]);
-  expect(requireMissing(fields.replace("[끝난 상태] x\n", ""), four)).toHaveLength(1);
-});
-
-const laneOf = async (deps: Awaited<ReturnType<typeof ledgerDeps>>, key: string, brief: string) => {
-  const lane = { key, title: "t", thread: "discord:42", brief, done: "x", cwd: "/work/hr35-isaac", pane: `aoe_${key}_0a1b2c3d`, openedAt: "2026-10-16T05:00:00.000Z" };
-  await deps.registry.write(lane);
-  return lane;
-};
-
-test("directives apply: a lane launched before the ledger gets what its brief lacks, sent and added to the brief once; the audit then reads no gap", async () => {
-  const deps = await ledgerDeps({ backend: "aoe" });
-  const ledger = loadLedger(deps.config);
-  const blocks = { "eight-steps": await eightSteps(), "ui-steps": await uiSteps() };
-  // a brief as launch wrote it before the ledger: the lead's text, then what launch appended
-  const old = `${fields}\n## Past signals (written by dori launch)\n- none\n\n## Lane footer (written by dori launch)\n- Key: old.\n`;
-  const lane = await laneOf(deps, "old", await write("old.md", old));
-  const before = briefGaps(lane, old, ledger, "hr35-isaac", blocks).map((g) => g.id);
-  expect(before).toEqual(expect.arrayContaining(["eight-steps", "docs-same-pr", "options-ledger"]));
-  const r = await applyDirectives(deps, lane);
-  expect(r.ok).toBe(true);
-  expect(r.added).toEqual(before);
-  // one [LEAD] message with every text, as launch writes them (typed in SEND_CHUNK_BYTES pieces, so read as one text)
-  const typed = sent(world).join("");
-  expect(typed.split("[LEAD] 지침 보충")).toHaveLength(2);
-  const options = ledger.entries.find((e) => e.id === "options-ledger")!;
-  expect(typed).toContain(directiveText(options));
-  expect(typed).toContain(blocks["eight-steps"]);
-  const text = await Bun.file(lane.brief).text();
-  // the lead's text above is untouched; the section sits before what launch appended
-  expect(text.startsWith(fields.replace(/\s*$/, ""))).toBe(true);
-  expect(text.indexOf(APPLIED_HEADING)).toBeGreaterThan(text.indexOf("[넘으면 안 되는 선]"));
-  expect(text.indexOf(APPLIED_HEADING)).toBeLessThan(text.indexOf("## Past signals"));
-  expect(text.endsWith("## Lane footer (written by dori launch)\n- Key: old.\n")).toBe(true);
-  expect(count(text, directiveText(options))).toBe(1);
-  // the audit's gap check reads the section as part of the brief; the scope did not change with the added words
-  expect(briefGaps(lane, text, ledger, "hr35-isaac", blocks)).toEqual([]);
-  expect(scopeContext(text, ledger, { repo: "hr35-isaac" }).kinds).toEqual(scopeContext(old, ledger, { repo: "hr35-isaac" }).kinds);
-  // words of a directive added there are not the lane's work: a section full of UI words does not make it UI work
-  expect(scopeContext(withApplied(old, ["대시보드 화면 프론트엔드 디자인 UI"]), ledger, { repo: "x" }).ui).toBe(false);
-  expect(await Bun.file(deps.config.watchLog).text()).toMatch(/^\S+ directives DIRECTIVES_APPLIED old: eight-steps, /m);
-  expect((await deps.registry.read("old"))?.directives?.applied).toEqual(expect.arrayContaining(before));
-  // again: nothing to send, nothing written
-  const again = await applyDirectives(deps, (await deps.registry.read("old"))!);
-  expect(again.lines.at(-1)).toStartWith("DIRECTIVES_APPLY_NONE old");
-  expect(sent(world).filter((t) => t.startsWith("[LEAD] 지침 보충"))).toHaveLength(1);
-  expect(await Bun.file(lane.brief).text()).toBe(text);
-});
-
-test("a brief that quotes a section heading inside a field keeps that field: only a heading on a line of its own starts the section", async () => {
-  const deps = await ledgerDeps({ backend: "aoe" });
-  const ledger = loadLedger(deps.config);
-  const blocks = { "eight-steps": await eightSteps(), "ui-steps": await uiSteps() };
-  // this lane's own brief: its [끝난 상태] names the section by its heading, and two fields follow it
-  const quoting = fields.replace("[끝난 상태] x", `[끝난 상태] 같은 블록을 브리프 파일의 "${APPLIED_HEADING}" 절로 기록, "${"## 형 지침 (지침 장부에서 dori launch가 넣음)"}"도 그대로`);
-  const four = ledger.entries.find((e) => e.id === "four-fields")!;
-  expect(requireMissing(quoting, four)).toEqual([]);
-  const old = `${quoting}\n## Lane footer (written by dori launch)\n- Key: q.\n`;
-  const lane = await laneOf(deps, "q", await write("q.md", old));
-  await applyDirectives(deps, lane);
-  const text = await Bun.file(lane.brief).text();
-  // apply starts its own section (the quoted heading is not one), and the gap check then finds nothing missing
-  expect(text).toContain(`\n${APPLIED_HEADING}\n`);
-  expect(briefGaps(lane, text, ledger, "hr35-isaac", blocks).map((g) => g.id)).toEqual([]);
-});
-
-test("directives apply: a message the lane did not take leaves the brief as it was; a missing four fields is listed, not sent", async () => {
-  const deps = await ledgerDeps({ backend: "aoe" });
-  world.stuckReads = 99;
-  const old = "ulw\n\nfix the login loop\n";
-  const lane = await laneOf(deps, "bare", await write("bare-old.md", old));
-  const r = await applyDirectives(deps, lane);
-  expect(r.ok).toBe(false);
-  expect(r.lines).toContain("DIRECTIVES_APPLY_REQUIRE bare four-fields: 네 칸 is a brief requirement, not a text to send; the lead writes it into the lane's brief");
-  expect(r.lines.at(-1)).toStartWith("DIRECTIVES_APPLY_NOT_SENT bare aoe_bare_0a1b2c3d");
-  expect(await Bun.file(lane.brief).text()).toBe(old);
 });
 
 test("directives check: a reviewer of another family reads each new prompt against his words; CHANGED fails, SAME is not asked again", async () => {
@@ -473,15 +236,7 @@ test("directives check: a reviewer of another family reads each new prompt again
   expect(readFileSync(kept, "utf8")).toBe("I think it is fine");
 });
 
-test("the blocks the ledger names are the ones launch inserts", async () => {
-  const deps = await ledgerDeps();
-  const r = await renderBrief(deps, input(await write("ui.md", fields), { ui: true }));
-  expect(r.text).toContain(await uiSteps());
-  expect(r.text).toContain(await eightSteps());
-  expect((await deps.registry.list()).length).toBe(0);
-});
-
-test("directive-audit: a bad local line is left out with DIRECTIVES_LOCAL_SKIP and the rest is audited; the lead gets it in the inbox and pane; launch still refuses it", async () => {
+test("directive-audit: a bad local line is left out with DIRECTIVES_LOCAL_SKIP and the rest is audited; the lead gets it in the inbox and pane; the strict load still names it", async () => {
   // a source-only line for an id the fork does not have (Yoodori 2026-10-20), a fork override that breaks a field, and no entry at all
   const broken = { ...local, entries: [...local.entries, { id: "not-in-fork", source: "https://discord.com/channels/1/2/6" }, { id: "docs-same-pr", mode: "nope" }, "x"] };
   const deps = await ledgerDeps({ directives: { common: COMMON_LEDGER, local: await write("broken.json", JSON.stringify(broken)) } });
@@ -588,13 +343,8 @@ test("directive-audit: a line of the lead's memory that keeps a ledger directive
   expect((await runDirectiveAudit(deps, { ...opts, memory: join(state.dir, "no-repo") })).lines[0]).toStartWith("DIRECTIVES_MEMORY_SKIP");
 });
 
-test("a lane's brief is stored as an absolute path, and one stored relative (older lanes) is read from the lane's cwd, not from wherever the audit runs", async () => {
+test("a lane's brief is stored as an absolute path", async () => {
   const deps = await ledgerDeps();
-  const full = (await renderBrief(deps, input(await write("full.md", fields)))).text;
-  await write("lanes/rel.brief.md", full);
-  await deps.registry.write({ key: "rel", title: "r", thread: "discord:42", brief: "lanes/rel.brief.md", done: "x", cwd: state.dir, openedAt: "2026-10-16T05:00:00.000Z" });
-  const r = await runDirectiveAudit(deps, { since: "2026-10-15T06:00:00.000Z", inbox: await write("inbox.jsonl", ""), owner: "7", dryRun: true });
-  expect(r.lines.filter((l) => l.includes("is not there"))).toEqual([]);
   const here = process.cwd();
   process.chdir(state.dir);
   try {
@@ -639,15 +389,9 @@ test("a briefOnly entry reaches a brief only when its scope hits, and the lead's
   expect(thread.find(({ e }) => e.id === "pair-route")?.why).toBe("all lanes");
 });
 
-// the owner's "없는 건 없애" has no clause boundary to trim at: his entry stays on record for the lead and never goes
-// into a brief as text (the lead writes the limit in; launch/audit enforcement is a follow-up)
-test("upstream-released-only is a lead record: no brief gets its text from the ledger", async () => {
+// the owner's "없는 건 없애" has no clause boundary to trim at: his entry stays on record for the lead
+test("upstream-released-only is a lead record: the lead's hints never say to remove without the limit", async () => {
   const ledger = loadLedger({ directives: { common: COMMON_LEDGER, local: "" } });
-  const task = "원본 main 커밋 이식: 원본 PR #37을 우리 쪽에 들이는 이식 레인. upstream 링크를 주석으로 단다.";
-  for (const pick of [undefined, { model: "m", picked: [{ id: "upstream-released-only", why: "x" }] }]) {
-    const plan = planDirectives(task, ledger, scopeContext(task, ledger, { repo: "r" }), {}, pick);
-    expect([...plan.add.map(({ e }) => e.id), ...plan.missing.map(({ e }) => e.id)]).not.toContain("upstream-released-only");
-  }
   expect(textDirectives("원본 main에 들어간 것만 이식", ledger).map(({ e }) => e.id)).toContain("upstream-released-only");
   // what the lead reads (inbox hints, dori thread open) never says to remove without the limit
   const hint = messageLines("원본 main에 들어간 것만 이식", ledger).find((l) => l.includes("upstream-released-only"))!;
@@ -656,22 +400,6 @@ test("upstream-released-only is a lead record: no brief gets its text from the l
   for (const line of [hint, ...thread]) expect(line).not.toMatch(/없애|없앤/);
 });
 
-// the owner 2026-11-06: only the lead's and the lane's main model are set by hand, the rest follows omo's defaults; every
-// lane gets it, so a lead does not forbid or swap a lane's helper models, even when the brief never says "model"
-test("model-defaults reaches every lane's brief, whatever the brief is about and whatever the small model picks", () => {
-  const ledger = loadLedger({ directives: { common: COMMON_LEDGER, local: "" } });
-  const e = ledger.entries.find((x) => x.id === "model-defaults")!;
-  const task = "[목표] 탁구 녹화 화면의 글자를 고친다.";
-  for (const pick of [undefined, { model: "m", picked: [] }]) {
-    const plan = planDirectives(task, ledger, scopeContext(task, ledger, { repo: "r" }), {}, pick);
-    expect(plan.add.map(({ e }) => e.id)).toContain("model-defaults");
-  }
-  expect(directiveText(e).startsWith("[형 지침 model-defaults, 2026-11-06]\n")).toBe(true);
-  expect(hasDirective(`${fields}\n${directiveText(e)}\n`, e)).toBe(true);
-});
-
-// an every-lane entry is in a message's hints only when its own keywords are in the owner's text (lead decision 2026-11-07):
-// a lead answering a lookup without a lane still sees it, and an every-lane entry without keywords stays out of hints
 test("every-lane entries join an owner message's hints by their own keywords only", async () => {
   const kw = { id: "web-first", name: "웹 일 먼저 보기", by: "lead", basis: "fixture basis line", words: "", trigger: "t", rule: "웹 일은 이 도구를 먼저 쓴다.", date: "2026-11-07", source: "x", scope: { all: true, keywords: ["로그인", "사이트"] }, mode: "inject" };
   const ledger = loadLedger({ directives: { common: COMMON_LEDGER, local: await write("kw.json", JSON.stringify({ entries: [kw] })) } });
@@ -692,104 +420,6 @@ test("no scope narrowed for briefs hits the eight-step template by itself: it wo
   expect(narrowed.filter((e) => appliesWhy(e, ctx)).map((e) => e.id)).toEqual([]);
 });
 
-// owner Q482: launch fixes the every-lane entries and the repo's own; a small model picks among the rest, and the rules decide when it cannot
-const withModel = <T extends { run: (...a: never[]) => unknown }>(deps: T, reply: { code: number; out: string } | readonly { code: number; out: string }[]) => {
-  const asked: string[][] = [];
-  const run = (cmd: string[], opts?: unknown) => {
-    if (cmd[0] !== "omo") return (deps.run as (c: string[], o?: unknown) => unknown)(cmd, opts);
-    asked.push([...cmd, ...((opts as { stdin?: string } | undefined)?.stdin !== undefined ? [(opts as { stdin: string }).stdin] : [])]); // a long prompt reaches omo on stdin
-    const r = "code" in reply ? reply : reply[asked.length - 1]!;
-    return Promise.resolve({ ...r, err: "" });
-  };
-  const config = { ...(deps as unknown as { config: { directives: object } }).config, directives: { ...(deps as unknown as { config: { directives: object } }).config.directives, pickModel: "anthropic-subscription/claude-haiku-5-5" } };
-  return { deps: { ...deps, run, config } as T, asked };
-};
-const pickBrief = fields.replace("로그인 고침", "유돌한테 넘길 일을 정리한다");
-
-test("launch: the model's pick decides the non-fixed entries, every-lane and repo entries stay, the choice is on the lane's record", async () => {
-  const { deps, asked } = withModel(await ledgerDeps(), { code: 0, out: 'x {"picked":[{"id":"transcribe-yoodori","why":"녹음"},{"id":"not-an-id","why":"?"}]}' });
-  const r = await renderBrief(deps, input(await write("pick.md", pickBrief)));
-  expect(asked.length).toBe(3);
-  expect(asked[0]!.join(" ")).not.toContain("ulw");
-  expect(r.draft.directives?.pick?.picked.map((p) => p.id)).toEqual(["transcribe-yoodori"]);
-  const applied = r.draft.directives?.applied ?? [];
-  expect(applied).toEqual(expect.arrayContaining(["transcribe-yoodori", "docs-same-pr", "eight-steps", "options-ledger"]));
-  // the rule would call pair-route for the name in the brief; the model did not
-  expect(applied).not.toContain("pair-route");
-  expect(r.lines.find((l) => l.startsWith("LAUNCH_DIRECTIVE_PICKED"))).toContain("transcribe-yoodori");
-});
-
-test("launch: the three runs are merged; a run that fails adds nothing and the others still count", async () => {
-  const one = (id: string) => ({ code: 0, out: `{"picked":[{"id":"${id}","why":"w"}]}` });
-  const both = withModel(await ledgerDeps(), [one("transcribe-yoodori"), { code: 1, out: "" }, one("deck-context")]);
-  const r = await renderBrief(both.deps, input(await write("merge.md", pickBrief)));
-  expect(r.draft.directives?.pick?.picked.map((p) => p.id).sort()).toEqual(["deck-context", "transcribe-yoodori"]);
-  expect(r.draft.directives?.pick?.runs).toEqual({ asked: 3, answered: 2 });
-  expect(r.draft.directives?.pickFallback).toBeUndefined();
-  expect(r.lines.find((l) => l.startsWith("LAUNCH_DIRECTIVE_PICKED"))).toContain("2 of 3 runs answered");
-});
-
-test("launch: a model that fails, answers without JSON or names nothing leaves the choice to the scope rules, and the record says why", async () => {
-  for (const reply of [{ code: 1, out: "" }, { code: 0, out: "ULTRAWORK MODE ENABLED!" }, { code: 0, out: '{"picked":[]}' }, { code: 0, out: '{"picked":[{"id":"not-an-id"}]}' }]) {
-    const { deps } = withModel(await ledgerDeps(), reply);
-    const r = await renderBrief(deps, input(await write("fall.md", pickBrief)));
-    expect(r.draft.directives?.pick).toBeUndefined();
-    expect(r.draft.directives?.pickFallback).toContain("claude-haiku");
-    expect(r.draft.directives?.applied).toContain("pair-route");
-    expect(r.lines.some((l) => l.startsWith("LAUNCH_DIRECTIVE_PICK_FALLBACK"))).toBe(true);
-  }
-});
-
-test("the model reads the whole brief, and a directive it never saw is decided by its scope rule, so apply still delivers it", async () => {
-  const far = `${fields}\n${"채움 ".repeat(5000)}\n맨 끝 요구`;
-  const { deps, asked } = withModel(await ledgerDeps(), { code: 0, out: '{"picked":[{"id":"transcribe-yoodori","why":"w"}]}' });
-  const r = await renderBrief(deps, input(await write("far.md", far)));
-  expect(asked[0]!.join(" ")).toContain("맨 끝 요구");
-  expect(r.draft.directives?.pick?.evaluated).toContain("pair-route");
-  const ledger = loadLedger(deps.config);
-  const pick = r.draft.directives!.pick!;
-  const ctx = scopeContext(pickBrief, ledger, { repo: "some-repo" });
-  const route = ledger.entries.find((e) => e.id === "pair-route")!;
-  // seen and left out; a later entry with the same scope has not been seen
-  expect(appliesUnder(route, ctx, pick)).toBeUndefined();
-  expect(appliesUnder({ ...route, id: "entered-later" }, ctx, pick)).toStartWith("keyword ");
-  // a brief that cannot go through an argument leaves it to the rules
-  const huge = await renderBrief(deps, input(await write("huge.md", `${fields}\n${"채움 ".repeat(40000)}`)));
-  expect(huge.draft.directives?.pickFallback).toContain("too long");
-});
-
-test("directives apply on a lane with a pick: a directive added after the launch is sent, one the model left out is not, and the pick stays on the record", async () => {
-  const late = { id: "late-rule", name: "늦게 든 지침", by: "owner", basis: "fixture basis line", words: "로그인 일은 늘 두 번 본다", prompt: "로그인 일은 늘 두 번 본다.", date: "2026-10-16", source: "https://discord.com/channels/1/2/9", scope: { keywords: ["로그인"] }, mode: "inject" };
-  const deps = await ledgerDeps({ backend: "aoe", directives: { common: COMMON_LEDGER, local: await write("late.json", JSON.stringify({ ...local, entries: [...local.entries, late] })) } });
-  const ledger = loadLedger(deps.config);
-  const seen = ledger.entries.filter((e) => e.id !== "late-rule").map((e) => e.id);
-  const lane = await laneOf(deps, "pick-apply", await write("pick-apply.md", `${fields}유돌한테 넘긴다\n`));
-  const pick = { model: "m", picked: [{ id: "transcribe-yoodori", why: "w" }], runs: { asked: 3, answered: 3 }, evaluated: seen };
-  await deps.registry.patch("pick-apply", { directives: { applied: [], waived: [], pick } });
-  const r = await applyDirectives(deps, (await deps.registry.read("pick-apply"))!);
-  expect(r.ok).toBe(true);
-  expect(r.added).toEqual(expect.arrayContaining(["late-rule", "transcribe-yoodori", "docs-same-pr"]));
-  expect(r.added).not.toContain("pair-route");
-  expect((await deps.registry.read("pick-apply"))?.directives?.pick).toEqual(pick);
-  expect(lane.key).toBe("pick-apply");
-});
-
-test("directive-audit against a pick: what the model chose and the brief lacks is a gap, what it left out is listed and not counted", async () => {
-  const deps = await ledgerDeps();
-  const ledger = loadLedger(deps.config);
-  const pick = { model: "m", picked: [{ id: "transcribe-yoodori", why: "녹음" }] };
-  const lane = { key: "picked", title: "t", thread: "discord:42", brief: await write("audit-pick.md", pickBrief), done: "x", cwd: "/work/hr35-isaac", openedAt: "2099-01-01T00:00:00.000Z", directives: { applied: [], waived: [], pick } };
-  const blocks = { "eight-steps": await eightSteps(), "ui-steps": await uiSteps() };
-  const r = await laneGapSplit(deps, lane as never, ledger, blocks, { files: [] });
-  const ids = r.gaps.map((g) => g.id);
-  expect(ids).toEqual(expect.arrayContaining(["transcribe-yoodori", "docs-same-pr", "options-ledger"]));
-  expect(ids).not.toContain("pair-route");
-  expect(r.excused.find((x) => x.gap.id === "pair-route")?.line).toStartWith("DIRECTIVE_PICK_SKIPPED picked pair-route:");
-  // a lane launched without a pick is read by the rules as before
-  const { pick: _gone, ...rest } = lane.directives;
-  expect((await laneGapSplit(deps, { ...lane, directives: rest } as never, ledger, blocks, { files: [] })).gaps.map((g) => g.id)).toContain("pair-route");
-});
-
 test("directive-audit: a thread the lead opened without reading the ledger and no lane works in is DIRECTIVE_LEAD; a checked one, a lane's and an older one are not", () => {
   const since = "2026-11-02T00:00:00.000Z";
   // a snowflake made 2026-11-02T05:09:08Z (MooDori's card thread, opened from the owner's message) and one from October
@@ -807,7 +437,7 @@ test("directive-audit: a thread the lead opened without reading the ledger and n
 
 // 2026-11-02 (#239): the owner asked why dropped directives stayed in the ledger marked retired; they are deleted now, and an
 // entry still marked retired stops every read the same way instead of applying again or half-applying
-test("an entry marked retired stops every read of the ledger with one error: launch, hint, audit, table, prompts, check", async () => {
+test("an entry marked retired stops every read of the ledger with one error: hint, audit, table, prompts, check", async () => {
   const local = await write("retired.json", JSON.stringify({ entries: [{ id: "request-thread", retired: "2026-10-21: test", source: "x" }] }));
   const error = retiredError(local, "request-thread");
   const cfg = { directives: { common: COMMON_LEDGER, local } };
@@ -816,7 +446,6 @@ test("an entry marked retired stops every read of the ledger with one error: lau
   // a message's hint and a lead's thread (tolerant, a bad local line left out otherwise)
   expect(() => checkedLedger(cfg, { tolerant: true })).toThrow(error);
   const deps = await ledgerDeps({ directives: cfg.directives });
-  await expect(renderBrief(deps, input(await write("r.md", "ulw\n\n[목표] 시험")))).rejects.toThrow(error);
   const audit = await auditOrReport(deps, { since: "2026-11-01T00:00:00.000Z", inbox: join(state.dir, "inbox.jsonl"), owner: "", dryRun: true });
   expect(audit.failed).toBe(true);
   expect(audit.lines).toEqual([`DIRECTIVE_AUDIT_FAILED since 2026-11-01T00:00:00.000Z: ${error}`]);
@@ -833,18 +462,3 @@ test("scope replay 2026-11-02: a lane that runs node (Node.js) or edits a gate's
   expect(Object.keys(scopeContext("노드에서 GPU 학습을 돌리고 노드 두 대를 쓴다.", ledger, { repo: "x" }).kinds)).toContain("gpu");
 });
 
-test("an owner entry amended by a later message moves its date: a brief holding the old tag and prompt lacks it, so apply sends the new one", () => {
-  const before = { id: "split", name: "n", by: "owner" as const, basis: "b", words: "공돌이 만들고", prompt: "영상은 공돌이 맡는다.", date: "2026-11-04", source: "s", scope: { keywords: ["영상"] }, mode: "inject" as const, layer: "common" as const };
-  const after = { ...before, words: "공돌이 만들고 / 회사 자료는 무돌", prompt: "연구 영상은 공돌이, 회사 자료는 무돌이 맡는다.", date: "2026-11-05" };
-  const old = `${fields}\n## 형 지침\n\n${directiveText(before)}\n`;
-  expect(hasDirective(old, before)).toBe(true);
-  expect(hasDirective(old, after)).toBe(false);
-  expect(hasDirective(`${fields}\n${directiveText(after)}\n`, after)).toBe(true);
-});
-
-test("video-split amended at 00:13 KST (owner 2026-11-05): a brief launched with the 2026-11-04 split lacks the amended one", () => {
-  const e = loadLedger({ directives: { common: COMMON_LEDGER, local: "" } }).entries.find((x) => x.id === "video-split")!;
-  const old = `${fields}\n[형 지침 video-split, 2026-11-04]\n영상 만드는 일은 공돌이 맡는다. 영상 도구 rv는 짱돌이 맡다가 수돌에게 넘긴다.\n`;
-  expect(hasDirective(old, e)).toBe(false);
-  expect(hasDirective(`${fields}\n${directiveText(e)}\n`, e)).toBe(true);
-});

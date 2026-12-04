@@ -6,8 +6,7 @@ import { join } from "node:path";
 import { addItem, todoProofRule, launchRules, APPROVED_RULE, type BacklogItem, BacklogError, backlogTick, dayReport, decideItem, DRAFT_ONLY_RULE, dropItem, feedIntake, feedItemId, type FeedTodo, inboxReader, type InboxRow, orderIntake, readLines, pairIntake, isPairItem, flockDir, followUpId, hostReserve, laneKeyOf, listItems, READ_ONLY_RULE, rowItemId, readItem, StartRefused, todoOf, type TickDeps, withBacklogLock, writeLimit } from "../src/backlog.ts";
 import { type BacklogSettings, loadConfig } from "../src/config.ts";
 import type { Lane } from "../src/registry.ts";
-import { briefGaps, COMMON_LEDGER, loadLedger } from "../src/directives.ts";
-import { asStartFailure, eightSteps, LaunchError, LaunchFailed, launchLane, uiSteps, validateLaunch } from "../src/launch.ts";
+import { asStartFailure, LaunchError, LaunchFailed, launchLane, validateLaunch } from "../src/launch.ts";
 import { depsFor, fakeClock, fakeRunner, newWorld } from "./fakes.ts";
 
 const SETTINGS: BacklogSettings = { enabled: true, everyMin: 60, maxLanes: 3, maxStarts: 1, hostMaxLanes: 2, hostDir: "", pairRepairPattern: "", intakeDone: "file {stateDir}/backlog/reports/{id}.md", writeNeedsOwnerLink: false, feedCommand: [], orderKinds: [], dayReportAt: "", timeZone: "UTC" };
@@ -816,17 +815,13 @@ test("a todo no longer listed (finished or deleted on the dashboard) never start
   expect(readItem(state, "todo-pb-0123456789ab-2")?.status).toBe("open");
 });
 
-test("a dashboard todo's launch copy carries the four fields dori launch requires, approved or draft (a missing one held every todo)", async () => {
+test("a dashboard todo launches approved or draft", async () => {
   // Given: one card-approved todo and one taken in without a card
   await feedSweep([boardTodo("1", { auto_applied: false, card_approved_at: "2026-11-01T01:00:00Z" }), boardTodo("2")]);
   // When
   await backlogTick(deps({}, { maxStarts: 2 }), { force: true });
-  // Then: the fork ledger's four-fields check finds no gap in either copy
-  const ledger = loadLedger({ directives: { common: COMMON_LEDGER, local: "" } });
-  const blocks = { "eight-steps": await eightSteps(), "ui-steps": await uiSteps() };
-  const gaps = ["todo-pb-0123456789ab-1", "todo-pb-0123456789ab-2"].map((id) => briefGaps({ key: laneKeyOf(id) }, sentBrief(id), ledger, "", blocks).map((g) => g.id));
+  // Then
   expect(launched).toEqual(["todo-pb-0123456789ab-1", "todo-pb-0123456789ab-2"]);
-  expect(gaps.map((g) => g.includes("four-fields"))).toEqual([false, false]);
 });
 
 test("a todo the lead dropped stays dropped when the feed lists it again", async () => {
@@ -1018,17 +1013,14 @@ test("an order with no room waits on the list and starts when room comes; it is 
   expect(rows.filter((r) => r.kind === "backlog-held")).toEqual([]);
   expect(free.some((l) => l.startsWith("BACKLOG_STARTED dashboard-order-13"))).toBe(true);
 });
-test("an order's launch copy carries the four fields dori launch requires", async () => {
+test("an order's launch copy carries the owner's order", async () => {
   // Given
   orderPass([]);
   orderPass([orderRow(14, "2026-11-02T15:01:00.000Z")]);
   // When
   await backlogTick(deps(), { force: true });
   // Then
-  const ledger = loadLedger({ directives: { common: COMMON_LEDGER, local: "" } });
-  const gaps = briefGaps({ key: laneKeyOf("dashboard-order-14") }, sentBrief("dashboard-order-14"), ledger, "", { "eight-steps": await eightSteps(), "ui-steps": await uiSteps() }).map((g) => g.id);
   expect(launched).toEqual(["dashboard-order-14"]);
-  expect(gaps).not.toContain("four-fields");
   expect(sentBrief("dashboard-order-14")).toContain("[대시보드 지시 #14] 이거 한거 아니야?");
 });
 
@@ -1366,7 +1358,7 @@ test("SooDori takes the other Doris' '수돌, 수리 요청' posts, with a relay
   expect(readItem(state, "pair-3001")).toMatchObject({ by: "pair:B1", row: "3001", priority: 5 });
 });
 
-test("a repair's launch copy carries the four fields, and a repair that cannot start waits on the list, never handed back to the lead", async () => {
+test("a repair that cannot start waits on the list, never handed back to the lead", async () => {
   // Given
   const list: InboxRow[] = [{ id: "4000", scope: "pair-bot", author_id: "B1", content: "옛 글" }];
   await pairPass(list);
@@ -1377,10 +1369,7 @@ test("a repair's launch copy carries the four fields, and a repair that cannot s
   now = T0 + 60 * 60_000;
   await backlogTick(deps({ busy: async () => ["load"] }), { force: true });
   // Then
-  const ledger = loadLedger({ directives: { common: COMMON_LEDGER, local: "" } });
-  const gaps = briefGaps({ key: laneKeyOf("pair-4001") }, sentBrief("pair-4001"), ledger, "", { "eight-steps": await eightSteps(), "ui-steps": await uiSteps() }).map((g) => g.id);
   expect(launched).toEqual(["pair-4001"]);
-  expect(gaps).not.toContain("four-fields");
   expect(readItem(state, "pair-4002")?.status).toBe("open");
   expect(rows.filter((r) => r.kind === "backlog-held")).toEqual([]);
 });

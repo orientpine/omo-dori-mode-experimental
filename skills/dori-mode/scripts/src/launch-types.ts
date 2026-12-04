@@ -1,10 +1,7 @@
 import { StartRefused } from "./backlog.ts";
-import type { DirectivePick } from "./directives.ts";
 import type { BudgetLimits } from "./supervision.ts";
 
 export type LaunchInput = {
-  // what the small model already chose for this launch (a second render with the new thread's ref)
-  readonly pick?: { readonly pick?: DirectivePick; readonly pickFallback?: string };
   readonly key: string;
   readonly title: string;
   readonly brief: string;
@@ -31,10 +28,6 @@ export type LaunchInput = {
   readonly challengeBefore?: readonly string[];
   // the lane needs the GPU: its sessions start without config launchEnv
   readonly useGpu?: boolean;
-  // UI work: the owner's seven UI steps (references/ui-work.md) go at the top of the brief
-  readonly ui?: boolean;
-  // directive id -> the lead's reason: dori launch --waive <id> "<reason>" leaves that directive of the ledger out
-  readonly waive?: Readonly<Record<string, string>>;
   // started by the backlog pass (dori backlog), the only launch that may use a "bl-" key
   readonly backlog?: boolean;
 };
@@ -61,9 +54,3 @@ export class ThreadMissingError extends LaunchError {}
 // --thread new while related open threads exist and no --why-new: the LAUNCH_RELATED_THREAD lines; nothing was opened.
 export class RelatedThreadError extends ThreadMissingError {}
 
-// A require directive of the ledger the brief does not meet: nothing was opened, written or registered.
-export class DirectiveMissingError extends LaunchError {
-  constructor(readonly lines: readonly string[]) {
-    super(lines.join("\n"));
-  }
-}

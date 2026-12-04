@@ -111,14 +111,6 @@ const deps: FlowDeps = {
   channels: [process.env["DORI_DISCORD_CHANNEL"], process.env["DORI_DISCORD_PAIR_CHANNEL"], process.env["DORI_DISCORD_WATCH_CHANNELS"]].flatMap((v) => (v ?? "").split(/[\s,]+/)).filter(Boolean),
 };
 const [command = "", ...rest] = process.argv.slice(2);
-// --waive <id> "<reason>" takes two values, which parseArgs cannot: taken out of the arguments first
-const waive: Record<string, string> = {};
-for (let i = rest.indexOf("--waive"); i >= 0; i = rest.indexOf("--waive")) {
-  const [id, reason] = [rest[i + 1], rest[i + 2]];
-  if (!id || !reason?.trim() || id.startsWith("--") || reason.startsWith("--")) die('--waive takes a directive id and a reason: --waive <id> "<reason>"');
-  waive[id ?? ""] = reason?.trim() ?? "";
-  rest.splice(i, 3);
-}
 const options = {
   title: { type: "string" }, brief: { type: "string" }, done: { type: "string" }, thread: { type: "string" },
   model: { type: "string" }, cwd: { type: "string" }, pane: { type: "string" }, evidence: { type: "string", multiple: true },
@@ -127,7 +119,7 @@ const options = {
   option: { type: "string", multiple: true }, session: { type: "string" }, tmux: { type: "string" }, open: { type: "boolean" },
   from: { type: "string" }, first: { type: "string" }, "open-card": { type: "boolean" },
   "done-weak-ok": { type: "boolean" }, tag: { type: "string", multiple: true }, lane: { type: "string" }, metric: { type: "string" }, hypothesis: { type: "string" }, date: { type: "string" }, post: { type: "boolean" },
-  pull: { type: "boolean" }, push: { type: "boolean" }, "dry-run": { type: "boolean" }, help: { type: "boolean" }, "use-gpu": { type: "boolean" }, ui: { type: "boolean" },
+  pull: { type: "boolean" }, push: { type: "boolean" }, "dry-run": { type: "boolean" }, help: { type: "boolean" }, "use-gpu": { type: "boolean" },
   hypotheses: { type: "string", multiple: true }, test: { type: "string", multiple: true }, "no-hypotheses": { type: "string" }, improved: { type: "boolean" }, template: { type: "boolean" },
   goal: { type: "string" }, "challenge-before": { type: "string", multiple: true }, plan: { type: "string" }, kind: { type: "string" }, result: { type: "string" },
   direction: { type: "string" }, next: { type: "string" }, gpu: { type: "string", multiple: true }, "gpu-all": { type: "boolean" }, mode: { type: "string" }, minutes: { type: "string" },
@@ -179,7 +171,7 @@ for (const [name, spec] of Object.entries(options)) {
   // (upstream sisyphuslabs/dori-superagent#242)
   if (spec.type === "boolean" && typeof value === "string") die(`--${name} takes no value`);
 }
-const cli = makeCli(command, rest, flags, config, deps, waive, discordToken, import.meta.path, import.meta.url, makeSignal());
+const cli = makeCli(command, rest, flags, config, deps, discordToken, import.meta.path, import.meta.url, makeSignal());
 const { cardDir, threadStatuses, ownDiscord, env } = makeDiscordDeps(cli);
 
 const commands: Readonly<Record<string, Command>> = {

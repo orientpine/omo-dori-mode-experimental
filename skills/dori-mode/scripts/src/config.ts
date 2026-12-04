@@ -146,7 +146,7 @@ export const loadConfig = async (path = configPath(), home = homedir(), warn: (l
     watchLog: expandHome(raw.watchLog ?? join(stateDir, "lanes.log"), home),
     update: { ...merged.update, repo, alertPane: raw.update?.alertPane ?? leadPane, services: merged.update.services.map((s) => ({ ...s, paths: s.paths ?? ["skills/dori-mode/scripts/src/"], log: expandHome(s.log ?? "", home), ready: s.ready ?? "" })) },
     defaultCwd: expandHome(merged.defaultCwd, home),
-    directives: { common: expandHome(raw.directives?.common ?? base.directives.common, home), local: expandHome(raw.directives?.local ?? "", home), links: expandHome(raw.directives?.links ?? "", home), linkPeers: raw.directives?.linkPeers ?? [], memory: expandHome(raw.directives?.memory ?? "", home), dailyAudit: raw.directives?.dailyAudit !== false , pickModel: raw.directives?.pickModel ?? base.directives.pickModel},
+    directives: { common: expandHome(raw.directives?.common ?? base.directives.common, home), local: expandHome(raw.directives?.local ?? "", home), links: expandHome(raw.directives?.links ?? "", home), linkPeers: raw.directives?.linkPeers ?? [], memory: expandHome(raw.directives?.memory ?? "", home), dailyAudit: raw.directives?.dailyAudit !== false },
     sessionsDir: expandHome(merged.sessionsDir, home),
     // only a nonnegative number is a wait: a string or null would end every launch at its first check
     startupWaitSeconds: typeof raw.startupWaitSeconds === "number" && Number.isFinite(raw.startupWaitSeconds) && raw.startupWaitSeconds >= 0 ? raw.startupWaitSeconds : base.startupWaitSeconds,

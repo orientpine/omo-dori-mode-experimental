@@ -13,8 +13,7 @@ export const ownerSpeechOf = (locale: string, speech: OwnerSpeech = ""): OwnerSp
 // freshness posts nothing in the owner's thread on its own; a silent lane is the lead's to retell. A close posts the
 // lane's summary for the owner (close-summary.ts), not fixed words. laneStartText is the first message
 // dori launch posts in a discord:<id> work thread that has none ({title}, {goal}, {brief}, {done}, {key}, {pane}; a line
-// whose placeholder is empty is left out). waiveText is the line the owner gets when dori launch --waive leaves one of his
-// directives out of a brief ({key}, {id}, {name}, {reason}): in the lane's discord:<id> thread, else DORI_DISCORD_CHANNEL.
+// whose placeholder is empty is left out).
 // leadRunawayText / leadPausedText follow the LEAD_RUNAWAY / LEAD_AUTOTURN_PAUSED head dori watch posts to the pair channel
 // and DORI_DISCORD_CHANNEL when the lead itself ran autoturnLongTurns turns on its own or omo paused it ({pane}, {turns},
 // {since}, {reason}). leadRepeatText follows "<head> repeat:" when the last alert that asked for a check is under 30 min
@@ -27,7 +26,6 @@ export type DiscordWords = {
   readonly statusStyle: StatusStyle;
   readonly autoUnEye: boolean;
   readonly laneStartText: string;
-  readonly waiveText: string;
   readonly leadRunawayText: string;
   readonly leadPausedText: string;
   readonly leadRepeatText: string;
@@ -80,7 +78,6 @@ export const defaultDiscordWords: DiscordWords = {
   statusStyle: "words",
   autoUnEye: true,
   laneStartText: "{title}\nGoal, in your words: {goal}\n{brief}\nDone when: {done}\nLane {key}, pane {pane}",
-  waiveText: "Lane {key} was launched without your directive {id} ({name}). The lead's reason: {reason}",
   leadRunawayText: "The lead {pane} has started {turns} turns on its own since its last user message ({since}). Other Dori: type one short check message into {pane}; do not stop it.",
   leadPausedText: "omo paused the lead {pane} after {turns} turns on its own ({reason}, since {since}). Other Dori: type one short check message into {pane}; do not stop it.",
   leadRepeatText: "The lead {pane} is still on its own ({turns} turns). A check was already asked for {min} min ago ({at}): send no new message.",

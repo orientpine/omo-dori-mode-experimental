@@ -3,200 +3,39 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
-import { laneSessionFiles, readLeadRelays, type ReportLine } from "./auto-signals.ts";
 import { checkReviewers, ChallengeError, reviewers } from "./challenge.ts";
 import { runWithPrompt } from "./config.ts";
 import { enforcerGaps } from "./directive-enforced.ts";
-import { lateLine } from "./directive-late.ts";
-import { APPLIED_HEADING, appliesUnder, appliesWhy, briefGaps, checkedLedger, coveredBy, type Directive, type DirectiveBlock, DirectiveError, directiveText, duplicated, type Gap, GENERATED_SECTION, headingAt, type Ledger, leadGaps, LINK_SOURCE, loadLedger, pickCandidates, scopeContext, unledgered } from "./directives.ts";
+import { appliesWhy, checkedLedger, type Directive, duplicated, type Gap, type Ledger, leadGaps, LINK_SOURCE, loadLedger, scopeContext, unledgered } from "./directives.ts";
 import type { DoriConfig } from "./config.ts";
 import type { FlowDeps } from "./done-flow.ts";
-import { eightSteps, laneRepo, launchLedger, uiSteps } from "./launch.ts";
-import { leadSessionFiles } from "./lead-sessions.ts";
+import { laneRepo, launchLedger } from "./launch.ts";
 import { sendVerified } from "./panes.ts";
 import type { ThreadMap } from "./messenger/thread-map.ts";
 import type { Lane } from "./registry.ts";
 import { keepReviewerOutput } from "./reviewer-output.ts";
-import { iso, type Runner } from "./run.ts";
+import { iso } from "./run.ts";
 import { watchLog } from "./watch-log.ts";
 
-// dori directive-audit and intent-check: a launched lane's brief and the lead's actions against the directive ledger.
-
-export const blockTexts = async (): Promise<Record<DirectiveBlock, string>> => ({ "eight-steps": await eightSteps(), "ui-steps": await uiSteps() });
+// dori directive-audit: the lead's actions and the owner's messages against the directive ledger. A lane's brief is not
+// read against it (owner Q738, 2026-12-04): dori launch puts no directive into a brief, so a brief lacking one is no gap.
 
 // A lane launched before briefs were stored absolute keeps the path the lead typed, relative to the lane's cwd.
 const briefOf = (lane: Pick<Lane, "brief" | "cwd">, defaultCwd: string): string => (isAbsolute(lane.brief) ? lane.brief : join(lane.cwd ?? defaultCwd, lane.brief));
 
 const readBrief = async (path: string): Promise<string> => ((await Bun.file(path).exists()) ? await Bun.file(path).text() : "");
 
-// The lead's [LEAD] lines typed into the lane since it opened, read as intent-check reads them: from the lane's own session
-// files (those that carry its reports; the lead's sessions, which get every lane's reports, are not its own).
-const laneRelays = async (deps: Pick<FlowDeps, "config">, lane: Lane, files?: readonly string[]): Promise<ReportLine[]> => {
-  const lead = new Set(leadSessionFiles(deps.config.scorecard.leadSessions, deps.config.stateDir));
-  const own: string[] = [];
-  for (const f of files ?? laneSessionFiles(deps.config, lane)) {
-    if (lead.has(f)) continue;
-    if ((await Bun.file(f).text()).includes(`[REPORT] ${lane.key} |`)) own.push(f);
-  }
-  return readLeadRelays(own, Date.parse(lane.openedAt) || 0);
-};
-
-const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const squash = (s: string): string => s.replace(/\s+/g, " ").trim();
-
-// A relay supplies a directive when it names its id or carries its text (what shows it in a brief: tag, words or rule, or
-// the prompt a brief gets for his words; a built-in block as its whole text).
-const supplies = (text: string, id: string, e: Directive | undefined, ledger: Ledger, blocks: Readonly<Record<DirectiveBlock, string>>): boolean => {
-  if (new RegExp(`(?<![\\w-])${escapeRe(id)}(?![\\w-])`).test(text)) return true;
-  if (!e) return false;
-  if (e.block) return squash(text).includes(squash(blocks[e.block]));
-  return e.mode === "inject" && (coveredBy(text, e, ledger) || (Boolean(e.prompt) && squash(text).includes(squash(e.prompt ?? ""))));
-};
-
 // The freshness loop's daily audit, unless directives.dailyAudit is false (another Dori audits this one); dori
 // directive-audit by hand does not read it.
 export const dailyAuditHook = <T>(cfg: Pick<DoriConfig, "directives">, hook: T): T | undefined => (cfg.directives.dailyAudit === false ? undefined : hook);
 
-export type Excused = { readonly gap: Gap; readonly line: string };
-
-// A lane's gaps, and the ones that are not its gaps: a directive not in the ledger when the lane opened (entered: id -> ms,
-// dori directive-audit; lateLine, DIRECTIVE_LATE) and one the lead typed into the lane in a [LEAD] line after it opened
-// (DIRECTIVE_RELAYED). files: the session files to look for the lane's own among (default: laneSessionFiles).
-export const laneGapSplit = async (deps: Pick<FlowDeps, "run" | "config">, lane: Lane, ledger: Ledger, blocks: Readonly<Record<DirectiveBlock, string>>, opts: { readonly entered?: ReadonlyMap<string, number>; readonly files?: readonly string[] | undefined } = {}): Promise<{ readonly gaps: Gap[]; readonly excused: Excused[] }> => {
-  if (!ledger.entries.length) return { gaps: [], excused: [] };
-  const brief = await readBrief(briefOf(lane, deps.config.defaultCwd));
-  if (!brief) return { gaps: [{ lane: lane.key, id: "-", line: `DIRECTIVE_GAP ${lane.key} -: its brief ${lane.brief} is not there to check` }], excused: [] };
-  const repo = await laneRepo(deps, lane.cwd ?? deps.config.defaultCwd);
-  const all = [...briefGaps(lane, brief, ledger, repo, blocks), ...leadGaps(lane, ledger)];
-  const byId = new Map(ledger.entries.map((e) => [e.id, e] as const));
-  const gaps: Gap[] = [];
-  const excused: Excused[] = [];
-  const pick = lane.directives?.pick;
-  if (pick) {
-    const ctx = scopeContext(brief, ledger, { ui: lane.ui, repo });
-    for (const e of pickCandidates(ledger, ctx)) {
-      const why = appliesWhy(e, ctx);
-      if (why && !appliesUnder(e, ctx, pick) && !coveredBy(brief, e, ledger)) excused.push({ gap: { lane: lane.key, id: e.id, line: "" }, line: `DIRECTIVE_PICK_SKIPPED ${lane.key} ${e.id}: the scope rule calls it (${why}) and ${pick.model} left it out; read it against the lane's work` });
-    }
-  }
-  let relays: ReportLine[] | undefined;
-  for (const g of all) {
-    const late = lateLine(lane, g.id, opts.entered?.get(g.id), byId.get(g.id));
-    if (late) {
-      excused.push({ gap: g, line: late });
-      continue;
-    }
-    relays ??= await laneRelays(deps, lane, opts.files);
-    const r = relays.find((x) => supplies(x.text, g.id, byId.get(g.id), ledger, blocks));
-    if (r) excused.push({ gap: g, line: `DIRECTIVE_RELAYED ${lane.key} ${g.id}: the lead's [LEAD] line of ${r.at} in the lane carries it ("${squash(r.text).slice(0, 100)}"); not counted` });
-    else gaps.push(g);
-  }
-  return { gaps, excused };
-};
-
-// The first commit that added each id (an `"id": "<id>"` line) to a ledger file in its git repo, in ms. A file outside git,
-// or an id only in uncommitted changes, gives nothing.
-export const firstCommitted = async (run: Runner, file: string): Promise<Map<string, number>> => {
-  const out = new Map<string, number>();
-  if (!file || !existsSync(file)) return out;
-  const r = await run(["git", "-C", dirname(file), "log", "--reverse", "--no-color", "--no-ext-diff", "--unified=0", "--format=COMMIT_AT %cI", "-p", "--", basename(file)], { timeoutMs: 60_000 });
-  if (r.code !== 0) return out;
-  let at = Number.NaN;
-  for (const line of r.out.split("\n")) {
-    if (line.startsWith("COMMIT_AT ")) at = Date.parse(line.slice(10));
-    else {
-      const id = /^\+.*"id"\s*:\s*"([^"]+)"/.exec(line)?.[1];
-      if (id && !Number.isNaN(at) && !out.has(id)) out.set(id, at);
-    }
-  }
-  return out;
-};
-
-// When each directive entered the ledger: for a fork entry its first commit into either ledger file (the earlier of the
-// two; a Dori reads the fork ledger only as committed), never before the start of its date (a bare YYYY-MM-DD is read as
-// the start of that day in KST, the earliest reading). A local entry is read live and committed later, often in batches
-// (2026-10-24 436e08d committed what was added 10-21..24), so its commits say nothing; it cannot enter before the owner
-// said it, so the earliest message its source links (the last id of a discord.com/channels/<guild>/<channel>/<message>
-// link, from its snowflake) counts when it is later than the start of its date. No link: the date only. The earliest
-// evidence wins, so an entry is never later than the ledger shows it.
-export const enteredAt = async (deps: Pick<FlowDeps, "run" | "config">, ledger: Ledger): Promise<Map<string, number>> => {
-  const seen = await Promise.all([deps.config.directives.common, deps.config.directives.local].map((f) => firstCommitted(deps.run, f)));
-  const out = new Map<string, number>();
-  for (const e of ledger.entries) {
-    const day = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(e.date) ? `${e.date}T00:00:00+09:00` : e.date);
-    const commits = e.layer === "common" ? seen.flatMap((m) => (m.has(e.id) ? [m.get(e.id) as number] : [])) : [];
-    const said = e.layer === "common" ? [] : [...e.source.matchAll(/discord(?:app)?\.com\/channels\/[^/\s]+\/\d+\/(\d{15,})/g)].map((m) => snowflakeMs(m[1] ?? "")).filter((t) => !Number.isNaN(t));
-    const evidence = commits.length ? commits : said;
-    const at = evidence.length ? Math.max(day, Math.min(...evidence)) : day;
-    if (!Number.isNaN(at)) out.set(e.id, at);
-  }
-  return out;
-};
-
 // The directives in scope for a lane, as the owner's words: intent-check reads them next to the brief.
 export const laneDirectiveWords = async (deps: Pick<FlowDeps, "run" | "config">, lane: Lane, ledger: Ledger): Promise<string[]> => {
   const brief = await readBrief(briefOf(lane, deps.config.defaultCwd));
-  const ctx = scopeContext(brief, ledger, { ui: lane.ui, repo: await laneRepo(deps, lane.cwd ?? deps.config.defaultCwd) });
-  const waived = new Set((lane.directives?.waived ?? []).map((w) => w.id));
-  return ledger.entries.filter((e) => e.words && !waived.has(e.id) && appliesUnder(e, ctx, lane.directives?.pick)).map((e) => `[${e.id}, ${e.date}] "${e.words}"`);
+  const ctx = scopeContext(brief, ledger, { repo: await laneRepo(deps, lane.cwd ?? deps.config.defaultCwd) });
+  return ledger.entries.filter((e) => e.words && appliesWhy(e, ctx)).map((e) => `[${e.id}, ${e.date}] "${e.words}"`);
 };
 
-// --- dori directives apply: a lane launched before a directive was in the ledger gets it now ---
-
-const FOOTER = GENERATED_SECTION;
-
-// The brief with the texts at the end of the lead's part, under APPLIED_HEADING (added to the heading already there),
-// before what dori launch appended (past signals, tree, footer). Nothing above is changed.
-export const withApplied = (brief: string, texts: readonly string[]): string => {
-  const m = FOOTER.exec(brief);
-  const head = (m ? brief.slice(0, m.index) : brief).replace(/\s*$/, "");
-  const tail = m ? brief.slice(m.index) : "\n";
-  const body = texts.join("\n\n");
-  return `${headingAt(head, APPLIED_HEADING) >= 0 ? `${head}\n\n${body}` : `${head}\n\n${APPLIED_HEADING}\n\n${body}`}\n${tail}`;
-};
-
-export const applyMessage = (brief: string, texts: readonly string[]): string =>
-  `[LEAD] 지침 보충: 이 lane을 열 때 브리프에 없던 형 지침·리드 규칙이다. 하던 일은 그대로 이어가고, 지금부터 아래 지침도 따른다. 브리프 ${brief}의 "${APPLIED_HEADING.slice(3)}" 절에도 적었다.\n\n${texts.join("\n\n")}`;
-
-export type ApplyResult = { readonly lines: readonly string[]; readonly added: readonly string[]; readonly ok: boolean; readonly message?: string };
-
-// The directives in scope the lane's brief lacks now (scope judged again from its brief, cwd repo and --ui, as intent-check
-// does), in launch's format: an owner directive as [형 지침 id, date] and its prompt, a lead rule as [리드 규칙 id] and its
-// rule, a built-in block as its text. They are typed into the lane as one [LEAD] message; once it is SUBMITTED the same
-// texts go into the brief under APPLIED_HEADING and DIRECTIVES_APPLIED into the watch log. A require directive (the four
-// fields) is not something to send: it is listed for the lead. Nothing missing: DIRECTIVES_APPLY_NONE and no change.
-export const applyDirectives = async (deps: FlowDeps, lane: Lane, opts: { readonly dryRun?: boolean } = {}): Promise<ApplyResult> => {
-  const ledger = launchLedger(deps);
-  const brief = await readBrief(briefOf(lane, deps.config.defaultCwd));
-  if (!brief) throw new DirectiveError(`lane ${lane.key}: its brief ${lane.brief} is not there`);
-  const blocks = await blockTexts();
-  const gaps = briefGaps(lane, brief, ledger, await laneRepo(deps, lane.cwd ?? deps.config.defaultCwd), blocks);
-  const byId = new Map(ledger.entries.map((e) => [e.id, e] as const));
-  const send: Directive[] = [];
-  const lines: string[] = [];
-  for (const g of gaps) {
-    const e = byId.get(g.id);
-    if (!e) continue;
-    if (e.block || e.mode === "inject") send.push(e);
-    else lines.push(`DIRECTIVES_APPLY_REQUIRE ${lane.key} ${e.id}: ${e.name} is a brief requirement, not a text to send; the lead writes it into the lane's brief`);
-  }
-  if (!send.length) return { ok: true, added: [], lines: [...lines, `DIRECTIVES_APPLY_NONE ${lane.key}: the brief has every directive in scope it can be sent`] };
-  const texts = send.map((e) => (e.block ? blocks[e.block] : directiveText(e)));
-  const ids = send.map((e) => e.id);
-  const message = applyMessage(lane.brief, texts);
-  if (opts.dryRun) return { ok: true, added: ids, message, lines: [...lines, `DIRECTIVES_APPLY_DRY ${lane.key}: would send ${ids.join(", ")} to ${lane.pane ?? "(no pane)"} and add them to ${lane.brief}`] };
-  if (!lane.pane) throw new DirectiveError(`lane ${lane.key} has no pane to send the directives to`);
-  if (!(await sendVerified(deps.run, deps.clock, deps.config, lane.pane, message))) {
-    const line = `DIRECTIVES_APPLY_NOT_SENT ${lane.key} ${lane.pane}: the [LEAD] message was not submitted; the brief is unchanged (run it again)`;
-    watchLog(deps.config.watchLog, deps.clock, { source: "directives", line });
-    return { ok: false, added: [], message, lines: [...lines, line] };
-  }
-  await Bun.write(briefOf(lane, deps.config.defaultCwd), withApplied(brief, texts));
-  await deps.registry.patch(lane.key, { directives: { ...lane.directives, applied: [...new Set([...(lane.directives?.applied ?? []), ...ids])], waived: lane.directives?.waived ?? [] } });
-  const line = `DIRECTIVES_APPLIED ${lane.key}: ${ids.join(", ")} sent to ${lane.pane} (SUBMITTED) and added to ${lane.brief} under "${APPLIED_HEADING.slice(3)}"`;
-  watchLog(deps.config.watchLog, deps.clock, { source: "directives", line });
-  return { ok: true, added: ids, message, lines: [...lines, line] };
-};
 
 // --- dori directives check: a reviewer of another family compares each prompt with his message ---
 
@@ -387,24 +226,14 @@ export const runDirectiveAudit = async (deps: FlowDeps, opts: { readonly since: 
   const skipped = ledger.skipped ?? [];
   const memoryNotes: string[] = [];
   const lanes = (await deps.registry.list()).filter((l) => l.openedAt >= opts.since).sort((a, b) => a.openedAt.localeCompare(b.openedAt));
-  const blocks = await blockTexts();
-  const entered = await enteredAt(deps, ledger);
-  const gaps: Gap[] = [];
-  const excused: Excused[] = [];
-  for (const l of lanes) {
-    const s = await laneGapSplit(deps, l, ledger, blocks, { entered });
-    gaps.push(...s.gaps);
-    excused.push(...s.excused);
-  }
-  const notCounted = excused.length ? ` (${excused.length} not counted: entered the ledger after the lane opened, the lead relayed it in a [LEAD] line, or the model left out what a scope rule calls; listed with --dry-run)` : "";
-  const excusedLines = opts.dryRun ? excused.map((x) => x.line) : [];
+  const gaps: Gap[] = lanes.flatMap((l) => leadGaps(l, ledger));
   gaps.push(...enforcerGaps(ledger.entries), ...unledgered(await readBrief(opts.inbox), ledger, opts.owner, opts.since, process.env["DORI_DISCORD_GUILD"]?.trim() ?? ""));
   if (opts.threads) gaps.push(...leadThreadGaps(opts.threads, await deps.registry.list(), opts.since));
   if (opts.memory && opts.memory !== "off") gaps.push(...duplicated(memoryFiles(opts.memory, memoryNotes), ledger));
   if (!opts.dryRun) writeStamp(deps, opts.since, true);
-  if (!gaps.length && !skipped.length) return { gaps, lanes: lanes.length, lines: [...excusedLines, ...memoryNotes, `DIRECTIVE_AUDIT_OK since ${opts.since}: ${lanes.length} lanes and the owner's messages read against ${ledger.entries.length} directives, no gap${notCounted}`] };
-  const lines = [...skipped, ...memoryNotes, ...gaps.map((g) => g.line), `DIRECTIVE_AUDIT_DONE since ${opts.since}: ${lanes.length} lanes and the owner's messages read against ${ledger.entries.length} directives, ${gaps.length} gaps${notCounted}, ${skipped.length} local ledger lines left out`];
-  if (opts.dryRun) return { gaps, lanes: lanes.length, lines: [...excusedLines, ...lines] };
+  if (!gaps.length && !skipped.length) return { gaps, lanes: lanes.length, lines: [...memoryNotes, `DIRECTIVE_AUDIT_OK since ${opts.since}: ${lanes.length} lanes and the owner's messages read against ${ledger.entries.length} directives, no gap`] };
+  const lines = [...skipped, ...memoryNotes, ...gaps.map((g) => g.line), `DIRECTIVE_AUDIT_DONE since ${opts.since}: ${lanes.length} lanes and the owner's messages read against ${ledger.entries.length} directives, ${gaps.length} gaps, ${skipped.length} local ledger lines left out`];
+  if (opts.dryRun) return { gaps, lanes: lanes.length, lines };
   const short = gaps.slice(0, 4).map((g) => (g.lane === "-" ? `unledgered ${g.id}` : `${g.lane} ${g.id}`)).join(", ");
   const left = skipped.length ? `${skipped.length} local ledger lines left out (DIRECTIVES_LOCAL_SKIP; fix them in ${deps.config.directives.local || "directives.local"}), ` : "";
   const summary = `[DIRECTIVE_AUDIT] ${left}${gaps.length} directive gaps since ${opts.since}${short ? `: ${short}${gaps.length > 4 ? ", ..." : ""}` : ""}. Full list: dori directive-audit --since ${opts.since} --dry-run`;
