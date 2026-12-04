@@ -36,13 +36,13 @@
   "test/lead.test.ts": 331,
   "test/merge-gate.test.ts": 320,
   "test/moodori-vpn-keep.test.ts": 258,
-  "test/pause-close.test.ts": 356,
+  "test/pause-close.test.ts": 321,
   "test/rollover-audit.test.ts": 405,
   "test/send-cli.test.ts": 768,
   "test/slack-watch.test.ts": 595,
   "test/state-git.test.ts": 251,
   "test/submit.test.ts": 309,
-  "test/thread-map.test.ts": 414,
+  "test/thread-map.test.ts": 412,
   "test/update.test.ts": 286,
   "test/upstream-watch.test.ts": 500
 }

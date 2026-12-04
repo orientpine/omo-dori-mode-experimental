@@ -16,10 +16,10 @@ import { scratchLeft } from "./scratch.ts";
 import { withLaneLifecycle } from "./lane-lifecycle.ts";
 import { CLOSE_QUIET_MS, CLOSE_WAIT_MS, laneRest, waitLaneRest } from "./close-wait.ts";
 
-// note goes into the lane's record. A lane with a work thread closes only with a summary for the owner (summary, else the
-// claim's, else one a model writes from the lane's notes; close-summary.ts), posted there before the thread is marked done
-// and archived: no summary is CLOSE_SUMMARY_MISSING, a post that did not go out is CLOSE_SUMMARY_NOT_SENT, and either way
-// nothing is changed and the lane stays open. When the lane's result is already in the thread (posted, else the claim's
+// note goes into the lane's record. A lane with a work thread posts its own summary for the owner (summary, else the
+// claim's; close-summary.ts) there before the thread is marked done and archived; without one nothing is posted
+// (CLOSE_SUMMARY_NONE). A summary not fit for the owner is CLOSE_SUMMARY_REFUSED, a post that did not go out is
+// CLOSE_SUMMARY_NOT_SENT, and either way nothing is changed and the lane stays open. When the lane's result is already in the thread (posted, else the claim's
 // posted) and no summary is given here, none is posted: CLOSE_SUMMARY_SKIPPED, and the thread is marked as usual.
 // dori close --lesson TEXT, given any number of times: each lesson is one record (src/lessons.ts keeps one evidence per
 // rule), so the n-th --evidence goes with the n-th --lesson; one --evidence serves them all, none means the Done line. Any
@@ -67,10 +67,12 @@ export const closeLane = async (deps: FlowDeps, given: Lane, note: string, summa
   const already = summary?.trim() || !hasThread(lane) ? undefined : (posted ?? lane.claim?.posted);
   if (already) lines.push(`CLOSE_SUMMARY_SKIPPED ${lane.key}: its result is already in the thread (${already}); no second post`);
   else if (hasThread(lane)) {
-    const s = await ownerSummary(deps, lane, summary ?? lane.claim?.summary);
-    if (!s.text) return { closed: false, lines: [...lines, `CLOSE_SUMMARY_MISSING ${lane.key}: ${s.why ?? "no summary"}`] };
-    threadText = s.text;
-    lines.push(`CLOSE_SUMMARY ${lane.key} from ${s.source}`);
+    const s = ownerSummary(deps.config.discord, summary ?? lane.claim?.summary);
+    if (s.why) return { closed: false, lines: [...lines, `CLOSE_SUMMARY_REFUSED ${lane.key}: ${s.why}`] };
+    if (s.text) {
+      threadText = s.text;
+      lines.push(`CLOSE_SUMMARY ${lane.key} from the lane`);
+    } else lines.push(`CLOSE_SUMMARY_NONE ${lane.key}: the lane gave no summary; nothing posted in the thread`);
   }
   const cleanup: string[] = [];
   const warnings: string[] = [];

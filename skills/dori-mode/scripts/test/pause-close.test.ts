@@ -275,15 +275,13 @@ test("a standing thread another lane still works in keeps its working mark when 
   expect(f.marks()).toEqual([]);
 });
 
-// owner 2026-10-19 23:53 KST "왜 안알려주고 닫아?": two lanes closed with only "done, I'll sum it up for you" and archived
-test("a lane with a thread and nothing to write a summary from is not closed: CLOSE_SUMMARY_MISSING, nothing posted, no done mark", async () => {
+// owner Q740 (2026-12-04): no model writes a summary for a lane; a close without one posts nothing
+test("a lane with a thread and no summary closes without a post: CLOSE_SUMMARY_NONE, the thread is still marked done", async () => {
   const f = fakeThread("🔄 fix login", false);
   const r = await closeLane(at(T0, f.close), lane, "closed by the lead");
-  expect(r.closed).toBe(false);
-  expect(r.lines.at(-1)).toStartWith("CLOSE_SUMMARY_MISSING fix-a: no report, claim or REPORT.md to write one from");
-  expect(f.calls()).toEqual([]);
-  expect(statusOf(await read())).toBe("working");
-  expect(world.calls.some((c) => c[0] === "aoe" && c[1] === "rm")).toBe(false);
+  expect(r.closed).toBe(true);
+  expect(r.lines).toContain("CLOSE_SUMMARY_NONE fix-a: the lane gave no summary; nothing posted in the thread");
+  expect(f.calls().filter((c) => !c.endsWith("/typing"))).toEqual([`GET ${T}`, `PATCH ${T} {"name":"✅ fix login"}`, `PATCH ${T} {"archived":true}`]);
 });
 
 test("a summary that did not go out leaves the thread without its done mark and the lane open", async () => {
@@ -295,62 +293,29 @@ test("a summary that did not go out leaves the thread without its done mark and 
   expect(statusOf(await read())).toBe("working");
 });
 
-test("the automatic close without a summary gives the lead CLOSE_SUMMARY_MISSING and tells the lane to claim again with --summary", async () => {
+test("the automatic close of a claim without a summary closes the lane and posts nothing", async () => {
   const f = fakeThread("🔄 fix login", false);
   await claimDone(at(T0, f.close), lane, "merged #47");
   const out = await watchTick(at(T0 + 10 * MIN, f.close));
-  expect(out.find((l) => l.startsWith("CLOSE_SUMMARY_MISSING fix-a: "))).toBeDefined();
-  expect(out.some((l) => l.startsWith("LANE_CLOSED"))).toBe(false);
-  expect(statusOf(await read())).toBe("not-done");
-  expect(sent(world).some((t) => t.startsWith("[LEAD] not done: no summary for the owner's thread") && t.includes(`dori claim-done fix-a --evidence`) && t.includes("--summary"))).toBe(true);
-  expect(f.calls()).toEqual([]);
-  // claimed again with a summary, the next settle posts it, then marks the thread done
-  await claimDone(at(T0 + 11 * MIN, f.close), await read(), "merged #47", SUMMARY);
-  const closed = await watchTick(at(T0 + 20 * MIN, f.close));
-  expect(closed).toContain("CLOSE_SUMMARY fix-a from the lane");
-  expect(closed.at(-1)).toStartWith("LANE_CLOSED fix-a ");
-  expect(f.calls().filter((c) => !c.endsWith("/typing")).map((c) => c.split(" ").slice(0, 2).join(" "))).toEqual([`POST ${T}/messages`, `GET ${T}`, `PATCH ${T}`, `PATCH ${T}`]);
+  expect(out).toContain("CLOSE_SUMMARY_NONE fix-a: the lane gave no summary; nothing posted in the thread");
+  expect(out.at(-1)).toStartWith("LANE_CLOSED fix-a ");
+  expect(f.calls().some((c) => c.startsWith(`POST ${T}/messages`))).toBe(false);
 });
 
 // owner 2026-10-20 "가끔 이렇게 너 말투 달라지는 거니? 왜 달라지는 거야?": a claim made in 존댓말 is not posted as it is under the Dori's name
-test("a lane's summary in 존댓말 goes to a Korean owner's thread rewritten in 반말 from that summary, an answer still in 존댓말 refused", async () => {
+test("a lane's summary in 존댓말 is refused at close for a Korean owner: CLOSE_SUMMARY_REFUSED, no model asked, nothing posted", async () => {
   const f = fakeThread("🔄 fix login", false);
   const base = at(T0, f.close);
-  const given = "컴퓨터 6곳에 tokscale을 깔았어요.\n매일 오후 6시에 자동으로 올라가요.";
-  const answers = ["<<<SUMMARY\n컴퓨터 6곳에 tokscale을 깔았습니다.\nSUMMARY>>>", "<<<SUMMARY\n컴퓨터 6곳에 tokscale을 깔았어.\n매일 오후 6시에 자동으로 올라가.\nSUMMARY>>>"];
   const asked: string[] = [];
   const deps: FlowDeps = {
     ...base,
-    config: { ...base.config, discord: { ...base.config.discord, locale: "ko-KR" }, explore: { ...base.config.explore, modelsCommand: [] } },
-    run: async (argv, opts) => (argv[0] === "omo" ? (asked.push(argv.at(-1) ?? ""), { code: 0, out: answers[asked.length - 1] ?? "", err: "" }) : base.run(argv, opts)),
+    config: { ...base.config, discord: { ...base.config.discord, locale: "ko-KR" } },
+    run: async (argv, opts) => (argv[0] === "omo" ? (asked.push(argv.at(-1) ?? ""), { code: 0, out: "", err: "" }) : base.run(argv, opts)),
   };
-  const reported = { ...lane, lastReport: "[REPORT] fix-a | done | 첫 자동 실행은 10월 20일 18시 KST" };
-  const r = await closeLane(deps, reported, "closed by the lead", given);
-  expect(r.closed).toBe(true);
-  expect(asked).toHaveLength(2);
-  // the model is given the lane's own words alone to keep, none of the lead's notes to add from, and asked for 반말
-  expect(asked[0]).toContain(given);
-  expect(asked[0]).not.toContain("10월 20일");
-  expect(asked[0]).toContain("반말");
-  expect(r.lines.find((l) => l.startsWith("CLOSE_SUMMARY "))).toStartWith("CLOSE_SUMMARY fix-a from model ");
-  expect(f.calls().find((c) => c.startsWith(`POST ${T}/messages`))).toContain("컴퓨터 6곳에 tokscale을 깔았어.\\n매일 오후 6시에 자동으로 올라가.");
-});
-
-test("without the lane's own summary a model writes one from its last report; an answer with a path or a hash is refused", async () => {
-  const f = fakeThread("🔄 fix login", false);
-  const base = at(T0, f.close);
-  const answers = ["<<<SUMMARY\nSSO is in, see /home/me/repo/REPORT.md (abc1234).\nSUMMARY>>>", "<<<SUMMARY\nThe login page takes SSO now.\nNothing is left.\nSUMMARY>>>"];
-  const asked: string[] = [];
-  const deps: FlowDeps = {
-    ...base,
-    config: { ...base.config, explore: { ...base.config.explore, modelsCommand: [] } },
-    run: async (argv, opts) => (argv[0] === "omo" ? (asked.push(argv.at(-1) ?? ""), { code: 0, out: answers[asked.length - 1] ?? "", err: "" }) : base.run(argv, opts)),
-  };
-  const reported = { ...lane, lastReport: "[REPORT] fix-a | done | SSO merged in acme/app#12 (abc1234), QA ok" };
-  const r = await closeLane(deps, reported, "closed by the lead");
-  expect(r.closed).toBe(true);
-  expect(asked).toHaveLength(2);
-  expect(asked[0]).toContain("[REPORT] fix-a | done | SSO merged");
-  expect(r.lines.find((l) => l.startsWith("CLOSE_SUMMARY "))).toStartWith("CLOSE_SUMMARY fix-a from model ");
-  expect(f.calls().find((c) => c.startsWith(`POST ${T}/messages`))).toContain("The login page takes SSO now.\\nNothing is left.");
+  const r = await closeLane(deps, lane, "closed by the lead", "컴퓨터 6곳에 tokscale을 깔았어요.");
+  expect(r.closed).toBe(false);
+  expect(r.lines.at(-1)).toStartWith("CLOSE_SUMMARY_REFUSED fix-a: ");
+  expect(asked).toEqual([]);
+  expect(f.calls()).toEqual([]);
+  expect(statusOf(await read())).toBe("working");
 });
