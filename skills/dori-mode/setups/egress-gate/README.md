@@ -157,15 +157,18 @@ another Dori's account, owner 2026-12-04 "유도리에게 넘길 거니까": add
 bot's user id, `channels` the channel ids its handoff posts go to (a thread of them does not count), and `kat_file` a
 file only the gate user can read holding `KAT_API_KEY` and `OWNER_PHONE` lines in the voice bot's `kat.env` form
 (`api_base`, `call_seconds` 900 and `grace_seconds` 120 are optional). A relay speaks for its own bot in its own
-channels only. A Dori's inbox row of the call (`owner_call`, `call_id`) is not proof by itself, since that Dori can
+channels only. `group_id` is the KAT group (project) id the key is bound to, an integer (`GET /group` lists it);
+KAT refuses a call lookup without it. A Dori's inbox row of the call (`owner_call`, `call_id`) is not proof by itself, since that Dori can
 write it; the row's post link is what the gate checks. A post passes when it is that bot's own post (never a webhook) at the requested
 coordinates, opens with `형 통화 지시: ` or `형 통화 지시 (전화로 알림): ` (so a `[시험]` post or a `형 통화 받아쓰기` post never
 does) and ends with the one line the bot adds for a call with his number, `(형 번호 통화 <call id>)`. The bot and its phone bridge run under the relay Dori's
-account, so nothing they write proves the number: the gate asks KAT itself (`GET /call-history/<call id>`, 5 seconds)
-and needs that very call id back, `connection: STREAM` (the bridge's media stream), and the other party (`fromNumber`
+account, so nothing they write proves the number: the gate asks KAT itself (`GET /call-history/<call id>?groupId=<group_id>`, 5 seconds)
+and needs that very call id back, `connection: STREAM` (the bridge's media stream), `callPhase` `TALKING` or
+`ANSWERED` (a call that connected: one he never picked up is `MISSED`, `RINGING`, `REJECTED` and so on, and the legacy
+`status` reads `ANSWERED` for every outbound call, so it is not used), and the other party (`fromNumber`
 of an inbound call, `toNumber` of an outbound one) equal to `OWNER_PHONE`, a Korean mobile number. The post's time (its
-message id) must lie between a minute before the call began and its end plus `grace_seconds` (a call still going counts
-as `call_seconds` long), and within `owner_proof.max_age_hours`. Anything else, another number, a post without that last line or with a
+message id) must lie between a minute before the call began and its end plus `grace_seconds` (a call still `TALKING` counts
+as `call_seconds` long, an ended call without a duration as none), and within `owner_proof.max_age_hours`. Anything else, another number, a post without that last line or with a
 second one, a KAT error or a missing setting, refuses with `owner-message-required`. Use the post's own `channel_id/message_id`
 as `X-Dori-Owner-Message` (a Dori handed the link through the pair channel uses that link); the owner-message,
 card-answer and KakaoTalk branches run first. Change records keep `owner_call: {"kat", "direction", "call_at"}`, also

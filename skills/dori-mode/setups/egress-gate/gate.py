@@ -1721,10 +1721,11 @@ class Gate:
 
         The bot and its phone bridge run under the relay Dori's account, so nothing they write proves the number:
         the gate asks KAT's call history itself for the one call id the post names, and that call must be a media
-        stream call (the bridge's) whose other party is the owner's mobile, with the post inside the call. The voice
-        bot may move to another Dori's account (owner 2026-12-04 "유도리에게 넘길 거니까"), so owner_call is a list of
-        relays, each a bot, its channels and its KAT key file. Returns (post time, {kat, direction, call_at}) without
-        any number, or None."""
+        stream call (the bridge's) that connected (callPhase TALKING or ANSWERED: KAT records a dialled call to him that
+        he never picked up as MISSED, while its legacy status says ANSWERED), whose other party is the owner's mobile,
+        with the post inside the call. The voice bot may move to another Dori's account (owner 2026-12-04 "유도리에게
+        넘길 거니까"), so owner_call is a list of relays, each a bot, its channels, its KAT group and key file. Returns
+        (post time, {kat, direction, call_at}) without any number, or None."""
         relays = self.config["owner_proof"].get("owner_call")
         channel, message = reference
         author = data.get("author")
@@ -1751,21 +1752,26 @@ class Gate:
                     kat[pair[1].replace("\\", "")] = pair[2]
             owner = phone_digits(kat.get("OWNER_PHONE"))
             key = kat.get("KAT_API_KEY", "")
-            if not re.fullmatch(r"01[0-9]{8,9}", owner) or not key or not re.fullmatch(r"[\x21-\x7e]+", key):
+            group = settings.get("group_id")
+            if (not re.fullmatch(r"01[0-9]{8,9}", owner) or not key or not re.fullmatch(r"[\x21-\x7e]+", key)
+                    or type(group) is not int or group <= 0):
                 return None
             row = await self.fetch_json("GET", str(settings.get("api_base") or KAT_API).rstrip("/") + "/call-history/"
-                                        + quote(call, safe=""), {"x-api-key": key}, timeout=5)
+                                        + quote(call, safe="") + f"?groupId={group}", {"x-api-key": key}, timeout=5)
             found = row.get("result")
             if (not isinstance(found, dict) or str(found.get("callHistoryId")) != call
-                    or found.get("connection") != "STREAM" or type(found.get("isInbound")) is not bool):
+                    or found.get("connection") != "STREAM" or type(found.get("isInbound")) is not bool
+                    or found.get("callPhase") not in ("TALKING", "ANSWERED")):
                 return None
             other = found["fromNumber"] if found["isInbound"] else found["toNumber"]
             if phone_digits(other) != owner:
                 return None
             start = dt.datetime.fromisoformat(str(found["createdAt"]).replace("Z", "+00:00")).timestamp()
             duration = found.get("duration")
-            # A call still going has no duration yet: the bridge's call limit bounds it.
-            length = duration if type(duration) in (int, float) and duration > 0 else settings.get("call_seconds", 900)
+            # A call still going has no duration yet: the bridge's call limit bounds it. An ended call without one gets
+            # only the grace.
+            length = (duration if type(duration) in (int, float) and duration > 0
+                      else settings.get("call_seconds", 900) if found["callPhase"] == "TALKING" else 0)
             if not start - 60 <= posted <= start + length + settings.get("grace_seconds", 120):
                 return None
         except (Refused, OSError, ValueError, KeyError, TypeError, AttributeError, TimeoutError):

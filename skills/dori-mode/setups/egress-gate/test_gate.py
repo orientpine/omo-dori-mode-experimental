@@ -284,9 +284,12 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             elif path == "/v1/otherContacts":
                 data = {"otherContacts": [{"emailAddresses": [{"value": "someone@example.com"}]}]}
             elif path.startswith("/kat/call-history/"):
-                self.kat_requests.append((path, headers.get("x-api-key")))
+                group = parse_qs(urlsplit(target).query).get("groupId")
+                self.kat_requests.append((path, group, headers.get("x-api-key")))
                 found = self.kat_calls.get(path.rsplit("/", 1)[1]) if headers.get("x-api-key") == "kat-secret" else None
-                if found is None:
+                if group != ["7"]:  # KAT requires the key's own group as an integer (live: 400 GL002 without it)
+                    status, data = 400, {"status": 400, "code": "GL002", "message": "정수여야 합니다."}
+                elif found is None:
                     status, data = 404, {"status": 404, "code": "CH404", "message": "no such call"}
                 else:
                     data = {"code": "0", "message": "Success", "result": found}
@@ -612,24 +615,25 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
 
     def phone_call(self, inbound=True, number="+82 10-2345-6789", **call):
         """The voice bot's (id 9) handoff post of KAT call c-1 in channel 20, and KAT's record of that call: a media
-        stream call between the group's 070 line and number, two minutes old and still going. Numbers are synthetic."""
+        stream call between group 7's 070 line and number, two minutes old and still going. Numbers are synthetic."""
         (self.state / "kat.env").write_text('KAT_API_KEY="kat-secret"\nOWNER\\_PHONE=010-2345-6789\n')
         self.kat_requests = []
         started = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
         self.kat_calls = {"c-1": {"callHistoryId": "c-1", "fromNumber": number if inbound else "07011112222",
                                   "toNumber": "07011112222" if inbound else number, "isInbound": inbound,
-                                  "connection": "STREAM", "duration": 0, "createdAt": started, **call}}
+                                  "connection": "STREAM", "callPhase": "TALKING", "duration": 0, "createdAt": started,
+                                  **call}}
         self.config["owner_proof"]["owner_call"] = [dict(bot_id="9", channels=["20"], kat_file=str(self.state / "kat.env"),
-                                                        api_base=self.base + "/kat")]
+                                                        group_id=7, api_base=self.base + "/kat")]
         post = dict(id=snowflake(dt.timedelta(minutes=1)), channel_id="20", author={"id": "9", "bot": True},
                     content="형 통화 지시: 내일 일정에 치과 넣어 줘\n(형 번호 통화 c-1)")
         self.card_answers[post["id"]] = post
         return post
 
     async def test_owner_phone_call_is_a_basis_when_kat_shows_his_number_on_that_call(self):
-        for inbound in (True, False):
-            with self.subTest(inbound=inbound):
-                post = self.phone_call(inbound=inbound)
+        for inbound, call in [(True, {}), (False, {}), (True, {"callPhase": "ANSWERED", "duration": 300})]:
+            with self.subTest(inbound=inbound, call=call):
+                post = self.phone_call(inbound=inbound, **call)
                 self.service.cache.clear()
                 status, _ = await self.request(origin="20/" + post["id"])
                 self.assertEqual(status, 200)
@@ -637,7 +641,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(row["owner_message"], f"https://discord.com/channels/10/20/{post['id']}")
                 self.assertEqual(row["owner_call"], {"kat": "c-1", "direction": "inbound" if inbound else "outbound",
                                                       "call_at": self.kat_calls["c-1"]["createdAt"]})
-                self.assertEqual(self.kat_requests, [("/kat/call-history/c-1", "kat-secret")])
+                self.assertEqual(self.kat_requests, [("/kat/call-history/c-1", ["7"], "kat-secret")])
         self.assertNotIn("2345", (self.state / "changes.jsonl").read_text())  # no phone number on record
 
     async def test_owner_phone_call_takes_a_second_relay_for_a_voice_bot_on_another_dori(self):
@@ -670,6 +674,18 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             ("other callee", {}, {"isInbound": False, "fromNumber": "07011112222", "toNumber": "010-9999-0000"}, None),
             ("owner only on our side", {}, {"fromNumber": "010-9999-0000", "toNumber": "010-2345-6789"}, None),
             ("not the bridge's stream", {}, {"connection": None}, None),
+            # A dialled call he never picked up is MISSED, though its legacy status reads ANSWERED.
+            ("missed", {}, {"isInbound": False, "fromNumber": "07011112222", "toNumber": "010-2345-6789",
+                            "callPhase": "MISSED", "status": "ANSWERED"}, None),
+            ("ringing", {}, {"callPhase": "RINGING"}, None),
+            ("rejected", {}, {"callPhase": "REJECTED"}, None),
+            ("failed", {}, {"callPhase": "FAILED"}, None),
+            ("no phase", {}, {"callPhase": None}, None),
+            ("ended with no length, post past the grace", {}, {"callPhase": "ANSWERED", "createdAt": ago(minutes=5)},
+             None),
+            ("no KAT group", {}, {}, lambda c: c[0].pop("group_id")),
+            ("KAT group as text", {}, {}, lambda c: c[0].update(group_id="7")),
+            ("other KAT group", {}, {}, lambda c: c[0].update(group_id=8)),
             ("KAT has no such call", {}, {"callHistoryId": "c-2"}, None),
             ("post before the call", {}, {"createdAt": ago(minutes=-5)}, None),
             ("post after the call", {}, {"createdAt": ago(hours=2), "duration": 60}, None),
