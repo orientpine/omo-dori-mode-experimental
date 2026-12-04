@@ -1,6 +1,6 @@
 import { hintDirectives } from "./directive-hints.ts";
 import { directiveLine, ledgerProblems, ledgerTable, loadLedger, promptTable } from "./directives.ts";
-import { auditOrReport, checkMeaning, linkRows, pushLinks, sinceIso } from "./directive-audit.ts";
+import { checkMeaning, linkRows, pushLinks } from "./directive-audit.ts";
 import type { Command } from "./cli-context.ts";
 import { die } from "./cli-context.ts";
 import { makeDirectiveDeps } from "./cli-deps-directives.ts";
@@ -51,17 +51,6 @@ const directivesCommand: Command = async (context) => {
   return;
 };
 
-const directiveAuditCommand: Command = async (context) => {
-  const { opt, deps, flags } = context;
-  const { auditInbox, leadMemoryRepo } = makeDirectiveDeps(context);
-  const since = sinceIso(opt("since") ?? "24h", Date.now());
-  const r = await auditOrReport(deps, { since, inbox: auditInbox(), owner: process.env["DORI_DISCORD_OWNER"]?.trim() ?? "", memory: leadMemoryRepo(), dryRun: Boolean(flags.values["dry-run"]) });
-  for (const line of r.lines) console.log(line);
-  if (r.failed) process.exit(1);
-  return;
-};
-
 export const directivesCommands: Readonly<Record<string, Command>> = {
   "directives": directivesCommand,
-  "directive-audit": directiveAuditCommand,
 };

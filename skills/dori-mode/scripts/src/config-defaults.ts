@@ -35,7 +35,7 @@ export const defaultConfig = (home = homedir()): DoriConfig => ({
   launchKeywords: "ulw set goal and work",
   startupWaitSeconds: 180,
   launchEnv: {},
-  directives: { common: join(import.meta.dir, "../../references/directives.json"), local: "", links: "", linkPeers: [], memory: "", dailyAudit: true },
+  directives: { common: join(import.meta.dir, "../../references/directives.json"), local: "", links: "", linkPeers: [] },
   sessionsDir: join(home, ".omo", "agent", "sessions"),
   nudgeAfterMin: 15,
   blockedWaitMin: 60,

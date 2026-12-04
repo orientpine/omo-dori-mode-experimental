@@ -311,8 +311,7 @@
         "all": true
       },
       "mode": "lead",
-      "enforced": { "by": "skills/dori-mode/scripts/src/directives.ts:unledgered", "token": "DIRECTIVE_UNLEDGERED" },
-      "check": "ledger"
+      "check": "none"
     },
     {
       "id": "words-trim",

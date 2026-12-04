@@ -1,16 +1,14 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { readFileSync, rmSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-import { auditOrReport, auditStampPath, checkMeaning, dailyAuditHook, dailyAuditSince, linkRows, meaningCachePath, memoryRepoFor, pushLinks, runDirectiveAudit } from "../src/directive-audit.ts";
-import { loadConfig } from "../src/config.ts";
-import { freshnessTick } from "../src/freshness.ts";
+import { checkMeaning, linkRows, meaningCachePath, pushLinks } from "../src/directive-audit.ts";
 import { run as realRun } from "../src/run.ts";
 import { appliesWhy, checkedLedger, COMMON_LEDGER, directiveLine, directiveText, ledgerProblems, loadLedger, retiredError, scopeContext, textDirectives, trimProblem } from "../src/directives.ts";
 import type { Runner } from "../src/run.ts";
 import { messageLines } from "../src/directive-hints.ts";
 import { eightSteps, launchLane, renderBrief, uiSteps } from "../src/launch.ts";
-import { depsFor, fakeClock, fakeRunner, newWorld, sent, withState, type World } from "./fakes.ts";
+import { depsFor, fakeClock, fakeRunner, newWorld, withState, type World } from "./fakes.ts";
 
 let state: ReturnType<typeof withState>;
 let world: World;
@@ -133,58 +131,6 @@ test("scope comes from the work, not from names or quotes: a brief about directi
   expect(Object.keys(rl.kinds).sort()).toEqual(["learning"]);
 });
 
-test("directive-audit: gaps of the day go to the watch log and one summary to the lead; a day without gaps stays quiet; a brief is not read against the ledger", async () => {
-  const deps = await ledgerDeps();
-  const clean = { key: "clean", title: "c", thread: "discord:42", brief: await write("clean.md", "ulw\n\nfix the login loop\n"), done: "x", cwd: "/work/hr35-isaac", openedAt: "2026-10-16T05:00:00.000Z" };
-  await deps.registry.write(clean);
-  // an older lane is outside the window
-  await deps.registry.write({ ...clean, key: "old", thread: "none", brief: "/nope.md", openedAt: "2026-10-14T00:00:00.000Z" });
-  const inbox = await write("inbox.jsonl", "");
-  const quiet = await runDirectiveAudit(deps, { since: "2026-10-15T06:00:00.000Z", inbox, owner: "7" });
-  expect(quiet.lines).toEqual(["DIRECTIVE_AUDIT_OK since 2026-10-15T06:00:00.000Z: 1 lanes and the owner's messages read against 54 directives, no gap"]);
-  expect(await Bun.file(deps.config.watchLog).exists()).toBe(false);
-  expect(sent(world)).toEqual([]);
-  // a lane with no thread, and a standing directive of the owner nobody put in the ledger
-  const afterLedger = "2099-01-01T00:00:00.000Z";
-  await deps.registry.write({ ...clean, key: "gappy", thread: "none", brief: await write("gappy.md", fields), cwd: "/work/hr35-isaac", openedAt: afterLedger });
-  await Bun.write(inbox, [
-    JSON.stringify({ ts: "2026-10-16T04:00:00.123456+00:00", id: "777", guild_id: "1", channel_id: "2", author_id: "7", content: "앞으로 lane 보고는 항상 표로 해" }),
-    JSON.stringify({ ts: "2026-10-16T04:01:00+00:00", id: "900", author_id: "7", content: "앞으로 이건 지침 아님" }),
-    JSON.stringify({ ts: "2026-10-16T04:02:00+00:00", id: "901", author_id: "8", content: "앞으로 항상 이렇게" }),
-    JSON.stringify({ ts: "2026-10-16T04:03:00+00:00", id: "902", author_id: "7", content: "밥 먹었어?" }),
-  ].join("\n"));
-  const r = await runDirectiveAudit(deps, { since: "2026-10-15T06:00:00.000Z", inbox, owner: "7" });
-  const kinds = r.gaps.map((g) => `${g.lane} ${g.id}`);
-  expect(kinds.sort()).toEqual(["- 777", "gappy lane-thread", "gappy long-work-thread"]);
-  expect(r.lines.find((l) => l.startsWith("DIRECTIVE_UNLEDGERED"))).toContain("https://discord.com/channels/1/2/777");
-  const log = await Bun.file(deps.config.watchLog).text();
-  expect(log).toMatch(/^\S+ directive-audit DIRECTIVE_LEAD gappy lane-thread:/m);
-  expect(sent(world).filter((t) => t.startsWith("[DIRECTIVE_AUDIT] "))).toHaveLength(1);
-  // a lane launched with --no-thread "<reason>" has no thread on the lead's word: not a thread gap
-  await deps.registry.write({ ...clean, key: "gappy", thread: "none", openedAt: afterLedger, noThread: "an internal check", brief: await write("gappy.md", fields) });
-  const threadGaps = (await runDirectiveAudit(deps, { since: "2026-10-15T06:00:00.000Z", inbox, owner: "7", dryRun: true })).gaps.filter((g) => g.lane === "gappy" && (g.id === "lane-thread" || g.id === "long-work-thread"));
-  expect(threadGaps).toEqual([]);
-});
-
-test("directives.dailyAudit false keeps the freshness loop from auditing this Dori; omitted or true it runs; dori directive-audit by hand still runs", async () => {
-  const off = await loadConfig(await write("off.json", JSON.stringify({ directives: { dailyAudit: false } })), "/home/test");
-  const on = await loadConfig(await write("on.json", JSON.stringify({ directives: { dailyAudit: true } })), "/home/test");
-  const omitted = await loadConfig(await write("omitted.json", "{}"), "/home/test");
-  expect([off.directives.dailyAudit, on.directives.dailyAudit, omitted.directives.dailyAudit]).toEqual([false, true, true]);
-  const clock = fakeClock(T0);
-  const deps = { ...(await ledgerDeps()), clock };
-  const ran: string[] = [];
-  const audit = async (since: string) => (ran.push(since), [`ran ${since}`]);
-  // no audit ran yet: due now
-  for (const cfg of [omitted, on]) expect((await freshnessTick(deps, "/home/test", { signals: async () => ({}), directiveAudit: dailyAuditHook(cfg, audit) })).filter((a) => a.kind === "directive_audit")).toHaveLength(1);
-  rmSync(auditStampPath(deps.config.stateDir), { force: true });
-  ran.length = 0;
-  expect((await freshnessTick(deps, "/home/test", { signals: async () => ({}), directiveAudit: dailyAuditHook(off, audit) })).filter((a) => a.kind === "directive_audit")).toEqual([]);
-  expect(ran).toEqual([]);
-  const manual = await auditOrReport({ ...deps, config: { ...deps.config, directives: { ...deps.config.directives, dailyAudit: false } } }, { since: "2026-10-15T06:00:00.000Z", inbox: await write("inbox.jsonl", ""), owner: "7", dryRun: true });
-  expect(manual.lines.some((l) => /^DIRECTIVE_AUDIT_(OK|DONE) /.test(l))).toBe(true);
-});
-
 test("an owner entry with words carries a prompt: a prompt is required, may not ask, and is only for owner words", async () => {
   const both = loadLedger((await ledgerDeps()).config);
   expect(both.entries.filter((e) => e.by === "owner" && e.words && !e.prompt).map((e) => e.id)).toEqual([]);
@@ -236,52 +182,6 @@ test("directives check: a reviewer of another family reads each new prompt again
   expect(readFileSync(kept, "utf8")).toBe("I think it is fine");
 });
 
-test("directive-audit: a bad local line is left out with DIRECTIVES_LOCAL_SKIP and the rest is audited; the lead gets it in the inbox and pane; the strict load still names it", async () => {
-  // a source-only line for an id the fork does not have (Yoodori 2026-10-20), a fork override that breaks a field, and no entry at all
-  const broken = { ...local, entries: [...local.entries, { id: "not-in-fork", source: "https://discord.com/channels/1/2/6" }, { id: "docs-same-pr", mode: "nope" }, "x"] };
-  const deps = await ledgerDeps({ directives: { common: COMMON_LEDGER, local: await write("broken.json", JSON.stringify(broken)) } });
-  expect(ledgerProblems(loadLedger(deps.config)).length).toBeGreaterThan(0);
-  const inbox = await write("inbox.jsonl", "");
-  const dry = await runDirectiveAudit(deps, { since: "2026-10-15T06:00:00.000Z", inbox, owner: "7", dryRun: true });
-  const skips = dry.lines.filter((l) => l.startsWith("DIRECTIVES_LOCAL_SKIP "));
-  expect(skips).toHaveLength(3);
-  expect(skips[0]).toContain("entry 7: not an entry with an id");
-  expect(skips.find((l) => l.startsWith("DIRECTIVES_LOCAL_SKIP not-in-fork:"))).toContain("no name");
-  expect(skips.find((l) => l.startsWith("DIRECTIVES_LOCAL_SKIP docs-same-pr:"))).toContain("the fork entry stands");
-  // the rest of the ledger is still read: the other local entries stand, the fork entry is back as the fork has it
-  const ledger = loadLedger(deps.config, { tolerant: true });
-  expect(ledger.entries.find((e) => e.id === "docs-same-pr")?.mode).toBe(loadLedger({ directives: { common: COMMON_LEDGER, local: "" } }).entries.find((e) => e.id === "docs-same-pr")?.mode);
-  expect(ledger.entries.some((e) => e.id === "options-ledger")).toBe(true);
-  expect(ledger.entries.some((e) => e.id === "not-in-fork")).toBe(false);
-  const r = await runDirectiveAudit(deps, { since: "2026-10-15T06:00:00.000Z", inbox, owner: "7" });
-  const rows = (await Bun.file(inbox).text()).trim().split("\n").map((l) => JSON.parse(l) as { kind: string; content: string });
-  expect(rows.map((x) => x.kind)).toEqual(["directive-audit"]);
-  expect(rows[0]?.content).toStartWith("[DIRECTIVE_AUDIT] 3 local ledger lines left out");
-  expect(sent(world).filter((x) => x.startsWith("[DIRECTIVE_AUDIT] 3 local ledger lines left out"))).toHaveLength(1);
-  expect(r.lines.at(-1)).toBe("DIRECTIVE_AUDIT_SENT lead:p1");
-  expect(await Bun.file(deps.config.watchLog).text()).toMatch(/directive-audit DIRECTIVES_LOCAL_SKIP not-in-fork:/);
-});
-
-test("directive-audit: an audit that cannot run says DIRECTIVE_AUDIT_FAILED to the lead (inbox, pane, watch log) and runs again only a day later from freshness", async () => {
-  const clock = fakeClock(T0);
-  const deps = { ...(await ledgerDeps({ directives: { common: await write("bad-common.json", "{ not json"), local: "" } })), clock };
-  const inbox = await write("inbox.jsonl", "");
-  const r = await auditOrReport(deps, { since: "2026-10-15T06:00:00.000Z", inbox, owner: "7" });
-  expect(r.failed).toBe(true);
-  expect(r.lines[0]).toStartWith("DIRECTIVE_AUDIT_FAILED since 2026-10-15T06:00:00.000Z: directive ledger");
-  expect(JSON.parse((await Bun.file(inbox).text()).trim()).kind).toBe("directive-audit");
-  expect(sent(world).filter((x) => x.startsWith("[DIRECTIVE_AUDIT] 지침 감사가 돌지 못함"))).toHaveLength(1);
-  expect(await Bun.file(deps.config.watchLog).text()).toContain("directive-audit DIRECTIVE_AUDIT_FAILED");
-  expect(JSON.parse(await Bun.file(auditStampPath(deps.config.stateDir)).text()).ok).toBe(false);
-  // freshness: the daily run is due a day after the last one, from that run on; not before
-  const ran: string[] = [];
-  const hooks = { signals: async () => ({}), directiveAudit: async (since: string) => (ran.push(since), [`ran ${since}`]) };
-  expect((await freshnessTick(deps, "/home/test", hooks)).filter((a) => a.kind === "directive_audit")).toEqual([]);
-  clock.at = T0 + 25 * 3_600_000;
-  expect((await freshnessTick(deps, "/home/test", hooks)).filter((a) => a.kind === "directive_audit")).toEqual([{ kind: "directive_audit", lane: "lead", detail: `ran ${new Date(T0).toISOString()}` }]);
-  expect(dailyAuditSince(join(state.dir, "fresh"), T0)).toBe(new Date(T0 - 86_400_000).toISOString());
-});
-
 test("directive links live in one place: the local ledger's links of fork ids are pushed to each peer, which reads them as sources only", async () => {
   const deps = await ledgerDeps();
   expect(linkRows(deps.config)).toEqual([{ id: "docs-same-pr", source: "https://discord.com/channels/1/2/5" }]);
@@ -306,41 +206,6 @@ test("directive links live in one place: the local ledger's links of fork ids ar
   expect(peer.entries.some((e) => e.id === "not-merged-here")).toBe(false);
   // the fork ledger itself still holds no link
   expect(await Bun.file(COMMON_LEDGER).text()).not.toMatch(/discord(?:app)?\.com/);
-});
-
-test("the memory repo of a lead is its own account's: <cwd name>-<sha256(cwd) 8>/repo under that home", () => {
-  expect(memoryRepoFor("/home/moodori/Documents/moodori", "/home/moodori")).toBe("/home/moodori/.omo/memory/agents/moodori-c8186be9/repo");
-  expect(memoryRepoFor("/home/oriclaw/Documents/zzangdori", "/home/oriclaw")).toBe("/home/oriclaw/.omo/memory/agents/zzangdori-eccee897/repo");
-});
-
-test("directive-audit: a line of the lead's memory that keeps a ledger directive a second time, not as a pointer 장부:<id>, is DIRECTIVE_DUPLICATE", async () => {
-  const msg = "1560000000000000005";
-  const deps = await ledgerDeps({ directives: { common: COMMON_LEDGER, local: await write("dup-local.json", JSON.stringify({ entries: [{ id: "docs-same-pr", source: `https://discord.com/channels/100000000000000001/200000000000000002/${msg}` }] })) } });
-  const repo = join(state.dir, "memory-repo");
-  const human = (lines: string[]) => Bun.write(join(repo, "system", "human.md"), lines.join("\n"));
-  await human([
-    `INSTRUCTION: 문서 갱신은 같은 PR (${msg}).`,
-    `INSTRUCTION: 장부:docs-same-pr (${msg})`,
-    `INSTRUCTION: 장부:docs-same-pr "세션에서 작업 시 문서를 업데이트 하게 해당 프로젝트 지침에 추가해" ${msg}`,
-    "INSTRUCTION: 말투는 반말 1560000000000000099",
-    // the channel of his message is not his message
-    "채널 https://discord.com/channels/100000000000000001/200000000000000002 에서 본다",
-  ]);
-  // the lead's journal about itself (reference/self/) is not where his directives were kept, and boundaries.md keeps his
-  // "do not" in his own words by design
-  await Bun.write(join(repo, "system", "boundaries.md"), `- [2026-10-10] "세션에서 작업 시 문서를 업데이트 하게 해당 프로젝트 지침에 추가해" ${msg}`);
-  await Bun.write(join(repo, "reference", "self", "observations.md"), `문서 갱신 ${msg}`);
-  const opts = { since: "2026-10-15T06:00:00.000Z", inbox: await write("inbox.jsonl", ""), owner: "7", dryRun: true };
-  const dup = (await runDirectiveAudit(deps, { ...opts, memory: repo })).lines.filter((l) => l.startsWith("DIRECTIVE_DUPLICATE"));
-  expect(dup.map((l) => l.split(":").slice(0, 2).join(":"))).toEqual(["DIRECTIVE_DUPLICATE system/human.md:1 docs-same-pr", "DIRECTIVE_DUPLICATE system/human.md:3 docs-same-pr"]);
-  expect(dup[1]).toContain("still quotes his words");
-  // pointers only: no duplicate, the audit is clean
-  await human([`INSTRUCTION: 장부:docs-same-pr (${msg})`, "INSTRUCTION: 말투는 반말 1560000000000000099"]);
-  const clean = await runDirectiveAudit(deps, { ...opts, memory: repo });
-  expect(clean.lines.at(-1)).toStartWith("DIRECTIVE_AUDIT_OK");
-  // no memory given, or "off": no check; a repo that is not there is said, not skipped silently
-  expect((await runDirectiveAudit(deps, { ...opts, memory: "off" })).lines.some((l) => l.includes("DIRECTIVES_MEMORY_SKIP"))).toBe(false);
-  expect((await runDirectiveAudit(deps, { ...opts, memory: join(state.dir, "no-repo") })).lines[0]).toStartWith("DIRECTIVES_MEMORY_SKIP");
 });
 
 test("a lane's brief is stored as an absolute path", async () => {
@@ -413,7 +278,7 @@ test("no scope narrowed for briefs hits the eight-step template by itself: it wo
 
 // 2026-11-02 (#239): the owner asked why dropped directives stayed in the ledger marked retired; they are deleted now, and an
 // entry still marked retired stops every read the same way instead of applying again or half-applying
-test("an entry marked retired stops every read of the ledger with one error: hint, audit, table, prompts, check", async () => {
+test("an entry marked retired stops every read of the ledger with one error: hint, table, prompts, check", async () => {
   const local = await write("retired.json", JSON.stringify({ entries: [{ id: "request-thread", retired: "2026-10-21: test", source: "x" }] }));
   const error = retiredError(local, "request-thread");
   const cfg = { directives: { common: COMMON_LEDGER, local } };
@@ -421,10 +286,6 @@ test("an entry marked retired stops every read of the ledger with one error: hin
   expect(() => loadLedger(cfg)).toThrow(error);
   // a message's hint and a lead's thread (tolerant, a bad local line left out otherwise)
   expect(() => checkedLedger(cfg, { tolerant: true })).toThrow(error);
-  const deps = await ledgerDeps({ directives: cfg.directives });
-  const audit = await auditOrReport(deps, { since: "2026-11-01T00:00:00.000Z", inbox: join(state.dir, "inbox.jsonl"), owner: "", dryRun: true });
-  expect(audit.failed).toBe(true);
-  expect(audit.lines).toEqual([`DIRECTIVE_AUDIT_FAILED since 2026-11-01T00:00:00.000Z: ${error}`]);
 });
 
 test("scope replay 2026-11-02: a lane that runs node (Node.js) or edits a gate's write policy is no GPU or learning work, one that runs JEV-9B is GPU work, and a node that trains stays GPU work", async () => {

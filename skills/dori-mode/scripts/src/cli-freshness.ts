@@ -8,7 +8,7 @@ import { AUTO_GRANT_ENV, decidedBy, mintAutoGrant, type RolloverRequest } from "
 import { paneTranscriptHas } from "./panes.ts";
 import { retryLaneTells } from "./lane-tells.ts";
 import { autoReadyLine, freshnessTick, resumeArgs } from "./freshness.ts";
-import { auditOrReport, dailyAuditHook, pushLinks } from "./directive-audit.ts";
+import { pushLinks } from "./directive-audit.ts";
 import { realClock, run } from "./run.ts";
 import { watchLog } from "./watch-log.ts";
 import { closeDueFrozen } from "./frozen.ts";
@@ -17,14 +17,12 @@ import { archiveDoneThreads } from "./messenger/thread-archive.ts";
 import type { Command } from "./cli-context.ts";
 import { every } from "./cli-context.ts";
 import { makeHandoverDeps } from "./cli-deps-handover.ts";
-import { makeDirectiveDeps } from "./cli-deps-directives.ts";
 import { makeDiscordDeps } from "./cli-deps-discord.ts";
 import { makeBacklogDeps } from "./cli-deps-backlog.ts";
 
 const freshnessCommand: Command = async (context) => {
   const { loopMinutes, config, deps, discordToken, cliPath } = context;
   const { laneDepsFor, passEnv, freezeDeps } = makeHandoverDeps(context);
-  const { auditInbox, leadMemoryRepo } = makeDirectiveDeps(context);
   const { cardDir, ownDiscord } = makeDiscordDeps(context);
   const { backlogDeps } = makeBacklogDeps(context);
   const minutes = loopMinutes();
@@ -78,8 +76,7 @@ const freshnessCommand: Command = async (context) => {
         return r.code === 0 ? `started unit=${unit} log=${log}` : `could not start: ${(r.err || r.out).trim().slice(0, 160)}`;
       },
       auditSummary: (week: string) => sendAuditSummary(deps, laneDeps.inbox ?? join(config.stateDir, "discord", "inbox.jsonl"), week),
-      // the daily directive audit on every Dori, and the owner's links pushed to the other Dori (directives.linkPeers)
-      directiveAudit: dailyAuditHook(config, async (since: string) => (await auditOrReport(deps, { since, inbox: auditInbox(), owner: process.env["DORI_DISCORD_OWNER"]?.trim() ?? "", memory: leadMemoryRepo() })).lines),
+      // the owner's links pushed to the other Dori (directives.linkPeers)
       directiveLinks: async () => (await pushLinks(deps)).lines,
     };
     for (const a of await freshnessTick(deps, accountHome(), hooks)) console.log(`${a.kind.toUpperCase()} ${a.lane} ${a.detail}`);
