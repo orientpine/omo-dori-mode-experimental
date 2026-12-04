@@ -27,18 +27,18 @@ const setup = (env: Record<string, string> = {}) => {
   return o;
 };
 
-// A fake agent-messenger behind flock: chat list and message list take the next reply of `replies` (the last one
+// A fake agent-messenger: chat list and message list take the next reply of `replies` (the last one
 // repeats); --refresh answers `refresh` and then every call answers `after` when it is set.
 const fake = (replies: Ran[], refresh: { ok: boolean; why?: string }, after?: Ran) => {
   const calls: string[] = [];
   let refreshed = false;
   const runner: Runner = async (argv) => {
-    if (argv[4] === "--refresh") {
+    if (argv[2] === "--refresh") {
       calls.push("refresh");
       refreshed = true;
       return { code: 0, out: JSON.stringify(refresh), err: "" };
     }
-    calls.push(argv[4] === "chat" ? "chat list" : `list ${argv[6]}`);
+    calls.push(argv[2] === "chat" ? "chat list" : `list ${argv[4]}`);
     if (refreshed && after) return after;
     return replies.length > 1 ? (replies.shift() as Ran) : (replies[0] as Ran);
   };
