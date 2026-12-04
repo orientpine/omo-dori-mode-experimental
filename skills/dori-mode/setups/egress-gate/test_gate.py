@@ -631,7 +631,8 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         return post
 
     async def test_owner_phone_call_is_a_basis_when_kat_shows_his_number_on_that_call(self):
-        for inbound, call in [(True, {}), (False, {}), (True, {"callPhase": "ANSWERED", "duration": 300})]:
+        for inbound, call in [(True, {}), (False, {}), (True, {"callPhase": "ANSWERED", "duration": 300}),
+                              (False, {"callPhase": "AI_TALKING"})]:
             with self.subTest(inbound=inbound, call=call):
                 post = self.phone_call(inbound=inbound, **call)
                 self.service.cache.clear()
@@ -643,6 +644,13 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                                                       "call_at": self.kat_calls["c-1"]["createdAt"]})
                 self.assertEqual(self.kat_requests, [("/kat/call-history/c-1", ["7"], "kat-secret")])
         self.assertNotIn("2345", (self.state / "changes.jsonl").read_text())  # no phone number on record
+
+    async def test_owner_phone_call_takes_the_phone_reply_mark_the_bot_adds_during_the_call(self):
+        post = self.phone_call()
+        post.update(content="형 통화 지시 (전화로 알림): 내일 일정에 치과 넣어 줘\n(형 번호 통화 c-1)",
+                    edited_timestamp=dt.datetime.now(dt.timezone.utc).isoformat())
+        status, _ = await self.request(origin="20/" + post["id"])
+        self.assertEqual(status, 200)
 
     async def test_owner_phone_call_takes_a_second_relay_for_a_voice_bot_on_another_dori(self):
         post = self.phone_call()
@@ -683,6 +691,9 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             ("no phase", {}, {"callPhase": None}, None),
             ("ended with no length, post past the grace", {}, {"callPhase": "ANSWERED", "createdAt": ago(minutes=5)},
              None),
+            # A post of that call turned into an order after the call ended (its id still dates it inside the call).
+            ("edited after the call", {"edited_timestamp": ago(seconds=0)},
+             {"callPhase": "ANSWERED", "duration": 30, "createdAt": ago(minutes=3)}, None),
             ("no KAT group", {}, {}, lambda c: c[0].pop("group_id")),
             ("KAT group as text", {}, {}, lambda c: c[0].update(group_id="7")),
             ("other KAT group", {}, {}, lambda c: c[0].update(group_id=8)),

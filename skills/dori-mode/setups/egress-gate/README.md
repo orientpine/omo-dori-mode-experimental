@@ -163,12 +163,14 @@ write it; the row's post link is what the gate checks. A post passes when it is 
 coordinates, opens with `형 통화 지시: ` or `형 통화 지시 (전화로 알림): ` (so a `[시험]` post or a `형 통화 받아쓰기` post never
 does) and ends with the one line the bot adds for a call with his number, `(형 번호 통화 <call id>)`. The bot and its phone bridge run under the relay Dori's
 account, so nothing they write proves the number: the gate asks KAT itself (`GET /call-history/<call id>?groupId=<group_id>`, 5 seconds)
-and needs that very call id back, `connection: STREAM` (the bridge's media stream), `callPhase` `TALKING` or
+and needs that very call id back, `connection: STREAM` (the bridge's media stream), `callPhase` `AI_TALKING`, `TALKING` or
 `ANSWERED` (a call that connected: one he never picked up is `MISSED`, `RINGING`, `REJECTED` and so on, and the legacy
 `status` reads `ANSWERED` for every outbound call, so it is not used), and the other party (`fromNumber`
 of an inbound call, `toNumber` of an outbound one) equal to `OWNER_PHONE`, a Korean mobile number. The post's time (its
-message id) must lie between a minute before the call began and its end plus `grace_seconds` (a call still `TALKING` counts
-as `call_seconds` long, an ended call without a duration as none), and within `owner_proof.max_age_hours`. Anything else, another number, a post without that last line or with a
+message id) must lie between a minute before the call began and its end plus `grace_seconds` (a call not yet `ANSWERED` counts
+as `call_seconds` long, an ended call without a duration as none), and so must its last edit (`edited_timestamp`:
+the bot edits a handoff only to add the phone-reply mark while he talks, and a later edit could turn any post of
+that call into an order), and within `owner_proof.max_age_hours`. Anything else, another number, a post without that last line or with a
 second one, a KAT error or a missing setting, refuses with `owner-message-required`. Use the post's own `channel_id/message_id`
 as `X-Dori-Owner-Message` (a Dori handed the link through the pair channel uses that link); the owner-message,
 card-answer and KakaoTalk branches run first. Change records keep `owner_call: {"kat", "direction", "call_at"}`, also

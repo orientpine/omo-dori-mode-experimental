@@ -1721,9 +1721,10 @@ class Gate:
 
         The bot and its phone bridge run under the relay Dori's account, so nothing they write proves the number:
         the gate asks KAT's call history itself for the one call id the post names, and that call must be a media
-        stream call (the bridge's) that connected (callPhase TALKING or ANSWERED: KAT records a dialled call to him that
-        he never picked up as MISSED, while its legacy status says ANSWERED), whose other party is the owner's mobile,
-        with the post inside the call. The voice bot may move to another Dori's account (owner 2026-12-04 "유도리에게
+        stream call (the bridge's) that connected (callPhase AI_TALKING, TALKING or ANSWERED: KAT records a dialled call
+        to him that he never picked up as MISSED, while its legacy status says ANSWERED), whose other party is the
+        owner's mobile, with the post and its last edit inside the call (the bot edits a handoff only to add the
+        phone-reply mark while he talks; a later edit could turn any post of that call into an order). The voice bot may move to another Dori's account (owner 2026-12-04 "유도리에게
         넘길 거니까"), so owner_call is a list of relays, each a bot, its channels, its KAT group and key file. Returns
         (post time, {kat, direction, call_at}) without any number, or None."""
         relays = self.config["owner_proof"].get("owner_call")
@@ -1761,7 +1762,7 @@ class Gate:
             found = row.get("result")
             if (not isinstance(found, dict) or str(found.get("callHistoryId")) != call
                     or found.get("connection") != "STREAM" or type(found.get("isInbound")) is not bool
-                    or found.get("callPhase") not in ("TALKING", "ANSWERED")):
+                    or found.get("callPhase") not in ("AI_TALKING", "TALKING", "ANSWERED")):
                 return None
             other = found["fromNumber"] if found["isInbound"] else found["toNumber"]
             if phone_digits(other) != owner:
@@ -1771,8 +1772,11 @@ class Gate:
             # A call still going has no duration yet: the bridge's call limit bounds it. An ended call without one gets
             # only the grace.
             length = (duration if type(duration) in (int, float) and duration > 0
-                      else settings.get("call_seconds", 900) if found["callPhase"] == "TALKING" else 0)
-            if not start - 60 <= posted <= start + length + settings.get("grace_seconds", 120):
+                      else settings.get("call_seconds", 900) if found["callPhase"] != "ANSWERED" else 0)
+            edited = data.get("edited_timestamp")
+            times = [posted] + ([dt.datetime.fromisoformat(str(edited).replace("Z", "+00:00")).timestamp()]
+                                if edited else [])
+            if not all(start - 60 <= moment <= start + length + settings.get("grace_seconds", 120) for moment in times):
                 return None
         except (Refused, OSError, ValueError, KeyError, TypeError, AttributeError, TimeoutError):
             return None
