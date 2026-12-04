@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isOmoExecutable } from "../src/executable.ts";
 import { launchLane } from "../src/launch.ts";
-import { laneHandover, type LaneHandoverDeps } from "../src/lane-handover.ts";
 import { submitToPane } from "../src/panes.ts";
 import { depsFor, fakeClock, newWorld, sent, type World } from "./fakes.ts";
 
@@ -52,22 +51,4 @@ test.each(programs)("review 3 type keeps omo safety checks for %s", async (progr
   // Then the question guard refuses delivery before any text is sent.
   expect(result.status).toBe("NOT_SUBMITTED");
   expect(sent(world)).toEqual([]);
-});
-
-test.each(programs)("native configuration %s passes handover preflight and writes its note", async (program) => {
-  // Given a live lane, its process table and a native executable configuration.
-  const brief = join(dir, "brief.md");
-  writeFileSync(brief, "# Native handover\n");
-  const base = depsFor(world, fakeClock(0), dir, { backend: "herdr", agentCommand: [program, "{prompt}"], sessionsDir: join(dir, "sessions") });
-  await base.registry.write({ key: "native", title: "Native", pane: "w1:p1", thread: "none", brief, cwd: dir, model: "review/model", done: "file /done", status: "working", openedAt: new Date(0).toISOString() });
-  const deps: LaneHandoverDeps = {
-    ...base, cardDir: join(dir, "cards"), home: dir, sessionOf: async () => "",
-    procs: async () => [{ pid: 4000, ppid: 1, cmd: "pwsh.exe" }, { pid: 4001, ppid: 4000, cmd: `"${program}"` }],
-    envOf: () => "", alive: () => false, signal: () => true, realpath: (path) => path, nonce: () => "native", print: () => {},
-  };
-  // When the public handover preflight runs.
-  const result = await laneHandover(deps, "native", "w0:p0", { dryRun: true });
-  // Then both platforms accept the executable and produce a note for the proposed handover.
-  expect(result.code).toBe(0);
-  expect(await Bun.file(result.note ?? "").exists()).toBe(true);
 });

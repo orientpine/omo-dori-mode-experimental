@@ -1,6 +1,6 @@
 import { Checkpoints } from "./checkpoints.ts";
 import { laneLimits } from "./supervision.ts";
-import { appendRollover, holdTyped, outcomeLine, pendingStuck, readRollovers } from "./rollover.ts";
+import { appendRollover, outcomeLine, pendingStuck, readRollovers } from "./rollover-outcomes.ts";
 import { claimDone, closeLane, closeLessons, GoalUnverifiedError, objectDone, pauseLane, resumeLane, typeIntoPane } from "./done-flow.ts";
 import { plainSummaryProblem } from "./close-summary.ts";
 import { gateMissing } from "./merge-gate.ts";
@@ -10,7 +10,7 @@ import { die } from "./cli-context.ts";
 import { warnClaimSkills } from "./skill-check.ts";
 
 const typeCommand: Command = async (context) => {
-  const { key, opt, need, deps, config } = context;
+  const { key, opt, need, deps } = context;
   const pane = key ?? die("type needs a pane (a tmux session name or a herdr pane id)");
   const file = opt("text-file");
   const text = file ? (await Bun.file(file).text()).trim() : need("text");
@@ -19,8 +19,6 @@ const typeCommand: Command = async (context) => {
   for (const note of r.notes) console.error(note);
   if (r.pane !== pane) console.error(`FORWARDED ${pane} -> ${r.pane}: ${pane} was frozen by a handover, so the text went to the session that replaced it`);
   console.log(r.status === "SUBMITTED" ? `SUBMITTED ${r.pane}` : `NOT_SUBMITTED ${r.pane} ${r.reason}`);
-  // a pane a handover is moving: the text is kept for the new session too (lane-handover hands it over at the commit)
-  if (holdTyped(config.stateDir, pane, Date.now(), text)) console.error(`HANDOVER_HELD ${pane}: a handover is moving this session; the text is also kept for the new session and handed to it when the move commits`);
   process.exitCode = r.status === "SUBMITTED" ? 0 : 1;
   return;
 };
@@ -92,7 +90,7 @@ const closeCommand: Command = async (context) => {
   const r = await closeLane(deps, target, note, summary, postedId(), lessons, { force: Boolean(flags.values.force) });
   for (const line of r.lines) console.log(line);
   // a lane moved for being stuck that closes without its outcome line: the lead's note stands in, counted unknown (the
-  // owner may have dropped or changed the work), so rollover-stats still lists it
+  // owner may have dropped or changed the work), so the historical outcome is not lost
   const stuck = r.closed ? pendingStuck(readRollovers(config.stateDir), target.key) : undefined;
   if (stuck) {
     const line = outcomeLine(note);

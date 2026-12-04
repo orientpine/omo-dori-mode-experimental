@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { holdAdmission } from "../src/checkpoint-lock.ts";
-import { admissionFile, admitOwnerCommand } from "../src/handover-drain.ts";
+import { admissionFile, admitOwnerCommand } from "../src/owner-admission.ts";
 
 const dirs: string[] = [];
 afterEach(() => {

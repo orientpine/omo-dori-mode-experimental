@@ -12,7 +12,7 @@ import { readHerdrSessions } from "./herdr-sessions.ts";
 import { watchLog } from "./watch-log.ts";
 import type { SignalIo } from "./done-signals.ts";
 import { reopenedText, windowMs } from "./done-flow-common.ts";
-import { appendRollover, outcomeLine, outcomeMissing, pendingStuck, readRollovers } from "./rollover.ts";
+import { appendRollover, outcomeLine, outcomeMissing, pendingStuck, readRollovers } from "./rollover-outcomes.ts";
 import { Reports } from "./reports.ts";
 import { withLaneLifecycle } from "./lane-lifecycle.ts";
 

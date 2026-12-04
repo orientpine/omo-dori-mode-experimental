@@ -1,6 +1,5 @@
-// Whether a work monitor's command runs only in the foreground (handover.ts launchOf, detached): split from the watch
-// list (handover-watch.ts) at its line cap; both read commands through the same lexer.
-import { ASSIGN, CLOSE, CONTROL, lex, type Simple, type Word } from "./handover-watch-lex.ts";
+// Whether a work monitor's command runs only in the foreground.
+import { ASSIGN, CLOSE, CONTROL, lex, type Simple, type Word } from "./monitor-watch-lex.ts";
 
 // #414 review 41: a work monitor ends with its watch (detached false) only when every command word in it, at every depth,
 // is a listed foreground tool or shell word; a path, a script, an unknown program or a shell fed a script keeps the watch.

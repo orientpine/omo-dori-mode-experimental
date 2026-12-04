@@ -11,6 +11,22 @@ afterEach(() => {
   delete process.env["DORI_STATE_DIR"];
 });
 
+test("all retired rollover keys warn once while legacy frozen close and inbox settings still load", async () => {
+  const fixture = withState();
+  try {
+    const file = join(fixture.dir, "config.json");
+    const keys = ["prompt", "title", "model", "services", "timers", "verifyMin", "cwd", "watchers", "readyMin", "laneContextPct", "laneCompactions", "laneAgeH", "laneAfterCompactK", "leadContextPct", "leadCompactions", "leadAgeH", "leadAfterCompactK", "autoRolloverLanes", "autoRolloverLead", "autoRetryMin", "autoWaitMin", "trainingTags", "trainingWatch", "supplementRounds", "proposalText", "statsPeers"];
+    writeFileSync(file, JSON.stringify({ handover: { ...Object.fromEntries(keys.map((key) => [key, true])), frozenCloseH: 12, inbox: "~/notices.jsonl" }, discord: { leadCompactionStuckText: "obsolete" } }));
+    const warnings: string[] = [];
+    const config = await loadConfig(file, "/home/ana", (line) => warnings.push(line));
+    expect(config.handover).toEqual({ frozenCloseH: 12, inbox: "/home/ana/notices.jsonl" });
+    expect(warnings.map((line) => line.split(" ")[1])).toEqual([...keys.map((key) => `handover.${key}`), "discord.leadCompactionStuckText"]);
+    expect(warnings.every((line) => line.startsWith("CONFIG_OLD_KEY "))).toBe(true);
+  } finally {
+    fixture.done();
+  }
+});
+
 test("the shipped example config loads, with ~ paths expanded and unset fields defaulted", async () => {
   const c = await loadConfig(join(import.meta.dir, "../../references/config.example.json"), "/home/ana");
   expect(c.stateDir).toBe("/home/ana/.dori/state");

@@ -1,7 +1,5 @@
 import { expect, test } from "bun:test";
-import { userInfo } from "node:os";
-import { accountHome, windowsDetachRefusal } from "../src/handover.ts";
-import { agentStartOf, localChains } from "../src/lane-handover.ts";
+import { homedir as accountHome, userInfo } from "node:os";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -121,14 +119,14 @@ test.skipIf(process.platform !== "win32")("native Windows freeze blocks submit a
     expect(sentKeys(world.calls)).toEqual([]);
     writeFrozen(dir, { pane: PANE, aoeId: PANE, at: new Date(0).toISOString(), agentPid: child.pid, pids: [...ice.pids, ...ice.pids] });
     child.send("RESUMED");
-    // Exercise the real CLI wiring as well as a fresh process's native resume handle.
-    const configPath = join(dir, "config.json");
-    writeFileSync(configPath, JSON.stringify({ backend: "herdr", stateDir: dir, watchLog: join(dir, "watch.log") }));
-    const thawer = Bun.spawn([process.execPath, join(import.meta.dir, "../src/cli.ts"), "handover", "thaw", PANE], {
-      env: {
-        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("DORI_"))),
-        DORI_CONFIG: configPath, DORI_ENV_FILE: join(dir, "dori.env"), DORI_STATE_DIR: dir,
-      },
+    // Exercise the kept signal wiring (makeSignal) as well as a fresh process's native resume handle.
+    const thaw = [
+      `import { thawFrozen } from ${JSON.stringify(join(import.meta.dir, "../src/frozen.ts"))};`,
+      `import { makeSignal } from ${JSON.stringify(join(import.meta.dir, "../src/cli-deps-frozen.ts"))};`,
+      `console.log(thawFrozen({ signal: makeSignal() }, ${JSON.stringify(dir)}, ${JSON.stringify(PANE)}));`,
+    ].join("\n");
+    const thawer = Bun.spawn([process.execPath, "-e", thaw], {
+      env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("DORI_"))),
       stdout: "pipe", stderr: "pipe",
     });
     const [code, out, err] = await Promise.all([thawer.exited, new Response(thawer.stdout).text(), new Response(thawer.stderr).text()]);
@@ -150,13 +148,6 @@ test.skipIf(process.platform !== "win32")("Windows cannot suspend the reserved s
   expect(winSignal(0, "SIGSTOP")).toBe(false);
 });
 
-test("a handover that must run detached is refused on native Windows with what to do instead, and allowed elsewhere", () => {
-  const line = windowsDetachRefusal("win32");
-  expect(line).toStartWith("HANDOVER_DETACH_UNSUPPORTED");
-  expect(line).toContain("from another herdr pane");
-  expect(windowsDetachRefusal("linux")).toBeUndefined();
-});
-
 test("the account home for task records does not depend on $HOME (native Windows sets USERPROFILE, not HOME)", () => {
   const saved = process.env["HOME"];
   try {
@@ -165,29 +156,4 @@ test("the account home for task records does not depend on $HOME (native Windows
   } finally {
     if (saved !== undefined) process.env["HOME"] = saved;
   }
-});
-
-test("on Windows an idle eval kernel named with backslashes is not a local chain, and work started under it is", () => {
-  // Given a Windows-shaped tree: the pane's shell, omo.exe, its python kernel, and a job the kernel started.
-  const kernel = "C:\\Python\\python.exe -u C:\\Users\\o\\node_modules\\@code-yeongyu\\senpi-codemode\\src\\kernels\\py\\prelude.py";
-  const table = [
-    { pid: 10, ppid: 1, cmd: "C:\\Program Files\\PowerShell\\7\\pwsh.exe" },
-    { pid: 11, ppid: 10, cmd: "C:\\Users\\o\\.omo\\bin\\omo.exe --model m" },
-    { pid: 30, ppid: 11, cmd: kernel },
-  ];
-  // When the chains are read with the kernel idle, then with a job under it.
-  const idle = localChains(table, 10, []);
-  const busy = localChains([...table, { pid: 31, ppid: 30, cmd: "C:\\Python\\python.exe train.py" }], 10, []);
-  // Then the idle kernel is no chain, and the job under it is one.
-  expect(idle.agent?.pid).toBe(11);
-  expect(idle.chains).toEqual([]);
-  expect(busy.chains.map((c) => c.pid)).toEqual([31]);
-});
-
-test("on Windows the agent's start comes from its process table, not from ps", async () => {
-  const calls: string[][] = [];
-  const run = async (argv: readonly string[]) => { calls.push([...argv]); return { code: 1, out: "", err: "ps: not found" }; };
-  const agent = { pid: 11, ppid: 10, cmd: "omo.exe", startedAt: "2026-11-03T09:00:00.000Z" };
-  expect(await agentStartOf(run, agent, "win32")).toBe(Date.parse("2026-11-03T09:00:00.000Z"));
-  expect(calls).toEqual([]);
 });

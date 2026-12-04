@@ -1,7 +1,7 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { DoriConfig } from "./config.ts";
-import { takeLock } from "./handover.ts";
+import { takeLock } from "./file-lock.ts";
 import { pidAlive } from "./heavy-slot.ts";
 import { configKeys, knownConfigKeys } from "./config-keys.ts";
 import type { Clock, Runner } from "./run.ts";

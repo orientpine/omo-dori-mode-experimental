@@ -1,26 +1,18 @@
 import type { FlowDeps } from "./done-flow.ts";
 import { omoPane, paneTranscript, readScreen, sendVerified } from "./panes.ts";
-import { dailyFile, dailySnapshot } from "./compaction-keep.ts";
-import { type Lane, type RolloverDue, statusOf } from "./registry.ts";
-import { taskOpen, taskRecord } from "./background.ts";
+import { dailyFile, dailySnapshot, type KeepAct, keepTick } from "./compaction-keep.ts";
+import { type Lane, statusOf } from "./registry.ts";
 import { laneBackground } from "./lane-wait.ts";
 import { onDuty } from "./duty-line.ts";
-import { waitingRequest } from "./lane-handover.ts";
-import { readRollovers } from "./rollover.ts";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { watchLog } from "./watch-log.ts";
 import { heavyBypassTick } from "./freshness-heavy.ts";
-import { readJson, readyResume, type RolloverHooks, type SweepAct } from "./freshness-handover.ts";
-import { leadDueFile, leadStuckAlert, rolloverDue, screenSignals } from "./freshness-rollover.ts";
-import { keepTick } from "./compaction-keep.ts";
 import { superviseLane } from "./freshness-progress.ts";
 import { lastReportLine, transcriptReport } from "./freshness-reports.ts";
 import { type Progress, ReportError, reportLine, Reports } from "./reports.ts";
 
-export type { SweepAct, RolloverHooks } from "./freshness-handover.ts";
-export { pidAlive, handoverRunning, resumeArgs } from "./freshness-handover.ts";
-export { autoReadyLine } from "./freshness-rollover.ts";
+export type SweepAct = { readonly kind: "nudged" | "nudge-failed" | "no-report" | "journal-error" | "stuck" | "research_started" | "research_not_started" | "lane_cap" | "stalled" | "usage_unknown" | "supervision_error" | KeepAct["kind"] | "trial_daily"; readonly lane: string; readonly detail: string };
+
 export * from "./freshness-reports.ts";
 
 // the re-anchor and the early-compaction trial (compaction-keep.ts), for working and not-done lanes alike; a failure is
@@ -38,16 +30,12 @@ const lastHeard = (lane: Lane): number => lane.lastReplyAt ?? Date.parse(lane.op
 
 // Lanes send [REPORT] lines to the lead pane, so that is where they are read first; the lane's own screen is the fallback.
 // A report not seen before counts as hearing from the lane.
-export const freshnessTick = async (deps: FlowDeps, home: string, given: RolloverHooks = screenSignals(deps)): Promise<SweepAct[]> => {
-  const hooks: RolloverHooks = { taskEnded: (id) => {
-    const r = taskRecord(home, id);
-    return r !== undefined && !taskOpen(r);
-  }, leadTranscript: async () => {
-    const pane = deps.config.leadPane;
-    if (!pane || !omoPane(deps.config, pane)) return undefined;
-    const path = await paneTranscript(deps.run, deps.config.sessionsDir, pane);
-    return path ? readFileSync(path, "utf8") : undefined;
-  }, ...given };
+export const freshnessTick = async (deps: FlowDeps, home: string, leadTranscript = async (): Promise<string | undefined> => {
+  const pane = deps.config.leadPane;
+  if (!pane || !omoPane(deps.config, pane)) return undefined;
+  const path = await paneTranscript(deps.run, deps.config.sessionsDir, pane);
+  return path ? readFileSync(path, "utf8") : undefined;
+}): Promise<SweepAct[]> => {
   const acts: SweepAct[] = [];
   await heavyBypassTick(deps);
   const now = deps.clock.now();
@@ -56,7 +44,7 @@ export const freshnessTick = async (deps: FlowDeps, home: string, given: Rollove
   // a lane's newest report: in the lead's transcript first, then the lead's screen, then the lane's own screen
   const lastReport = async (lane: Lane): Promise<string | null> => {
     leadScreen ??= deps.config.leadPane ? await readScreen(deps.run, deps.config.backend, deps.config.leadPane, 3000) : "";
-    leadLines ??= await (hooks.leadTranscript?.() ?? Promise.resolve(undefined)).then((t) => t?.split("\n") ?? [], (e: unknown) => {
+    leadLines ??= await leadTranscript().then((t) => t?.split("\n") ?? [], (e: unknown) => {
       watchLog(deps.config.watchLog, deps.clock, { source: "freshness", line: `FRESHNESS_WARN lead transcript not read: ${String(e).slice(0, 200)}` });
       return [];
     });
@@ -105,8 +93,6 @@ export const freshnessTick = async (deps: FlowDeps, home: string, given: Rollove
     const { previous, report } = state;
     let progress = state.progress;
     if (progress?.state === "stalled" && previous?.state !== "stalled") acts.push({ kind: "stalled", lane: lane.key, detail: progress.lastEvent.text });
-    // a lane told "not done" keeps working: it is moved to a new session like a working one (cyto-p2-timers carried 306k
-    // after its 13th compaction on 10-19 and was never started); its reports, nudges and posts stay as they were
     if (statusOf(lane) === "not-done") {
       // its newest report still counts as progress for the hung check (its nudges and posts stay off)
       const reported = report;
@@ -116,11 +102,6 @@ export const freshnessTick = async (deps: FlowDeps, home: string, given: Rollove
       if (seen !== lane) await deps.registry.patch(lane.key, { lastReport: seen.lastReport, ...(lane.reportProtocol === "jsonl-v1" ? {} : { lastReplyAt: now }) });
       acts.push(...(await superviseLane(deps, seen)));
       acts.push(...(await keepLane(deps, lane.key, seen)));
-      const resumed = await readyResume(deps, hooks, lane.key, lane.pane);
-      acts.push(...resumed);
-      // a lead's request still waiting holds the lane too: no automatic start beside it (review 320 round 13)
-      if (resumed.some((a) => a.detail.startsWith("started")) || waitingRequest(readRollovers(deps.config.stateDir), lane.key, lane.pane)) continue;
-      acts.push(...(await rolloverDue(deps, hooks, "lane", lane.key, lane.pane, lane.model ?? deps.config.defaultModel, lane.rolloverDue, (due) => deps.registry.patch(lane.key, { rolloverDue: due }))));
       continue;
     }
     if (statusOf(lane) !== "working") continue;
@@ -141,11 +122,6 @@ export const freshnessTick = async (deps: FlowDeps, home: string, given: Rollove
       continue;
     }
     acts.push(...(await keepLane(deps, lane.key, current)));
-    const resumed = await readyResume(deps, hooks, lane.key, lane.pane);
-    acts.push(...resumed);
-    // the start just made holds the lane: no automatic start beside it in this sweep
-    // a lead's request still waiting holds the lane too: no automatic start beside it (review 320 round 13)
-    if (!resumed.some((a) => a.detail.startsWith("started")) && !waitingRequest(readRollovers(deps.config.stateDir), lane.key, lane.pane)) acts.push(...(await rolloverDue(deps, hooks, "lane", lane.key, lane.pane, lane.model ?? deps.config.defaultModel, current.rolloverDue, (due) => deps.registry.patch(lane.key, { rolloverDue: due }))));
     const heard = lane.reportProtocol === "jsonl-v1" ? Math.max(lastHeard(lane), progress?.lastReport ? Date.parse(progress.lastReport.at) : 0) : lastHeard(current);
     const silentMin = Math.round((now - heard) / 60_000);
     const threadQuietMin = lane.reportProtocol === "jsonl-v1" ? Math.round((now - lastHeard(lane)) / 60_000) : silentMin;
@@ -165,16 +141,5 @@ export const freshnessTick = async (deps: FlowDeps, home: string, given: Rollove
     }
   }
   if (dailySnapshot(deps.config, await deps.registry.list(), now)) acts.push({ kind: "trial_daily", lane: "lead", detail: `compaction trial day written to ${dailyFile(deps.config.stateDir)}` });
-  const lead = deps.config.leadPane;
-  if (lead) {
-    const file = leadDueFile(deps.config.stateDir);
-    const seen = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as RolloverDue) : undefined;
-    const model = deps.config.handover.model || deps.config.defaultModel;
-    acts.push(...(await rolloverDue(deps, hooks, "lead", "lead", lead, model, seen, async (due) => {
-      mkdirSync(join(deps.config.stateDir, "handover"), { recursive: true });
-      writeFileSync(file, JSON.stringify(due));
-    })));
-    acts.push(...(await leadStuckAlert(deps, hooks, lead, model, readJson<RolloverDue>(file))));
-  }
   return acts;
 };

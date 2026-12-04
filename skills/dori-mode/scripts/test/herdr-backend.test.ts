@@ -9,7 +9,6 @@ import { leadAlive } from "../src/lead-down.ts";
 import { readScreen, submitToPane } from "../src/panes.ts";
 import { resolveSession, shellPidOf, topAgent } from "../src/session-id.ts";
 import { agentTree } from "../src/frozen.ts";
-import { agentAlive, localChains } from "../src/lane-handover.ts";
 import { closeLane } from "../src/done-flow.ts";
 import { launchLane } from "../src/launch.ts";
 import type { Runner } from "../src/run.ts";
@@ -149,14 +148,13 @@ test("a herdr launch of an agent that is no omo needs no node: it starts with th
   }
 });
 
-test("the agent of a herdr lane keyed mcp-fix (its prompt on the command line) is found for handover, freeze and its session", async () => {
+test("the agent of a herdr lane keyed mcp-fix (its prompt on the command line) is found for freeze and its session", async () => {
   const table = [
     { pid: 4000, ppid: 1, cmd: "-bash", stat: "S" },
     { pid: 4001, ppid: 4000, cmd: "omo --session-id 11111111-2222-4333-8444-555555555555 --model m ulw. Read the lane brief at /tmp/mcp.md. You are the mcp-fix lane", stat: "S" },
     { pid: 4002, ppid: 4001, cmd: "bun /x/mcp-server.js", stat: "S" },
   ];
   expect(topAgent(table, 4000)?.pid).toBe(4001);
-  expect(localChains(table, 4000, []).agent?.pid).toBe(4001);
   expect(agentTree(table, 4000, 999).agent?.pid).toBe(4001);
   const run: Runner = async (argv) => ({ code: 0, out: argv[2] === "process-info" ? JSON.stringify({ result: { process_info: { shell_pid: 4000 } } }) : "", err: "" });
   expect((await resolveSession("w1:p1", "/tmp", table, { run, sessionsDir: dir, backend: "herdr" })).id).toBe("11111111-2222-4333-8444-555555555555");
@@ -257,13 +255,6 @@ test("a handover's new herdr session keeps agentCommand's own options, opens a n
   expect(argv.slice(3)).toEqual(["--session-dir", "/s", "--model", "m/x", "--thinking", "high"]);
   // a literal model and a thinking of the template give way, in either flag form (a session selector is refused earlier)
   for (const t of [["omo", "--model", "a/old", "--thinking", "low"], ["omo", "--model=a/old", "--thinking=low"]]) expect(herdrAgentArgv(t, "b/new", "high").slice(3)).toEqual(["--model", "b/new", "--thinking", "high"]);
-});
-
-test("recovery and the verify rollback count a herdr pane with only its shell left as gone, not as the old session to go back to", async () => {
-  world.herdrDead = ["w1:p1"];
-  const run = fakeRunner(world);
-  expect(await agentAlive(run, [], "w1:p1")).toBe(false);
-  expect(await agentAlive(run, [], "w1:p2")).toBe(true);
 });
 
 test("a herdr pane whose agent ended is checked for its dead marker though its screen still shows the old ❯ prompt", async () => {

@@ -1,4 +1,4 @@
-// A lead handover tells each open lane where the lead moved. A lane that did not take that [LEAD] line (told=no) is not
+// Replays undelivered lead-move notifications left by earlier versions.
 // left there: its line waits here, and every freshness tick retries it. The text is typed again only while the lane's
 // turn runs (then it steers in), since a text typed while its main turn waits on children stays in omo's input queue,
 // undelivered (pingpong-analytics, 2026-10-31). A held copy that arrived later counts as told. When the lane took
@@ -15,7 +15,7 @@ import { turnRunning } from "./submit.ts";
 
 export const LANE_TELL_LEAD_AFTER_MS = 20 * 60_000;
 
-export type LaneTell = { readonly pane: string; readonly lead: string; readonly at: string; readonly tries: number; readonly leadTold?: boolean };
+type LaneTell = { readonly pane: string; readonly lead: string; readonly at: string; readonly tries: number; readonly leadTold?: boolean };
 type Tells = Record<string, LaneTell>;
 
 export const laneTellsFile = (stateDir: string): string => join(stateDir, "handover", "lane-tells.json");
@@ -39,17 +39,7 @@ const writeTells = (stateDir: string, tells: Tells): void => {
 export const leadMovedText = (lead: string): string =>
   `[LEAD] The lead moved to tmux session ${lead}. Send every [REPORT] there from now on: ["dori","type","${lead}","--text","<report line>"]. Your brief's footer says the same now.`;
 
-// told: the lane took the line (any earlier wait for it ends); not told: it waits for the freshness retry
-export const noteLaneTell = (stateDir: string, key: string, pane: string, lead: string, at: string, told: boolean): void => {
-  const tells = readTells(stateDir);
-  if (told) {
-    if (!(key in tells)) return;
-    delete tells[key];
-  } else tells[key] = { pane, lead, at, tries: 1 };
-  writeTells(stateDir, tells);
-};
-
-export type LaneTellDeps = {
+type LaneTellDeps = {
   readonly run: Runner;
   readonly clock: Clock;
   readonly config: DoriConfig;

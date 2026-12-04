@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { liveMonitors, manifestPath, type MonitorSpec, readManifest } from "./handover.ts";
+import { liveMonitors, manifestPath, type MonitorSpec, readManifest } from "./monitor-manifest.ts";
 import type { Runner } from "./run.ts";
 import { type Proc, procTable, resolveSession, sessionDirFor, type SessionHit } from "./session-id.ts";
 import { argvSessionLog, readHerdrSessions, recordHerdrSession } from "./herdr-sessions.ts";
@@ -175,15 +175,6 @@ export const taskRecords = (home: string, session: string): TaskRecord[] => {
   return out;
 };
 
-// The tasks of a replaced session that still run after the move: open in senpi's record (its own or its tasks' tasks, never
-// another session's on the same host) and their host alive. A task whose record says completed is left out: another
-// session's task_cancel answers "is completed, not running. No change." for it (QA 2026-11-01). One whose host is the
-// old agent (in-process) stops when that agent is frozen (stopped) and ends when it closes: leave passes it while frozen. One in the account's
-// shared task host (execution mode "process", GongDori's) is reached by neither: on 2026-10-27 three such tasks of
-// e7-ledger-replay's closed session went on editing the repository for 74 minutes, until the lead ran task_cancel.
-export const strayTasks = (home: string, session: string, alive: (pid: number) => boolean, leave?: number): TaskRecord[] =>
-  taskRecords(home, session).filter((r) => taskOpen(r) && (r.host === undefined || (r.host !== leave && alive(r.host))));
-
 // The transcript file of the session a pane's omo runs, and that agent's pid, or undefined when either cannot be read.
 export const sessionFile = async (run: Runner, sessionsDir: string, pane: string, cwd: string, table?: readonly Proc[], stateDir?: string): Promise<{ readonly path: string; readonly pid: number; readonly via: SessionHit["via"] } | undefined> => {
   const kept = stateDir ? readHerdrSessions(stateDir)[pane] : undefined;
@@ -215,7 +206,7 @@ export const sessionFile = async (run: Runner, sessionsDir: string, pane: string
 };
 
 // A persistent monitor omo restored after a same-session restart has its start record before the new agent, so the start
-// cutoff misses it; it counts while the session's monitor manifest says it runs (handover.ts liveMonitors: its recorded
+// cutoff misses it; it counts while the session's monitor manifest says it runs (monitor-manifest.ts liveMonitors: its recorded
 // process lives), as restored:<description>.
 export const pidAlive = (pid: number): boolean => {
   try {
@@ -226,7 +217,7 @@ export const pidAlive = (pid: number): boolean => {
   }
 };
 
-// The monitors a restart restored: live in the session's monitor manifest (handover.ts liveMonitors) and registered
+// The monitors a restart restored: live in the session's monitor manifest (monitor-manifest.ts liveMonitors) and registered
 // before the current agent started. A monitor the current agent armed is judged from the transcript like any job, with
 // the caller's age window (notBefore).
 export const restoredMonitors = (sessionsDir: string, cwd: string, session: string, agentStart: number, now = Date.now()): MonitorSpec[] =>

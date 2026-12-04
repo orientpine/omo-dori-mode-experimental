@@ -1,5 +1,5 @@
 import { balancedBlock, commandSource, type CommandSource, shellSource } from "./answer-command-source.ts";
-import { shellWords } from "./handover.ts";
+import { shellWords } from "./shell-words.ts";
 
 export type OutputCall = { readonly start: number; readonly end: number; readonly shape: "process" | "stdout" | "shell" | "tool" };
 export type NativeCall = OutputCall & { readonly buffered: boolean };

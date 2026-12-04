@@ -8,7 +8,7 @@ import { agentPath, herdrAgentArgv } from "./aoe.ts";
 import { agentLine, herdrAgentPid, herdrRead, herdrSessions, herdrShellPid, HerdrShellError, paneRef, paneRuntime, requireHerdrPwsh } from "./herdr.ts";
 import { reasonOf } from "./runtime/herdr/exec.ts";
 import type { Clock, Runner } from "./run.ts";
-import { splitModel } from "./lane-handover.ts";
+import { splitModel } from "./model-ref.ts";
 import { agentArgv, argvSessionId, descendants, ENV_FILE, flagValue, hasSessionSelector, launchSessionId, type Proc, procEnv, procTable, resolveSession, sessionDirFor } from "./session-id.ts";
 
 // A herdr server that stops ends every agent in its panes and gives back the same pane ids with fresh shells (herdr 0.9.5,

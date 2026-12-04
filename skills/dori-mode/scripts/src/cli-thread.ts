@@ -5,14 +5,13 @@ import { duplicateLine, SEND_DUPLICATE_EXIT, type Sent, sendKey, sendOnce, sentL
 import { mapThread, standThread, threads, unstandThread } from "./messenger/thread-map.ts";
 import type { Command } from "./cli-context.ts";
 import { die } from "./cli-context.ts";
-import { makeHandoverDeps } from "./cli-deps-handover.ts";
+import { guardOwnerCommand } from "./cli-deps-frozen.ts";
 import { makeDiscordDeps } from "./cli-deps-discord.ts";
 
 const threadCommand: Command = async (context) => {
   const { flags, config, opt, postable, deps, onlyOptions, textOrFile } = context;
-  const { quietGuard } = makeHandoverDeps(context);
   const { cardDir, discordClient, env, threadStatuses, ownerSpeech, ownerPlace, notePost, withFileNames } = makeDiscordDeps(context);
-  await quietGuard();
+  await guardOwnerCommand(context);
   const [verb, ref, text] = flags.positionals;
   if (verb === "list") {
     for (const [id, entry] of Object.entries(threads(cardDir()))) console.log(`${id} ${entry.session ?? "none"} ${entry.title}${entry.standing ? " [standing]" : ""}`);

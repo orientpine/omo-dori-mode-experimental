@@ -1,6 +1,6 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { basename, join } from "node:path";
-import type { Who } from "./rollover.ts";
+import { readJson } from "./read-json.ts";
 
 // a handover that reached HANDOVER_COMMITTED (the new session is the lane or the lead now)
 const COMMITTED_RESULTS = new Set(["done", "done-kept-old", "done-frozen", "kept-new-old-gone"]);
@@ -9,7 +9,7 @@ type LaneResult = { readonly at: string; readonly key: string; readonly to: stri
 type LeadResult = { readonly at: string; readonly to: { readonly pane: string; readonly session?: string }; readonly note: string; readonly result: string };
 
 export type Committed = {
-  readonly who: Who;
+  readonly who: "lead" | "lane";
   readonly key: string;
   // <key>-<YYYYMMDD-HHMMSS> for a lane, <YYYYMMDD-HHMMSS> for the lead: the note's name without .md
   readonly stamp: string;
@@ -18,14 +18,6 @@ export type Committed = {
   readonly result: string;
   readonly to: string;
   readonly session?: string;
-};
-
-const readJson = <T>(file: string): T | undefined => {
-  try {
-    return JSON.parse(readFileSync(file, "utf8")) as T;
-  } catch {
-    return undefined;
-  }
 };
 
 export const committedHandovers = (stateDir: string): Committed[] => {

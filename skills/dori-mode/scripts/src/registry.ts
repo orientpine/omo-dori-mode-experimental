@@ -47,7 +47,6 @@ export type DoneChange = { readonly at: string; readonly from: string; readonly 
 // reach a safe point; failures: moves in a row that failed (they back off); leftToLead: why automatic starts stopped in
 // this pane (a training or eval chain, the owner's rule); tasksToldAt: when the lead was told that the old session's running
 // background tasks hold the move (once per pane). gaveUp was written by older versions after autoMaxTries; it is ignored.
-export type RolloverDue = { readonly pane: string; readonly at: string; readonly crossed: readonly string[]; readonly auto?: boolean; readonly autoAt?: string; readonly tries?: number; readonly askedAt?: string; readonly failures?: number; readonly leftToLead?: string; readonly gaveUp?: boolean; readonly tasksToldAt?: string };
 
 export type Lane = {
   readonly key: string;
@@ -97,17 +96,13 @@ export type Lane = {
   readonly lastReport?: string | undefined; readonly reportProtocol?: "jsonl-v1"; readonly lastJournalError?: string | undefined;
   readonly fixes?: readonly FixAttempt[];
   // the owner's goal in their own words (dori launch --goal), and the direction dori intent-check recorded before owner Q740
-  // removed it (the handover note still shows an older lane's)
+  // removed it
   readonly goal?: string | undefined;
   readonly direction?: { readonly at: string; readonly text: string; readonly next?: string | undefined } | undefined;
-  // the lane's sessions start without config launchEnv (dori launch|adopt --use-gpu, dori set-gpu): launch, handover, restart
+  // the lane's sessions start without config launchEnv (dori launch|adopt --use-gpu, dori set-gpu): launch and restart
   readonly useGpu?: boolean;
   // the last omo auto-turn pause dori watch reported (since: its first engine-turn-limit entry) and when it lifted one
   readonly autoturn?: AutoturnMark;
-  // the last ROLLOVER_DUE freshness gave for a measured threshold (context, compactions, age): one per pane, so a lane's new
-  // session can get its own (auto: written by older versions, not read); autoAt and tries: the last automatic start in this
-  // pane and how many there were, the safe-point request, failures in a row, leftToLead for a training or eval chain
-  readonly rolloverDue?: RolloverDue;
   // lane caps of this lane over the config's (dori launch --wall-minutes/--token-limit/--cost-limit, dori caps), extra files
   // whose change counts as activity (launch --activity-path), and the last supervision failure freshness printed (once)
   readonly budget?: BudgetLimits;

@@ -116,7 +116,6 @@ export const launchLane = async (deps: FlowDeps, input: LaunchInput, warn: (line
   return { lane, startup: (await startupGoal(deps, input.key, opened.pane, cwd, opened.session ?? "", launchedAt, prompted, recheck)) ?? started };
 };
 export { validateLaunch } from "./launch-gates.ts";
-export { keptModel, laneModel, modelMove, moveThinking } from "./lane-model.ts";
 export { threadGate } from "./launch-gates.ts";
 export { relatedFor } from "./launch-gates.ts";
 export { relatedGate } from "./launch-gates.ts";
@@ -128,7 +127,6 @@ export { setDone } from "./launch-state.ts";
 export { setGpu } from "./launch-state.ts";
 export { launchEnvArgs } from "./launch-state.ts";
 export { withSessionId } from "./launch-startup.ts";
-export { awaitPrompt } from "./launch-startup.ts";
 
 export * from "./launch-types.ts";
 export * from "./launch-screen.ts";

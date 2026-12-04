@@ -9,7 +9,7 @@ import { statusOf, type Lane } from "./registry.ts";
 import { run } from "./run.ts";
 import type { DoriConfig } from "./config.ts";
 import type { FlowDeps } from "./done-flow.ts";
-import type { HandoverDeps } from "./handover.ts";
+import type { FreezeDeps } from "./frozen.ts";
 import { USAGE } from "./cli-usage.ts";
 import { slackToken } from "./slack-token.ts";
 
@@ -66,8 +66,8 @@ export const every = async (minutes: number, tick: () => Promise<void>): Promise
   }
 };
 
-type StringFlag = "title" | "size" | "brief" | "done" | "thread" | "model" | "cwd" | "pane" | "note" | "loop" | "to" | "text" | "edit" | "status" | "ping" | "session" | "tmux" | "from" | "first" | "lane" | "date" | "goal" | "kind" | "result" | "minutes" | "summary" | "wait-idle" | "request-at" | "request-pane" | "state" | "text-file" | "thinking" | "approved-by" | "window" | "answer" | "until" | "no-thread" | "why-new" | "remote" | "url" | "by" | "clock" | "rule" | "outcome" | "job" | "out" | "mem" | "mem-per-worker" | "items" | "want" | "caller" | "reply" | "channel" | "reply-to" | "posted" | "rollover-outcome" | "step" | "wall-minutes" | "token-limit" | "cost-limit" | "no-test" | "log" | "priority" | "ask" | "owner-link" | "hash" | "question" | "source";
-type BooleanFlag = "write" | "no-typing" | "open" | "open-card" | "done-weak-ok" | "post" | "pull" | "push" | "dry-run" | "help" | "use-gpu" | "template" | "all" | "send" | "keep-old" | "no-monitors" | "force" | "static" | "global" | "rl" | "again" | "post-summary" | "rollover-unresolved" | "stuck" | "delete-branch" | "install-task" | "read-only" | "stale-again" | "ack-promise";
+type StringFlag = "title" | "size" | "brief" | "done" | "thread" | "model" | "cwd" | "pane" | "note" | "loop" | "to" | "text" | "edit" | "status" | "ping" | "session" | "tmux" | "from" | "first" | "lane" | "date" | "goal" | "kind" | "result" | "minutes" | "summary" | "state" | "text-file" | "thinking" | "answer" | "until" | "no-thread" | "why-new" | "remote" | "url" | "by" | "clock" | "rule" | "outcome" | "job" | "out" | "mem" | "mem-per-worker" | "items" | "want" | "caller" | "reply" | "channel" | "reply-to" | "posted" | "rollover-outcome" | "step" | "wall-minutes" | "token-limit" | "cost-limit" | "no-test" | "log" | "priority" | "ask" | "owner-link" | "hash" | "question" | "source";
+type BooleanFlag = "write" | "no-typing" | "open" | "open-card" | "done-weak-ok" | "post" | "pull" | "push" | "dry-run" | "help" | "use-gpu" | "all" | "send" | "force" | "static" | "global" | "rl" | "again" | "post-summary" | "rollover-unresolved" | "delete-branch" | "install-task" | "read-only" | "stale-again" | "ack-promise";
 type MultipleFlag = "evidence" | "reason" | "option" | "tag" | "file" | "repo" | "dir" | "history-ok" | "lesson" | "in" | "sync" | "env" | "tools" | "back" | "remote-effect" | "activity-path" | "only" | "except";
 type Flags = {
   readonly values: Partial<Record<StringFlag | BooleanFlag, string | boolean> & Record<MultipleFlag, (string | boolean)[]>> & Readonly<Record<string, string | boolean | (string | boolean)[] | undefined>>;
@@ -87,7 +87,7 @@ export const helpFor = (cmd: string): string => {
   return cmd && out.length ? `dori ${out.join("\n")}` : USAGE;
 };
 
-export const makeCli = (command: string, rest: string[], flags: Flags, config: DoriConfig, deps: FlowDeps, discordToken: string | undefined, cliPath: string, cliUrl: string, sendSignal: HandoverDeps["signal"]) => {
+export const makeCli = (command: string, rest: string[], flags: Flags, config: DoriConfig, deps: FlowDeps, discordToken: string | undefined, cliPath: string, cliUrl: string, sendSignal: FreezeDeps["signal"]) => {
   const opt = (name: string): string | undefined => {
     const v = flags.values[name];
     // With strict:false, parseArgs gives a string flag left without a value the boolean true.

@@ -3,20 +3,18 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { launchOf, missingMonitors } from "../src/handover.ts";
+import { launchOf } from "../src/monitor-manifest.ts";
 
 const HOME = "/home/test";
-const rearmed = (command: string) => [{ description: "w", command, persistent: true, runtime: { pid: 7 } }];
 const rejectsSameCommand = (command: string) => {
   const launch = launchOf(command, HOME, () => undefined);
   if (!launch) throw new Error(`not work: ${command}`);
-  expect(missingMonitors([{ description: "w", command, persistent: true, launch }], rearmed(command), () => true, HOME, 0)).toEqual(["w (armed again with the command that starts work; arm a watch-only one instead)"]);
 };
 
 // #414, lead decision after review 21: a monitor command is a plain watch only when every command in it is one of the
 // plain poll shapes the real handover notes use (38 commands from 77 notes, 2026-11-11); anything else is work and keeps
 // its watch, so a new session never arms it again. One case per shape.
-test("the plain poll shapes of real monitors stay watches the new session may arm again", () => {
+test("the plain poll shapes of real monitors stay watches", () => {
   for (const command of [
     "tail -n 0 -F /home/test/.soodori/state/lanes.log | grep --line-buffered -E 'handover-launch-watch|#414'",
     "until [ \"$(date -u +%s)\" -ge \"$(date -u -d '2026-11-08T23:15:00Z' +%s)\" ]; do sleep 60; done; printf 'SLOT_CHECK\\n'",
@@ -41,7 +39,6 @@ test("the plain poll shapes of real monitors stay watches the new session may ar
     "until ! kill -0 1234; do sleep 5; done; grep -c PASS < /tmp/x.log",
   ]) {
     expect([command, launchOf(command, HOME, () => undefined)]).toEqual([command, undefined]);
-    expect(missingMonitors([{ description: "w", command, persistent: true }], rearmed(command), () => true, HOME, 0)).toEqual([]);
   }
 });
 
@@ -155,9 +152,9 @@ test("a FIFO input is never read: it is work that keeps its watch", async () => 
   try {
     const fifo = join(dir, "ci.fifo");
     expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0);
-    const src = join(import.meta.dir, "..", "src", "handover.ts");
+    const src = join(import.meta.dir, "..", "src", "monitor-manifest.ts");
     const proc = Bun.spawn([process.execPath, "-e", `const { launchOf } = await import(${JSON.stringify(src)}); console.log(JSON.stringify(launchOf(${JSON.stringify(`bash -s < ${fifo}`)}, "/home/test") ?? null));`], { stdout: "pipe", stderr: "pipe" });
-    const timer = setTimeout(() => proc.kill(), 10_000);
+    const timer = setTimeout(() => proc.kill(), 3_000);
     const code = await proc.exited;
     clearTimeout(timer);
     const out = await new Response(proc.stdout).text();
@@ -165,16 +162,16 @@ test("a FIFO input is never read: it is work that keeps its watch", async () => 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-}, 20_000);
+});
 
 // #414 review 22: an unquoted carriage return made the lexer loop forever, so a copied CRLF command hung the handover.
 // Run in a child process so a regression fails within the bound instead of hanging the suite.
 test("a command with a carriage return or other unusual blank is work, decided at once", async () => {
-  const src = join(import.meta.dir, "..", "src", "handover.ts");
+  const src = join(import.meta.dir, "..", "src", "monitor-manifest.ts");
   const commands = ["tail -F /tmp/x.log\r\n", "sleep\v5", "tail\u00a0-F /tmp/x.log"];
   const proc = Bun.spawn([process.execPath, "-e", `const { launchOf } = await import(${JSON.stringify(src)}); console.log(JSON.stringify(${JSON.stringify(commands)}.map((c) => !!launchOf(c, "/home/test", () => undefined))));`], { stdout: "pipe", stderr: "pipe" });
-  const timer = setTimeout(() => proc.kill(), 10_000);
+  const timer = setTimeout(() => proc.kill(), 3_000);
   const code = await proc.exited;
   clearTimeout(timer);
   expect([code, (await new Response(proc.stdout).text()).trim()]).toEqual([0, JSON.stringify([true, true, true])]);
-}, 20_000);
+});

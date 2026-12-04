@@ -7,7 +7,7 @@ import { paneGoneForSure } from "./lane-revive.ts";
 import { omoPane } from "./panes.ts";
 import { CHILD_ROW } from "./runtime/herdr/probe.ts";
 import type { Lane } from "./registry.ts";
-import { sessionFile } from "./rollover.ts";
+import { sessionFile } from "./session-transcript.ts";
 import { sessionDirFor } from "./session-id.ts";
 import { turnRunning } from "./submit.ts";
 import { watchLog } from "./watch-log.ts";

@@ -50,16 +50,17 @@ export const migrateOldKeys = (input: Raw): { readonly raw: Raw; readonly warnin
   for (const key of ["leadLimitText", "leadLimitNoTimeText", "leadBackText", "leadDownText", "leadResumedText", "leadResumeFailText"]) drop("discord", key, removedLeadAlerts);
   const userReviewers = "models" in (input["reviewers"] ?? {});
   drop("handover", "laneRepeats", "the stuck ladder, dori tree, challenge, fork-explore, research and intent-check were removed (owner Q740)");
+  for (const key of ["prompt", "title", "model", "services", "timers", "verifyMin", "cwd", "watchers", "readyMin", "laneContextPct", "laneCompactions", "laneAgeH", "laneAfterCompactK", "leadContextPct", "leadCompactions", "leadAgeH", "leadAfterCompactK", "autoRolloverLanes", "autoRolloverLead", "autoRetryMin", "autoWaitMin", "trainingTags", "trainingWatch", "supplementRounds", "proposalText", "statsPeers"]) drop("handover", key, "lead and lane rollover was removed (owner Q740)");
   for (const key of ["auditAfterMin", "auditWindowH", "auditLeadH", "auditSummaryAt"]) drop("handover", key, "the rollover audit was removed (owner Q740)");
   drop("discord", "doneText", "a close posts the lane's own summary for the owner (dori claim-done --summary), and nothing without one");
   // owner 2026-11-04 "이거 뭐야? 시간도 안맞고 말이야 도움도 안돼": freshness posts nothing in the owner's thread on its own
   for (const key of ["quietText", "postRawReports"]) drop("discord", key, "dori freshness posts nothing in the owner's thread on its own; a silent lane's last report goes to the lead, who tells the owner in one plain line if he needs it");
-  // owner 2026-10-20 "이건 왜 아직 기계적 구문 생성이 남아있어?": the rollover message is written, not filled in
-  for (const key of ["reportText", "frozenText", "sizeText"]) drop("handover", key, "the owner's rollover message is one or two plain sentences the scripts write in discord.locale's language (what moved, why, nothing for him to do); panes and the thaw command are in the watch log");
+  for (const key of ["reportText", "frozenText", "sizeText"]) drop("handover", key, "lead and lane rollover was removed (owner Q740)");
   drop("directives", "memory", "dori directive-audit, which read the lead's memory for directives kept twice, was removed (owner Q740)");
   drop("directives", "dailyAudit", "the daily directive audit was removed with dori directive-audit (owner Q740)");
   drop("directives", "linkPeers", "the push of ledger links to other Dori was removed with dori directives (owner Q740)");
-  drop("handover", "proposalOptions", "dori rollover-propose no longer posts an owner card; the lead decides");
+  drop("discord", "leadCompactionStuckText", "lead and lane rollover was removed (owner Q740)");
+  drop("handover", "proposalOptions", "lead and lane rollover was removed (owner Q740)");
   move("explore", "challengeModels", "reviewers", "models");
   // owner Q740 (2026-12-04): the daily token scorecard is gone; what other commands read stays in scorecard
   for (const key of ["language", "sessions", "inbox", "replyPattern", "postTo", "keepDays"]) drop("scorecard", key, "dori scorecard was removed (owner Q740)");
@@ -142,12 +143,12 @@ export const loadConfig = async (path = configPath(), home = homedir(), warn: (l
     watchLog: expandHome(raw.watchLog ?? join(stateDir, "lanes.log"), home),
     update: { ...merged.update, repo, alertPane: raw.update?.alertPane ?? leadPane, services: merged.update.services.map((s) => ({ ...s, paths: s.paths ?? ["skills/dori-mode/scripts/src/"], log: expandHome(s.log ?? "", home), ready: s.ready ?? "" })) },
     defaultCwd: expandHome(merged.defaultCwd, home),
+    handover: { ...merged.handover, inbox: expandHome(merged.handover.inbox, home) },
     directives: { common: expandHome(raw.directives?.common ?? base.directives.common, home), local: expandHome(raw.directives?.local ?? "", home), links: expandHome(raw.directives?.links ?? "", home) },
     sessionsDir: expandHome(merged.sessionsDir, home),
     // only a nonnegative number is a wait: a string or null would end every launch at its first check
     startupWaitSeconds: typeof raw.startupWaitSeconds === "number" && Number.isFinite(raw.startupWaitSeconds) && raw.startupWaitSeconds >= 0 ? raw.startupWaitSeconds : base.startupWaitSeconds,
     scorecard: { ...merged.scorecard, lanesLog: expandHome(merged.scorecard.lanesLog || (raw.watchLog ?? join(stateDir, "lanes.log")), home), leadSessions: expandHome(merged.scorecard.leadSessions, home) },
-    handover: { ...merged.handover, inbox: expandHome(merged.handover.inbox, home), cwd: expandHome(merged.handover.cwd, home) },
     stateGit: {
       ...merged.stateGit,
       dirs: merged.stateGit.dirs.map((d) => expandHome(d, home)),

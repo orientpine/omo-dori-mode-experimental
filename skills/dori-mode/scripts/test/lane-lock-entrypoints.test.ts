@@ -5,7 +5,6 @@ import { join } from "node:path";
 
 import { claimDone, closeLane, objectDone, pauseLane, reopenClaim, resumeLane, watchTick } from "../src/done-flow.ts";
 import { lockWaits, noteLaneHistory, withLaneLock, writeOnFresh } from "../src/lane-lifecycle.ts";
-import { pointLane } from "../src/lane-handover.ts";
 import { reviveTarget } from "../src/lane-revive.ts";
 import { adoptLane } from "../src/launch.ts";
 import { type Lane, statusOf } from "../src/registry.ts";
@@ -106,16 +105,7 @@ test("a revive waits for the lock and opens nothing for a lane closed while it w
   expect(fake.calls.some((c) => c[0] === "run")).toBe(false);
 });
 
-test("a handover's move of the lane waits for the lock and keeps what was written while it waited", async () => {
-  const { deps } = rig();
-  const d = deps(T0);
-  await d.registry.write(laneOf(state.dir));
-  await held(() => pointLane({ ...d, cardDir: join(state.dir, "cards") } as never, KEY, "hc:t27", "hc:t70", "handover", () => {}), titled(d));
-  const after = await read(d);
-  expect([after.pane, after.title]).toEqual(["hc:t70", "changed while locked"]);
-});
-
-test("the lead handover's note on a lane and a launch's final record are written onto the record under the lock", async () => {
+test("a lane history note and a launch's final record are written onto the record under the lock", async () => {
   const { deps } = rig();
   const d = deps(T0);
   await d.registry.write(laneOf(state.dir));

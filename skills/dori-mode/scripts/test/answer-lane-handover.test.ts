@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { closeLane } from "../src/done-flow.ts";
-import { keepSessions } from "../src/lane-handover.ts";
+import { keepSessions } from "./legacy-handover-fixtures.ts";
 import { QuestionStore } from "../src/messenger/discord-cards.ts";
 import { readAnswerHistory, reconcileRows } from "../src/missed-answers.ts";
 import type { Lane } from "../src/registry.ts";

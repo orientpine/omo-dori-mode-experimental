@@ -26,7 +26,7 @@ import { TranscriptionError } from "./messenger/voice.ts";
 import { type Command, die, helpFor, makeCli } from "./cli-context.ts";
 import { USAGE } from "./cli-usage.ts";
 import { makeDiscordDeps } from "./cli-deps-discord.ts";
-import { makeSignal } from "./cli-deps-handover.ts";
+import { makeSignal } from "./cli-deps-frozen.ts";
 import { lanesCommands } from "./cli-lanes.ts";
 import { laneStateCommands } from "./cli-lane-state.ts";
 import { reviewCommands } from "./cli-review.ts";
@@ -40,7 +40,7 @@ import { messengerCommands } from "./cli-messenger.ts";
 import { inboundCommands } from "./cli-inbound.ts";
 import { cardsCommands } from "./cli-cards.ts";
 import { threadCommands } from "./cli-thread.ts";
-import { handoverCommands } from "./cli-handover.ts";
+import { compactionTrialCommands } from "./cli-compaction-trial.ts";
 import { journalCommands } from "./cli-journal.ts";
 import { imageCommands } from "./image.ts";
 
@@ -113,14 +113,14 @@ const options = {
   goal: { type: "string" }, kind: { type: "string" }, result: { type: "string" },
   minutes: { type: "string" },
   summary: { type: "string" }, file: { type: "string", multiple: true }, all: { type: "boolean" }, send: { type: "boolean" },
-  "keep-old": { type: "boolean" }, "wait-idle": { type: "string" }, "request-at": { type: "string" }, "request-pane": { type: "string" }, "no-monitors": { type: "boolean" }, state: { type: "string" }, "text-file": { type: "string" },
-  force: { type: "boolean" }, thinking: { type: "string" }, "approved-by": { type: "string" }, window: { type: "string" }, 
-  answer: { type: "string" }, repo: { type: "string", multiple: true }, until: { type: "string" }, 
+  state: { type: "string" }, "text-file": { type: "string" },
+  force: { type: "boolean" }, thinking: { type: "string" },
+  answer: { type: "string" }, repo: { type: "string", multiple: true }, until: { type: "string" },
   static: { type: "boolean" }, dir: { type: "string", multiple: true }, "no-thread": { type: "string" }, "why-new": { type: "string" },
   remote: { type: "string" }, url: { type: "string" }, by: { type: "string" }, "history-ok": { type: "string", multiple: true }, clock: { type: "string" },
   rule: { type: "string" }, outcome: { type: "string" }, lesson: { type: "string", multiple: true }, global: { type: "boolean" },
   job: { type: "string" }, in: { type: "string", multiple: true }, out: { type: "string" }, rl: { type: "boolean" }, mem: { type: "string" }, "mem-per-worker": { type: "string" }, items: { type: "string" }, want: { type: "string" }, sync: { type: "string", multiple: true }, env: { type: "string", multiple: true }, tools: { type: "string", multiple: true }, back: { type: "string", multiple: true }, caller: { type: "string" }, "helpers-only": { type: "boolean" }, local: { type: "boolean" }, on: { type: "string" }, "not-on": { type: "string" }, except: { type: "string", multiple: true },
-  reply: { type: "string" }, again: { type: "boolean" }, "stale-again": { type: "boolean" }, channel: { type: "string" }, "reply-to": { type: "string" }, posted: { type: "string" }, "post-summary": { type: "boolean" }, "rollover-outcome": { type: "string" }, "rollover-unresolved": { type: "boolean" }, stuck: { type: "boolean" },
+  reply: { type: "string" }, again: { type: "boolean" }, "stale-again": { type: "boolean" }, channel: { type: "string" }, "reply-to": { type: "string" }, posted: { type: "string" }, "post-summary": { type: "boolean" }, "rollover-outcome": { type: "string" }, "rollover-unresolved": { type: "boolean" },
   step: { type: "string" }, "remote-effect": { type: "string", multiple: true }, size: { type: "string" },
   "wall-minutes": { type: "string" }, "token-limit": { type: "string" }, "cost-limit": { type: "string" }, "activity-path": { type: "string", multiple: true },
   "delete-branch": { type: "boolean" }, "no-test": { type: "string" }, "install-task": { type: "boolean" }, only: { type: "string", multiple: true }, log: { type: "string" }, priority: { type: "string" }, ask: { type: "string" }, "read-only": { type: "boolean" }, "owner-link": { type: "string" }, hash: { type: "string" }, question: { type: "string" },
@@ -176,7 +176,7 @@ const commands: Readonly<Record<string, Command>> = {
   ...inboundCommands,
   ...cardsCommands,
   ...threadCommands,
-  ...handoverCommands,
+  ...compactionTrialCommands,
   ...journalCommands,
   ...imageCommands,
 };

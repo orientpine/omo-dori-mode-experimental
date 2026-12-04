@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 
-import { takeLock } from "./handover.ts";
+import { takeLock } from "./file-lock.ts";
 import { pidAlive } from "./heavy-slot.ts";
 import type { BackupSettings } from "./state-backup.ts";
 

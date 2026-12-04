@@ -21,7 +21,7 @@ import { briefAnchor } from "./launch.ts";
 import { readScreen, sendVerified } from "./panes.ts";
 import type { Lane } from "./registry.ts";
 import { Reports } from "./reports.ts";
-import { compactionScan, sessionFile } from "./rollover.ts";
+import { compactionScan, sessionFile } from "./session-transcript.ts";
 import { sessionDirFor } from "./session-id.ts";
 import { editorText, turnRunning } from "./submit.ts";
 import { watchLog } from "./watch-log.ts";

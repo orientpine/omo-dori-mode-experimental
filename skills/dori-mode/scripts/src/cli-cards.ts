@@ -9,14 +9,13 @@ import { QuestionStore } from "./messenger/discord-cards.ts";
 import { threads } from "./messenger/thread-map.ts";
 import type { Command } from "./cli-context.ts";
 import { die } from "./cli-context.ts";
-import { makeHandoverDeps } from "./cli-deps-handover.ts";
+import { guardOwnerCommand } from "./cli-deps-frozen.ts";
 import { makeDiscordDeps } from "./cli-deps-discord.ts";
 
 const askCommand: Command = async (context) => {
   const { need, flags, postable, threadOpt, opt, deps, config } = context;
-  const { quietGuard } = makeHandoverDeps(context);
   const { ownerSpeech, cardDir, questionCards, discordClient } = makeDiscordDeps(context);
-  await quietGuard();
+  await guardOwnerCommand(context);
   // a card is for the owner: only he answers it
   await ownerSpeech([need("text"), ...((flags.values.option as string[] | undefined) ?? [])].join("\n"), "ask", async () => true);
   const text = postable(need("text"), "ask");
@@ -75,7 +74,7 @@ const questionsCommand: Command = async (context) => {
 const reopenCommand: Command = async (context) => {
   const { key } = context;
   const { questionCards, discordClient } = makeDiscordDeps(context);
-  await makeHandoverDeps(context).quietGuard();
+  await guardOwnerCommand(context);
   console.log(`REOPENED ${(await questionCards(discordClient()).reopen(key ?? die("reopen needs a question id"))).id}`);
   return;
 };
@@ -83,7 +82,7 @@ const reopenCommand: Command = async (context) => {
 const resolveCommand: Command = async (context) => {
   const { key, opt } = context;
   const { questionCards, discordClient } = makeDiscordDeps(context);
-  await makeHandoverDeps(context).quietGuard();
+  await guardOwnerCommand(context);
   const id = key ?? die("resolve needs a question id");
   const resolved = (await questionCards(discordClient()).resolve(id, opt("answer"))) ?? die(`no question ${id}`);
   console.log(`RESOLVED ${id} ${resolved}`);

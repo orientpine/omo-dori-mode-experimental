@@ -124,12 +124,11 @@ Not in `dori.env`; the wrapper, a unit or dori itself sets these for one run:
 | `DORI_LEAD_PANE` | unit | Overrides `leadPane` |
 | `DORI_DISCORD_SHADOW_INBOX` | a shadow listener | See [Switching an existing listener over](#switching-an-existing-listener-over) |
 | `DORI_SLACK_TOKEN_HOME`, `DORI_SLACK_TOKEN_FILE_RESOLVED` | `dori launch`, with the lane's `DORI_SLACK_TOKEN_FILE` | Internal: the home that checked the lane's token file (the real directory of its config) and the path as resolved there; in that home the lane opens the path as is, while a run whose `DORI_CONFIG` is another home's (that home's wrapper) drops the file and its blanked token, so that home's own token applies |
-| `DORI_CLOSING_LANE`, `DORI_HANDOVER_DETACHED` | dori, for its own child processes | Internal; never set them by hand |
+| `DORI_CLOSING_LANE` | dori, for its own child processes | Internal; never set them by hand |
 | `DORI_TOOL_TREE`, `DORI_TOOL_TREE_RV` | `dori heavy --tools`, in a helper's box | Internal: `DORI_TOOL_TREE_<NAME>` is the path of the caller's own tree of a tool bundle sent with the job; the rv bundle's `bin/rv` runs it |
 | `DORI_HEAVY_HOLD_DIR` | `bun test` (`test/preload.ts`) | Overrides `heavyHoldDir`: the suite points it at a directory that does not exist, so a host's real `dori heavy hold-local` never reaches a test; a Dori leaves it unset |
 | `DORI_HEAVY_ITEM`, `DORI_HEAVY_ITEM_N` | `dori heavy --items`, for each item's command | Set, not read: the item's text and its number in the batch, as `{item}` and `{n}` put them into the command |
 | `DORI_HEAVY_JOB` | `dori heavy`, for the job's command and what it starts | Internal: the label of the heavy job a nested `dori heavy` runs in, which then takes no slot of its own (`HEAVY_NESTED`) |
-| `DORI_HANDOVER_AUTO_GRANT` | `dori freshness`, for the handover it starts | Internal: the token of a one-use grant under `<stateDir>/handover/auto-grants/`; an `auto:` approval holds only with it, so it cannot be set by hand |
 
 ### config.json
 
@@ -152,7 +151,6 @@ Every key is optional; the full list with defaults and what reads each one is in
 | `discord.mentionRoleIds` | usually nothing: the listener reads its bot's own roles at start; list other role ids that should call this Dori | Which `@role` mentions anywhere in the guild reach the inbox (`scope:"mention"`) |
 | `discord.*` words, `locale`, `timeZone`, `statusStyle` | the owner's language and zone | Thread marks and question-card wording |
 | `update.services` | this Dori's own units ([Auto-apply updates](#auto-apply-updates)) | Units restarted when their source changes |
-| `handover.watchers` | watches of this Dori's lead that are not omo monitors | Checked before and after a lead handover |
 | `instances` | only in `~/.dori/config.json`: one entry per other Dori | A plain `dori` inside that Dori's `defaultCwd` acts as that Dori |
 
 After a fork update adds a key, `dori update` prints `CONFIG_NEW_KEY`; set it in each Dori's `config.json` that needs it.
@@ -242,7 +240,7 @@ The same listener, sweeps and question cards run with herdr panes (upstream's te
 1. Install herdr (`curl -fsSL https://herdr.dev/install.sh | sh`, 0.9.5 or later; it puts the binary at `~/.local/bin/herdr`), move the binary aside and link the guard in its place: `mkdir -p ~/.local/lib/herdr && mv ~/.local/bin/herdr ~/.local/lib/herdr/herdr && ln -sf ~/.dori/src/skills/dori-mode/setups/discord-aoe/herdr-guard ~/.local/bin/herdr` (the guard runs `~/.local/lib/herdr/herdr`, or `HERDR_REAL`; it refuses `herdr server stop` inside a pane, which would end every agent on the server, the lead's included).
 2. Install `systemd/dori-herdr.service` (a drop-in with `Environment=DORI_CONFIG=... DORI_ENV_FILE=... DORI_STATE_DIR=...` for a Dori whose files are not in `~/.dori`) and `systemctl --user enable --now dori-herdr.service`; a host with several Dori accounts names it `<account>-herdr.service` per account (`okdori-herdr.service`). `self-restart.sh` starts that unit before it revives a herdr lead: `DORI_HERDR_UNIT` (environment or `dori.env`) when set, else `dori-herdr.service`, else the one installed `*-herdr.service`; with several of those it starts none and logs `HERDR_UNIT_AMBIGUOUS` to `~/.dori/self-restart.log`, so set `DORI_HERDR_UNIT` there. The server lives there, apart from the dori units, so a dori update or a restart of dori-lanes leaves the lead and lanes running; a stopped herdr server ends every agent in its panes and gives back the same pane ids with empty shells.
 3. Open the lead in a herdr tab with its own session id (`herdr tab create --label <title> --cwd <dir>`, then `herdr pane run <pane> "omo --session-id <uuid> --model <model>"`; or start the old conversation there with `--session-id <its id>`), and set `"backend": "herdr"` and `"leadPane": "<pane id>"` in config.json. Back up `dori.env` and remove `DORI_LEAD_AOE_ID`, `DORI_LEAD_TMUX` and `DORI_LEAD_PANE` from it (and from any unit drop-in): `dori lead` and `leadPane` read them before config.json, so left in place they keep pointing at the old aoe lead, which `dori watch` and `self-restart.sh` would then revive. `dori lead` then prints `<omo session id> <pane>` and records the session, so `dori watch`'s lead revive and `self-restart.sh` (through `dori revive`) start that same conversation again after the server or the agent ended.
-4. Open aoe lanes keep working (each pane name says its backend); each moves to a herdr tab at its next `dori handover --lane`. When none is left, stop and disable the aoe units (`aoe-serve`, `<account>-tmux`) but keep them installed: setting `"backend": "aoe"`, the old `leadPane` and the backed-up `dori.env` back is the way back.
+4. Open aoe lanes keep working (each pane name says its backend). After they finish, stop and disable the aoe units (`aoe-serve`, `<account>-tmux`) but keep them installed: setting `"backend": "aoe"`, the old `leadPane` and the backed-up `dori.env` back is the way back.
 
 Viewing: herdr has no web dashboard. Attach from another machine on the tailnet with `herdr --remote ssh://<host>` (herdr's own client, Linux, macOS or Windows).
 
@@ -589,7 +587,7 @@ In the Dori's own session, arm these as persistent monitors (`references/setup.m
 |---|---|---|
 | owner messages and answers | `tail -n 0 -F ~/.dori/state/discord/inbox.jsonl` | `^\{` |
 | sessions waiting on a human | `tail -n 0 -F ~/.dori/state/session-events.jsonl` | `^\{` |
-| lane sweeps | `tail -n 0 -F ~/.dori/dori-lanes.log` | `LANE_\|DEAD_PANE\|HOST_GUARD ALERT\|HOST_GUARD HEAVY_OUTSIDE\|NUDGED\|NO-REPORT\|FAIL\|ROLLOVER_\|NOT_SUBMITTED` |
+| lane sweeps | `tail -n 0 -F ~/.dori/dori-lanes.log` | `LANE_\|DEAD_PANE\|HOST_GUARD ALERT\|HOST_GUARD HEAVY_OUTSIDE\|NUDGED\|NO-REPORT\|FAIL\|NOT_SUBMITTED` |
 | listener health | `tail -n 0 -F ~/.dori/inbound.log ~/.dori/session-watch.log` | `FATAL\|_FAIL\|SESSION-WATCH-FAIL` |
 | KakaoTalk (only with `DORI_KAKAO_SELF_ID`) | `PATH=/absolute/node/bin:$PATH bun <fork>/skills/dori-mode/setups/discord-aoe/kakao-watch.ts` | `KAKAO_(MSG\|NEW_ROOM\|WATCH_OFF\|AUTH_EXPIRED\|[A-Z_]*FAIL)` |
 | Slack as a bot (only with `DORI_SLACK_APP_TOKEN`, or `--wait` until it is set) | `bun <fork>/skills/dori-mode/setups/discord-aoe/slack-watch.ts --wait` | `SLACK_(MSG\|WATCH_OFF\|WATCH_READY\|[A-Z_]*FAIL)` |
@@ -632,7 +630,7 @@ An upstream change (`upstream-watch.py`, class 3 or 4; see [Upstream watch](#ups
 
 ## Session events
 
-Each tick re-reads `leadPane` (with the usual `DORI_LEAD_PANE` override) and `ignorePanes`, so a lead handover or ignore-list edit needs no watcher restart. Thread lookup prefers the registry's lane thread, then the session mapping in `<cardDir>/threads.json` (`DORI_DISCORD_STATE_DIR`, else `<stateDir>/discord`). Output remains `<stateDir>/session-events.jsonl`; tick failures still print `SESSION-WATCH-FAIL`.
+Each tick re-reads `leadPane` (with the usual `DORI_LEAD_PANE` override) and `ignorePanes`, so a lead-pane or ignore-list edit needs no watcher restart. Thread lookup prefers the registry's lane thread, then the session mapping in `<cardDir>/threads.json` (`DORI_DISCORD_STATE_DIR`, else `<stateDir>/discord`). Output remains `<stateDir>/session-events.jsonl`; tick failures still print `SESSION-WATCH-FAIL`.
 
 Lead discovery for restarts is shared by `dori lead`: `DORI_LEAD_TMUX` from `dori.env`, else configured `leadPane`; the configured aoe id is used only when its first eight characters match the tmux name's suffix. Otherwise `aoe list --json` (stopped sessions included) supplies the id. A lead whose tmux session is not running yet (boot) still resolves, printed with ` stopped`; no matching session exits 1 rather than starting a stale one. Pass an explicit aoe id and tmux name to `self-restart.sh` to restart another session.
 
