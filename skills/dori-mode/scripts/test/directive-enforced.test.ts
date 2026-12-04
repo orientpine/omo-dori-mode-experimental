@@ -70,7 +70,7 @@ test("the ledger table says which check enforces an entry, and that a check is g
   const table = ledgerTable(loadLedger({ directives: await ledgerWith('"KEPT_REFUSED"') }));
   expect(table).toMatch(/\| kept-check \|.*\| 코드가 강제함\(KEPT_REFUSED\) \| 로컬 \|$/m);
   expect(table).toMatch(/\| lost-check \|.*\| 주입 · 검사 사라짐\(token LOST_REFUSED is no longer in .*check\.ts\) \| 로컬 \|$/m);
-  expect(table).toMatch(/\| eight-steps \|.*\| 주입\(eight-steps\) · 코드가 강제함\(LAUNCH_STEPS_ADDED\) \| 포크 \|$/m);
+  expect(table).toMatch(/\| docs-same-pr \|.*\| 주입 · 코드가 강제함\(DOCS_UNTOUCHED\) \| 포크 \|$/m);
 });
 
 test("dori directive-audit names an entry whose check is gone (DIRECTIVE_ENFORCER_GONE), a code one and one that keeps its mode", async () => {
@@ -97,16 +97,16 @@ test("an entry of another mode whose check is gone keeps its mode, and the table
 });
 
 test("a host line whose enforced is not { by, token } is left out by the tolerant load and the fork entry stands; the audit still runs (review 1 of #493)", async () => {
-  const directives = { common: COMMON_LEDGER, local: await write("local.json", JSON.stringify({ entries: [{ id: "eight-steps", enforced: null }, { id: "four-fields", enforced: { by: 3, token: "X" } }] })) };
+  const directives = { common: COMMON_LEDGER, local: await write("local.json", JSON.stringify({ entries: [{ id: "docs-same-pr", enforced: null }, { id: "skill-check", enforced: { by: 3, token: "X" } }] })) };
   const loaded = loadLedger({ directives }, { tolerant: true });
   expect(loaded.skipped?.filter((l) => l.includes("enforced"))).toEqual([
-    "DIRECTIVES_LOCAL_SKIP eight-steps: its local line is left out and the fork entry stands (enforced must be { by, token })",
-    "DIRECTIVES_LOCAL_SKIP four-fields: its local line is left out and the fork entry stands (enforced.by must name the file (and symbol) of the check; enforced.token must be the check's refusal or warning token (letters, digits, _ . -))",
+    "DIRECTIVES_LOCAL_SKIP docs-same-pr: its local line is left out and the fork entry stands (enforced must be { by, token })",
+    "DIRECTIVES_LOCAL_SKIP skill-check: its local line is left out and the fork entry stands (enforced.by must name the file (and symbol) of the check; enforced.token must be the check's refusal or warning token (letters, digits, _ . -))",
   ]);
-  expect(loaded.entries.find((e) => e.id === "eight-steps")?.enforced?.token).toBe("LAUNCH_STEPS_ADDED");
+  expect(loaded.entries.find((e) => e.id === "docs-same-pr")?.enforced?.token).toBe("DOCS_UNTOUCHED");
   const deps = depsFor(newWorld(), fakeClock(Date.parse("2026-11-17T00:00:00Z")), state.dir, { directives, watchLog: join(state.dir, "watch.log") });
   const r = await runDirectiveAudit(deps, { since: "2026-11-16T00:00:00.000Z", inbox: join(state.dir, "inbox.jsonl"), owner: "7", dryRun: true });
-  expect(r.lines.some((l) => l.startsWith("DIRECTIVES_LOCAL_SKIP eight-steps:"))).toBe(true);
+  expect(r.lines.some((l) => l.startsWith("DIRECTIVES_LOCAL_SKIP docs-same-pr:"))).toBe(true);
 });
 
 test("a check path that is a directory or cannot be read does not stop the load: the entry falls back as gone (review 2 of #493)", async () => {
