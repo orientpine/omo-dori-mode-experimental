@@ -1,7 +1,6 @@
 {
   "src/aoe.ts": 311,
   "src/backlog.ts": 985,
-  "src/directives.ts": 427,
   "src/done-signals.ts": 324,
   "src/heavy-mem.ts": 251,
   "src/heavy-spread.ts": 554,

@@ -6,15 +6,7 @@ import { join } from "node:path";
 import { LaunchError } from "./launch-types.ts";
 import { SCRATCH_ROOT } from "./scratch.ts";
 
-// The owner's seven UI steps and eight brief steps, as his templates hold them. dori launch puts neither into a brief (owner
-// Q738, 2026-12-04).
-export const UI_WORK_DOC = join(import.meta.dir, "../../references/ui-work.md");
-export const uiSteps = async (doc = UI_WORK_DOC): Promise<string> => {
-  const m = /<!-- ui-steps:begin -->\n([\s\S]*?)\n<!-- ui-steps:end -->/.exec(await Bun.file(doc).text());
-  if (!m?.[1]) throw new LaunchError(`no ui-steps block in ${doc}`);
-  return m[1];
-};
-
+// The owner's eight brief steps, as his template holds them. dori launch does not put them into a brief (owner Q738, 2026-12-04).
 export const SESSIONS_DOC = join(import.meta.dir, "../../references/sessions.md");
 export const eightSteps = async (doc = SESSIONS_DOC): Promise<string> => {
   const template = /```text\n(ulw\n[\s\S]*?)```/.exec(await Bun.file(doc).text())?.[1] ?? "";
@@ -49,7 +41,7 @@ export const footer = (lane: Lane, leadPane: string, backend: Backend = "herdr",
   `- Heavy browser, CPU or build test bundles go through dori heavy <label> --kind browser|cpu --sync <every folder or file the command reads or writes> -- <command>, not a hand-made core lock: the less busy PC runs it and its output, files and exit code come back here (the working folder outside --sync goes along, HEAVY_SHIP; HEAVY_LOCAL_REFUSED <why> means it did not run: add the path it names to --sync, or --local to run it here; HEAVY_LOCAL <why> means it stayed here). Training, simulation and GPU tests (an RL run, a replay test, a GPU check) go through dori heavy <label> --kind gpu --sync <paths> -- <command>: a training spark takes them first, never this PC by default.`,
   `- A child task (task tool) that ends its turn to wait on its own watch or detached cell, with no text, reaches you as a failure: "RPC child turn produced no assistant output" (omo counts a turn with no final text as failed). It is still working, and its watch wakes it. So put this line in every child prompt: "Before you end a turn to wait on a watch or a detached cell, write one line: WAITING: <what you wait for>." When that failure or a WAITING line comes in, read its status with task_output before you send anything. A running child needs no Continue and no new spawn, and its next answer arrives by itself (references/operating-lessons.md, 37).`,
   `- After each finished step run dori checkpoint ${lane.key} --step <unique step> --result <result> --evidence <path or link> [--remote-effect <receipt of a push, merge or deploy it did>] (one flag per receipt). On resume run dori checkpoints ${lane.key} before any work and never repeat a recorded remote effect; after a crash between a remote action and its checkpoint, read the live remote state first.`,
-  `- What you learn goes to one place: a standing instruction of the owner to the lead in a [REPORT] for the directive ledger, a lesson, fact or how the work went into your omo memory, and the report stays the record (references/done-protocol.md).`,
+  `- What you learn goes to one place: a standing instruction of the owner, his words unchanged, to the lead in a [REPORT] for its memory (reference/owner-directives.md), a lesson, fact or how the work went into your omo memory, and the report stays the record (references/done-protocol.md).`,
   ...(gated.length ? [`- A PR in ${gated.join(", ")} merges only through the review gate: in a clean checkout of the PR's head run dori review <repo>#<N> (it runs the tests there first, then a reviewer of another model family; VERDICT: CLEAR is needed; a PR with GitHub checks or auto-merge is refused as unsupported), then dori merge <repo>#<N>, which merges only that exact head (--match-head-commit). A commit pushed after the review needs dori review again; a PR merged with plain gh pr merge makes claim-done refuse (MERGE_GATE_MISSING).`] : []),
   `- When done: dori claim-done ${lane.key} --evidence "<merge SHA, closed issue, version>"${hasThread(lane) ? ` --summary "<2 to 5 plain lines for the owner, in his language: what changed, what is left, when it reaches where it is used; no paths, hashes or codes>" (your one result post: the close posts it in the work thread; if you already posted your result there yourself in the last 30 minutes, the close posts nothing more, so never post it twice; without --summary the close posts nothing there)` : ""}. See references/done-protocol.md.`,
   "",

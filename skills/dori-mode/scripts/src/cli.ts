@@ -12,7 +12,6 @@ import { type FlowDeps, LaneStateError } from "./done-flow.ts";
 import { HeavyJobError } from "./heavy-queue.ts";
 import { LaunchError } from "./launch.ts";
 import { TokenFileError } from "./slack-token.ts";
-import { DirectiveError } from "./directives.ts";
 import { GateRefusal } from "./merge-gate.ts";
 import { Registry } from "./registry.ts";
 import { ReportError } from "./reports.ts";
@@ -188,6 +187,6 @@ try {
   }
 } catch (e) {
   if (e instanceof HeavyAdmissionError) die(e.message); // https://github.com/sisyphuslabs/dori-superagent/pull/264
-  if (e instanceof LeadError || e instanceof LaunchError || e instanceof UnsafeMessageError || e instanceof MessengerError || e instanceof TranscriptionError || e instanceof QuestionError || e instanceof ThreadRefError || e instanceof LaneStateError || e instanceof ModelCheckError || e instanceof GateRefusal || e instanceof DirectiveError || e instanceof HeavyJobError || e instanceof CheckpointError || e instanceof LessonError || e instanceof WorklogError || e instanceof ReportError || e instanceof TokenFileError) die(e.message);
+  if (e instanceof LeadError || e instanceof LaunchError || e instanceof UnsafeMessageError || e instanceof MessengerError || e instanceof TranscriptionError || e instanceof QuestionError || e instanceof ThreadRefError || e instanceof LaneStateError || e instanceof ModelCheckError || e instanceof GateRefusal || e instanceof HeavyJobError || e instanceof CheckpointError || e instanceof LessonError || e instanceof WorklogError || e instanceof ReportError || e instanceof TokenFileError) die(e.message);
   throw e;
 }

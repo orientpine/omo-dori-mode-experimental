@@ -59,6 +59,14 @@ for (const text of ['load_skills: ["bun"]', '{"load_skills":["bun"]}', "$bun", "
   }, 40_000);
 }
 
+test("a skill named only in the ledger sections an older launch put into a brief is not the lead's request", async () => {
+  brief("Do the work.\n\n## 형 지침 (지침 장부에서 dori launch가 넣음)\n- Read $bun first.\n\n## 추가 지침(리드, launch 뒤)\n- Use skill bun\n");
+  session([msg("assistant", "done")]);
+  const r = await invoke();
+  expect(r.code).toBe(0);
+  expect(r.err).toBe("");
+});
+
 test("a real skill read is clean; a prose mention and a user request to read it are not reads", async () => {
   session([read("bun")]);
   expect((await invoke()).err).toBe("");

@@ -60,9 +60,10 @@ export const migrateOldKeys = (input: Raw): { readonly raw: Raw; readonly warnin
   // owner 2026-11-04 "이거 뭐야? 시간도 안맞고 말이야 도움도 안돼": freshness posts nothing in the owner's thread on its own
   for (const key of ["quietText", "postRawReports"]) drop("discord", key, "dori freshness posts nothing in the owner's thread on its own; a silent lane's last report goes to the lead, who tells the owner in one plain line if he needs it");
   for (const key of ["reportText", "frozenText", "sizeText"]) drop("handover", key, "lead and lane rollover was removed (owner Q740)");
-  drop("directives", "memory", "dori directive-audit, which read the lead's memory for directives kept twice, was removed (owner Q740)");
-  drop("directives", "dailyAudit", "the daily directive audit was removed with dori directive-audit (owner Q740)");
-  drop("directives", "linkPeers", "the push of ledger links to other Dori was removed with dori directives (owner Q740)");
+  if (Object.hasOwn(raw, "directives")) {
+    delete raw["directives"];
+    warnings.push("CONFIG_OLD_KEY directives is no longer read: the directive ledger and the code that read it were removed, and the owner's standing directives live word for word in each Dori's memory (owner Q745); remove it from the config");
+  }
   drop("discord", "leadCompactionStuckText", "lead and lane rollover was removed (owner Q740)");
   drop("handover", "proposalOptions", "lead and lane rollover was removed (owner Q740)");
   move("explore", "challengeModels", "reviewers", "models");
@@ -146,7 +147,6 @@ export const loadConfig = async (path = configPath(), home = homedir(), warn: (l
     update: { ...merged.update, repo, alertPane: raw.update?.alertPane ?? leadPane, services: merged.update.services.map((s) => ({ ...s, paths: s.paths ?? ["skills/dori-mode/scripts/src/"], log: expandHome(s.log ?? "", home), ready: s.ready ?? "" })) },
     defaultCwd: expandHome(merged.defaultCwd, home),
     handover: { ...merged.handover, inbox: expandHome(merged.handover.inbox, home) },
-    directives: { common: expandHome(raw.directives?.common ?? base.directives.common, home), local: expandHome(raw.directives?.local ?? "", home), links: expandHome(raw.directives?.links ?? "", home) },
     sessionsDir: expandHome(merged.sessionsDir, home),
     // only a nonnegative number is a wait: a string or null would end every launch at its first check
     startupWaitSeconds: typeof raw.startupWaitSeconds === "number" && Number.isFinite(raw.startupWaitSeconds) && raw.startupWaitSeconds >= 0 ? raw.startupWaitSeconds : base.startupWaitSeconds,

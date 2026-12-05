@@ -15,7 +15,7 @@ export const BACKUP_DEFAULTS: BackupSettings = {
   secretFiles: [],
   messageFiles: [],
   ownerMinChars: 30,
-  ownerQuoteOk: ["directives.json", "AGENTS.md", "HANDOFF*.md"],
+  ownerQuoteOk: ["directives.json", "owner-directives.md", "AGENTS.md", "HANDOFF*.md"],
 };
 // the remote stateGit.backup pushes its snapshots to (src/state-backup.ts); done-flow reads it too
 export const BACKUP_REMOTE = "backup";
@@ -35,7 +35,6 @@ export const defaultConfig = (home = homedir()): DoriConfig => ({
   launchKeywords: "ulw set goal and work",
   startupWaitSeconds: 180,
   launchEnv: {},
-  directives: { common: join(import.meta.dir, "../../references/directives.json"), local: "", links: "" },
   sessionsDir: join(home, ".omo", "agent", "sessions"),
   nudgeAfterMin: 15,
   blockedWaitMin: 60,

@@ -59,10 +59,6 @@ export type DoriConfig = {
   // variables every lane session starts with (aoe backend), e.g. {"CUDA_VISIBLE_DEVICES": ""} on a training node; a lane
   // launched with --use-gpu starts without them
   readonly launchEnv: Readonly<Record<string, string>>;
-  // the directive ledger (src/directives.ts): common is the fork's references/directives.json (empty turns it off), local
-  // the host's own file with its directives and links (empty: none); links a file of { id, source } rows another Dori
-  // pushed, which only sets the source of fork entries (empty: none)
-  readonly directives: { readonly common: string; readonly local: string; readonly links?: string };
   readonly sessionsDir: string;
   readonly nudgeAfterMin: number;
   // freshness: background work a quiet lane started longer ago than this (a server left running) does not keep it from STALLED

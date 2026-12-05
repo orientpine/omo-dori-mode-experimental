@@ -4,13 +4,11 @@ import { realClock } from "./run.ts";
 import { watchLog } from "./watch-log.ts";
 import type { Command } from "./cli-context.ts";
 import { cwdChoices, die } from "./cli-context.ts";
-import { makeDirectiveDeps } from "./cli-deps-directives.ts";
 import { makeBacklogDeps } from "./cli-deps-backlog.ts";
 
 const backlogCommand: Command = async (context) => {
   const { key, flags, config, opt, deps, need, threadOpt, noThreadOpt, whyNewOpt, tags, many } = context;
-  const { ownerLinkProblem } = makeDirectiveDeps(context);
-  const { backlogDeps } = makeBacklogDeps(context);
+  const { backlogDeps, ownerLinkProblem } = makeBacklogDeps(context);
   const sub = key ?? "list";
   const id = flags.positionals[1];
   const at = new Date().toISOString();

@@ -7,7 +7,7 @@
 // within its own scope, any other only reads and drafts and asks before it writes (owner Q454, Q455, 2026-11-02).
 // The idea is dori-superagent's hourly loop (#23, https://github.com/sisyphuslabs/dori-superagent/pull/23, MIT), rewritten
 // here for aoe and dori launch: no GitHub issue import (owner 2026-11-02 23:14 KST "github 이슈는 필요없고"), the start goes
-// through the same launch as the lead's (directives, eight steps, work thread), and it never merges, pushes or closes.
+// through the same launch as the lead's (footer, work thread), and it never merges, pushes or closes.
 import { appendFileSync, chmodSync, closeSync, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
@@ -83,7 +83,7 @@ export type BacklogItem = {
 };
 
 export class BacklogError extends Error {}
-// A launch the item itself makes impossible (a refused key, thread or directive): held at once, not tried again.
+// A launch the item itself makes impossible (a refused key or thread): held at once, not tried again.
 export class StartRefused extends Error {}
 
 export const MAX_FAILED_STARTS = 2;

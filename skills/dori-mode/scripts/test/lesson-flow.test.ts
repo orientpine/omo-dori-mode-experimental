@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { closeLane, closeLessons } from "../src/done-flow.ts";
 import { READ_ONLY_RULE } from "../src/backlog.ts";
-import { leadText } from "../src/directives.ts";
+import { leadText } from "../src/brief-text.ts";
 import { renderBrief } from "../src/launch.ts";
 import { GLOBAL_LESSON_CAP, Lessons } from "../src/lessons.ts";
 import type { Lane } from "../src/registry.ts";
@@ -167,7 +167,7 @@ test("the lead's global lessons reach a brief in any repo, under their own headi
   expect(here.slice(g, here.indexOf("## Lessons for this repo"))).not.toContain("Subscribe before triggering");
   expect(elsewhere).toContain(`- [pending; lead; ${global.id}] Never change the global Git identity`);
   expect(elsewhere).not.toContain("## Lessons for this repo");
-  // not the lead's or the owner's words for the directive audit and intent-check
+  // not the lead's or the owner's words
   expect(leadText(here)).not.toContain("global Git identity");
 });
 

@@ -76,6 +76,11 @@ test("the next lane of the same fix is shown the thread the fix is in; an old th
   expect(await threadsOf(i)).toEqual([BRIDGE]);
 });
 
+test("words only in the ledger sections an older launch put into a brief bring no related thread", async () => {
+  const i = await input("log-rotate", "로그 회전 주기", "[목표] 로그 회전 주기를 바꾼다.\n\n## 형 지침 (지침 장부에서 dori launch가 넣음)\n- 정 소장(가온설계) 교량 시뮬레이터 TEST1 json 가져오기, 거더 위치 표, BIM 가져오기\n\n## 추가 지침(리드, launch 뒤)\n- 교량 시뮬레이터 GUI 사진", { cwd: "/work" });
+  expect(await threadsOf(i)).toEqual([]);
+});
+
 test("an owner message the brief links that is in a lane's thread puts that thread first, above closer words", async () => {
   const text = "[목표] 정 소장(가온설계)이 보낸 pptx를 검토해 교량 시뮬레이터를 더 고치고(거더 위치 표, BIM 가져오기) GUI 사진과 회신 초안을 다시 만든다.\n형 원문: https://discord.com/channels/1/200000000000000005/300000000000000001";
   const found = await relatedFor(deps(), await input("bridge-pptx", "정 소장 pptx 검토 → 교량 시뮬레이터 추가 수정", text));

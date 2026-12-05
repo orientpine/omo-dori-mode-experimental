@@ -34,14 +34,14 @@ const USAGE_START = `dori <command> [options]
                                        as the lane would read it and opens nothing. The session starts with config
                                        launchEnv (aoe), e.g. the GPU hidden; --use-gpu starts it without, and the
                                        registry keeps that for restart. The brief is the lead's text: no step
-                                       block and no directive of the ledger is added (owner Q738)
+                                       block and no owner directive is added (owner Q738)
   backlog [list [--all]|add <id> --title T --brief FILE --done "..." --cwd DIR [--priority 1-9] [--thread REF|new | --no-thread "<reason>"] [--why-new R] [--goal "owner words"] [--tag T ...] [--ask "<question for the owner>"] [--read-only] [--owner-link URL] [--by owner|lead]|drop <id> [--reason R]|decide <id> [--question Q --hash H] --text "<the owner's answer>"|tick [--force]]
                                        the list of work the owner or the lead put by hand (no GitHub import): with
                                        config backlog.enabled, the freshness loop of dori-lanes runs a pass every tick: a
                                        running item whose lane closed is done (BACKLOG_DONE), an item with --ask puts one
                                        backlog-ask row in the lead's inbox and never starts before decide (BACKLOG_ASK), and
-                                       the next open items start at once by priority through dori launch (its directives,
-                                       eight steps and work thread; --thread new by default) under the lane key bl-<id>
+                                       the next open items start at once by priority through dori launch (its footer
+                                       and work thread; --thread new by default) under the lane key bl-<id>
                                        while fewer than backlog.maxLanes backlog lanes of this Dori and backlog.hostMaxLanes
                                        of all Doris on the host run, at most backlog.maxStarts a pass, and, checked before
                                        each start, a model account is free and dori can-launch and the load guard allow

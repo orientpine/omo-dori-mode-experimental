@@ -28,7 +28,7 @@ export type Rendered = {
   readonly lines: readonly string[];
 };
 
-// The brief as the lane will read it: the lead's text as written, then the repo's lessons and the footer. Nothing of the directive ledger and no step block goes in (owner Q738, 2026-12-04: what a lane must keep
+// The brief as the lane will read it: the lead's text as written, then the repo's lessons and the footer. No owner directive and no step block goes in (owner Q738, 2026-12-04: what a lane must keep
 // is held by checks in the code, not by brief text).
 export const renderBrief = async (deps: FlowDeps, input: LaunchInput): Promise<Rendered> => {
   const briefFile = Bun.file(input.brief);

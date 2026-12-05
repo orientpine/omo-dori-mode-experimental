@@ -166,7 +166,7 @@ The watcher runs each check itself when it closes the lane, with no shell, and n
 
 | Command | What it does |
 |---|---|
-| `dori launch <key> ...` | write the lane footer into the brief, open a herdr tab or aoe session, start the agent, check for startup errors; warns `LAUNCH_DONE_WEAK` (and still launches) when every `Done =` signal only checks files or text, `--done-weak-ok` silences it; adds a "Past signals" section from earlier lanes in the same repo or topic (`--tag`, and the key's first word) so a new lane doesn't repeat a failed fix; the brief is the lead's text: launch adds no step block and no directive of the ledger (owner Q738) |
+| `dori launch <key> ...` | write the lane footer into the brief, open a herdr tab or aoe session, start the agent, check for startup errors; warns `LAUNCH_DONE_WEAK` (and still launches) when every `Done =` signal only checks files or text, `--done-weak-ok` silences it; adds a "Past signals" section from earlier lanes in the same repo or topic (`--tag`, and the key's first word) so a new lane doesn't repeat a failed fix; the brief is the lead's text: launch adds no step block and no owner directive (owner Q738) |
 | `dori adopt <key> --pane ID ...` | register a lane that's already running |
 | `dori set-thread <key> <adapter>:<id>` | point a lane at another work thread; `launch`, `adopt` and `set-thread` refuse an empty or malformed ref such as `discord:` |
 | `dori sync [--write]` | registry against live panes, plus drift and a `SIGNALS` line per open lane with a record |

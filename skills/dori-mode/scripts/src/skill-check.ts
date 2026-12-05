@@ -3,7 +3,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { type DoriConfig, expandHome } from "./config.ts";
 import { sessionDirFor } from "./session-id.ts";
 import { laneSessionFile } from "./compaction-keep.ts";
-import { leadText } from "./directives.ts";
+import { leadText } from "./brief-text.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { leadSessionFiles, leadSessionIds } from "./lead-sessions.ts";
 import type { Lane } from "./registry.ts";

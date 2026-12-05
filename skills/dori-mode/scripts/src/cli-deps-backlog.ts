@@ -12,14 +12,32 @@ import { realClock, run } from "./run.ts";
 import { canLaunch } from "./routing.ts";
 import { postLaneStart } from "./messenger/discord-thread.ts";
 import type { Cli } from "./cli-context.ts";
-import { makeDirectiveDeps } from "./cli-deps-directives.ts";
 import { makeDiscordDeps } from "./cli-deps-discord.ts";
+import { appendInboxRow } from "./inbox-append.ts";
 
 export const makeBacklogDeps = (cli: Pick<Cli, "config" | "deps" | "discordToken">) => {
   const { config, deps, discordToken } = cli;
   // dori backlog: a pass starts an item through the same launch as dori launch and tells the lead in its inbox
-  const { auditInbox, leadInbox: backlogInbox } = makeDirectiveDeps(cli);
   const { ownDiscord, idList } = makeDiscordDeps(cli);
+  // the lead's inbox, where notices for the lead are left
+  const auditInbox = (): string => config.handover.inbox || process.env["DORI_DISCORD_INBOX"]?.trim() || join(config.stateDir, "discord", "inbox.jsonl");
+  // one row for the lead in that inbox, its kind telling what it is (backlog-start, backlog-ask, ...)
+  const backlogInbox = (kind: string, id: string, content: string): void => {
+    appendInboxRow(auditInbox(), { ts: new Date().toISOString(), id, kind, content });
+  };
+  // why a Discord message link is not the owner's word (his account or his registered webhook), or undefined when it is
+  const ownerLinkProblem = async (url: string, maxAgeMs?: number): Promise<string | undefined> => {
+    const m = /^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/channels\/\d+\/(\d+)\/(\d+)$/.exec(url.trim());
+    if (!m) return `${url} is not a Discord message link`;
+    if (!discordToken) return "DORI_DISCORD_TOKEN is not set, so the link cannot be read";
+    const msg = await ownDiscord(discordToken).call<{ author?: { id?: string }; webhook_id?: string; timestamp?: string }>("GET", `/channels/${m[1]}/messages/${m[2]}`).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
+    if (typeof msg === "string") return `the message could not be read (${msg.slice(0, 120)})`;
+    const owner = process.env["DORI_DISCORD_OWNER"]?.trim() ?? "";
+    const hook = process.env["DORI_DISCORD_OWNER_WEBHOOK"]?.trim() ?? "";
+    if (!(owner && msg.author?.id === owner) && !(hook && msg.webhook_id === hook)) return "the message is not the owner's";
+    if (maxAgeMs !== undefined && Date.now() - Date.parse(msg.timestamp ?? "") > maxAgeMs) return `the owner's message is older than ${Math.round(maxAgeMs / 3_600_000)} hours`;
+    return undefined;
+  };
   // the lead's model the last quota check chose: the launch right after it starts on that same model
   let chosen: string | undefined;
   const backlogDeps = (): TickDeps => ({
@@ -75,5 +93,5 @@ export const makeBacklogDeps = (cli: Pick<Cli, "config" | "deps" | "discordToken
     inbox: backlogInbox,
     handled: (item, lanes) => pairHandled(item, lanes, (message) => repliedTo(join(config.stateDir, "sent"), message)),
   });
-  return { backlogInbox, backlogDeps };
+  return { backlogInbox, backlogDeps, ownerLinkProblem };
 };

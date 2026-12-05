@@ -225,11 +225,10 @@ Owner 2026-10-21 07:19 KST "지금 왜 두번씩 답변하는지 별도로 이 �
 
 On 2026-11-02 a review found what a long-running Dori builds up in five places: the fork's ledger, the host's ledger, these lessons, the lead's memory and the lane reports, with the same owner message in more than one. In one lead's memory, 28 of the 59 owner instructions that carried a message link quoted a message the ledger already cites. Two copies drift: one gets corrected and the other is the one read. The places are now fixed by kind:
 
-- the owner's standing instructions: the directive ledger (common in the fork, the rest local), the only place his words are kept; launch injects them, so they cannot fall out;
+- the owner's standing instructions: `reference/owner-directives.md` in each Dori's own omo memory, word for word (owner Q745, 2026-12-05, replaced the directive ledger); the lead copies the items a lane needs into its brief;
 - lessons, facts, people, how a piece of work went: the Dori's own omo memory (notes/, people/, a repeated procedure as a skill); a lesson every Dori shares is summed up here as well, a lesson of one Dori or one host stays in its memory;
 - lane reports: the record in ~/.dori/qa; memory keeps their gist and path.
 
-Memory keeps a ledger directive as a pointer `장부:<id>`. A directive that reaches the lead in no owner row (the ones for every lane and the lead's own rules: an owner row carries only what his words call) keeps the ledger's directive sentence beside the pointer, because the lead needs it every turn; his words stay in the ledger. (Until owner Q740, 2026-12-04, `dori directive-audit` listed a memory line that kept his words again as `DIRECTIVE_DUPLICATE`; that audit was removed.)
 
 ## 34. A check that is rarely right is removed, not narrowed
 
