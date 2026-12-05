@@ -1,9 +1,10 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 
 import { afterEach, beforeEach, expect, test } from "bun:test";
 
 import { type FlowDeps, watchTick } from "../src/done-flow.ts";
+import { CheckpointError, takeLock } from "../src/checkpoint-lock.ts";
 import { stuckTick } from "../src/lane-stuck.ts";
 import type { Lane } from "../src/registry.ts";
 import { Reports } from "../src/reports.ts";
@@ -134,6 +135,47 @@ test("review 1: a report journal that cannot be read is warned once and does not
   expect(out.filter((l) => l.startsWith("LANE_STUCK "))).toEqual([`LANE_STUCK fix-a ${PANE} error for 11 min`, "LANE_STUCK fix-b hc:t1 error for 11 min"]);
   expect(out.filter((l) => l.startsWith("LANE_WATCH_WARN"))).toHaveLength(1);
   expect(await stuckTick(at(T0 + 12 * MIN))).toEqual([]);
+});
+
+test("review 2: the alert is typed while the lane's lock is held, so a pause cannot land between the check and the alert", async () => {
+  await at(T0).registry.write(lane());
+  aoe("error", "Error: 529 overloaded\n❯ ");
+  const held: boolean[] = [];
+  const watching = (ms: number): FlowDeps => {
+    const d = at(ms);
+    return {
+      ...d,
+      run: async (argv, opts) => {
+        if (argv[0] === "tmux" && argv[1] === "send-keys" && argv.includes(`=${LEAD}:`) && argv.includes("-l")) {
+          try {
+            takeLock(join(state.dir, "revive", "fix-a.lifecycle.lock"), ms, "test", "fix-a")();
+            held.push(false);
+          } catch (e) {
+            if (!(e instanceof CheckpointError)) throw e;
+            held.push(true);
+          }
+        }
+        return d.run(argv, opts);
+      },
+    };
+  };
+  expect(await stuckTick(watching(T0))).toEqual([]);
+  expect((await stuckTick(watching(T0 + 11 * MIN))).filter((l) => l.startsWith("LANE_STUCK "))).toEqual([`LANE_STUCK fix-a ${PANE} error for 11 min`]);
+  expect(held).toEqual([true]);
+});
+
+test("review 2: aoe failing does not stop the check of hc and herdr lanes", async () => {
+  await at(T0).registry.write(lane());
+  await at(T0).registry.write(lane({ key: "fix-b", pane: "hc:t1" }));
+  world.terminals = { t1: terminal({ status: { state: "error", app: "omo" } }) };
+  const noAoe = (ms: number): FlowDeps => {
+    const d = at(ms);
+    return { ...d, run: async (argv, opts) => (argv[0] === "aoe" ? { code: 1, out: "", err: "aoe: server unreachable" } : d.run(argv, opts)) };
+  };
+  expect((await stuckTick(noAoe(T0))).filter((l) => l.startsWith("LANE_STUCK"))).toEqual([]);
+  const out = await stuckTick(noAoe(T0 + 11 * MIN));
+  expect(out.filter((l) => l.startsWith("LANE_STUCK"))).toEqual(["LANE_STUCK fix-b hc:t1 error for 11 min", `LANE_STUCK_TOLD fix-b ${LEAD}`]);
+  expect(out.filter((l) => l.startsWith("LANE_WATCH_WARN")).length).toBe(1);
 });
 
 test("a lane that already reported a question or blocker, or is paused, is not told: it already named what it waits on", async () => {
