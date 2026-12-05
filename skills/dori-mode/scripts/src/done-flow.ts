@@ -1,6 +1,7 @@
 import { paneActivity } from "./aoe.ts";
 import { autoturnTick } from "./autoturn.ts";
 import { laneDeathTick, laneSuspendTick } from "./lane-death.ts";
+import { stuckTick } from "./lane-stuck.ts";
 import { leadDownTick } from "./lead-down.ts";
 import { limitResumeTick } from "./lead-limit.ts";
 import { missedAnswersTick } from "./missed-answers.ts";
@@ -110,6 +111,7 @@ export const watchTick = async (given: FlowDeps): Promise<string[]> => {
     out.push(...(await missedAnswersTick(deps).catch((e: unknown) => [`LANE_WATCH_WARN missed answer check: ${String(e).slice(0, 200)}`])));
     out.push(...(await leadDownTick(deps).catch((e: unknown) => [`LANE_WATCH_WARN lead down check: ${String(e).slice(0, 200)}`])));
     out.push(...(await laneDeathTick(deps).catch((e: unknown) => [`LANE_WATCH_WARN lane death check: ${String(e).slice(0, 200)}`])));
+    out.push(...(await stuckTick(deps).catch((e: unknown) => [`LANE_WATCH_WARN stuck check: ${String(e).slice(0, 200)}`])));
     out.push(...(await laneSuspendTick(deps).catch((e: unknown) => [`LANE_WATCH_WARN lane suspend check: ${String(e).slice(0, 200)}`])));
     out.push(...(await limitResumeTick(deps).catch((e: unknown) => [`LANE_WATCH_WARN limit resume check: ${String(e).slice(0, 200)}`])));
   }

@@ -201,7 +201,7 @@ export const pauseLane = (deps: FlowDeps, given: Lane, reason: string): Promise<
   const lane = (await deps.registry.read(given.key)) ?? given, from = statusOf(lane); // the record now, under the lane's lock: a revive's new pane (#535)
   if (from !== "working" && from !== "not-done") throw new LaneStateError(`lane ${lane.key} is ${from}; only a working or not-done lane can be paused`);
   const goal = await goalLine(deps, lane, "pause");
-  await deps.registry.write(withStatus(lane, "paused", `PAUSED: ${reason}`, iso(deps.clock), { pausedFrom: from, pausedGoal: goal?.changed || undefined }));
+  await deps.registry.write(withStatus(lane, "paused", `PAUSED: ${reason}`, iso(deps.clock), { pausedFrom: from, pausedGoal: goal?.changed || undefined, blockedSince: undefined, blockedAlerted: undefined }));
   return [`LANE_PAUSED ${lane.key} (was ${from}) ${reason}`, ...(goal ? [goal.line] : [])];
 });
 
