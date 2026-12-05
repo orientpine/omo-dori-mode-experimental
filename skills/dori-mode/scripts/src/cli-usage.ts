@@ -97,7 +97,7 @@ const USAGE_START = `dori <command> [options]
                                        marks the thread done; paths, commit hashes, backticks or report heads are refused
                                        (SUMMARY_REFUSED, exit 2). Without it the close posts nothing in the thread
   object-done <key> --reason TEXT [--reason TEXT ...]
-  pause  <key> <reason>                park a lane that waits on a human: no freshness nudge or post or DEAD_PANE
+  pause  <key> <reason>                park a lane that waits on a human: no freshness nudge or post, STUCK or DEAD_PANE
                                        for it, and a done claim does not close it; the reason goes in its history.
                                        With aoe it first pauses the omo goal of the lane's session (/goal pause, read back:
                                        GOAL_PAUSED or GOAL_SKIPPED); PAUSE_UNVERIFIED, exit 3, lane unchanged, if not confirmed

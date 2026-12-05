@@ -101,6 +101,9 @@ export type Lane = {
   readonly direction?: { readonly at: string; readonly text: string; readonly next?: string | undefined } | undefined;
   // the lane's sessions start without config launchEnv (dori launch|adopt --use-gpu, dori set-gpu): launch and restart
   readonly useGpu?: boolean;
+  // a pane standing in blocked or error (lane-stuck.ts): when dori watch first saw that stall, and whether the lead was told
+  readonly blockedSince?: number | undefined;
+  readonly blockedAlerted?: boolean | undefined;
   // the last omo auto-turn pause dori watch reported (since: its first engine-turn-limit entry) and when it lifted one
   readonly autoturn?: AutoturnMark;
   // lane caps of this lane over the config's (dori launch --wall-minutes/--token-limit/--cost-limit, dori caps), extra files
