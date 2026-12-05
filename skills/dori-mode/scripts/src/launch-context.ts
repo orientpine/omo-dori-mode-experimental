@@ -1,5 +1,5 @@
 import type { FlowDeps } from "./done-flow.ts";
-import { headingAt } from "./directives.ts";
+import { headingAt } from "./brief-text.ts";
 import { Lessons } from "./lessons.ts";
 
 // The lessons (src/lessons.ts, dori lesson add / close --lesson): up to 4 current global rules the lead set for every lane

@@ -1,4 +1,4 @@
-import { leadText } from "./directives.ts";
+import { leadText } from "./brief-text.ts";
 import type { Lane } from "./registry.ts";
 
 // dori launch --thread new: the open work threads a new lane's work may continue, so related lanes stay in one thread.

@@ -141,7 +141,6 @@ Every key is optional; the full list with defaults and what reads each one is in
 | `leadPane` | the tmux name of this Dori's lead | Where lane reports, nudges and update alerts go |
 | `ignorePanes` | the other Dori's lead (and its `aoe_term_*`) and any session no lane owns | Sessions the sweeps leave alone |
 | `defaultCwd` | this Dori's working directory | Where lanes start; also how `instances` recognises this Dori's directory |
-| `directives.local` | `~/Documents/<dori>/directives.json`, or empty | The host's own directive ledger: the owner's directives for this host and its repos, with links to his messages; `dori launch` reads it with the fork's `references/directives.json` (see SKILL.md). Never commit it to the fork |
 | `launchEnv` | `{"CUDA_VISIBLE_DEVICES": ""}` on a host whose GPU trains, else `{}` | Variables every lane session starts with: the GPU hidden from lanes and all they start; a lane launched with `--use-gpu` (or `dori set-gpu <key> on`) starts without them |
 | `watchLog`, `scorecard.lanesLog` | this Dori's lanes log | Sweep lines, update results, the nudges |
 | `scorecard.leadSessions` | this Dori's folder under `~/.omo/agent/sessions/` | Its files are filtered by the lead's session ids in `<stateDir>/handover/*.json` (`from.session` and `to.session`, including the persisted current lead); no known ids: the whole folder. |

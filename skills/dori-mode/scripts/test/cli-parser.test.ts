@@ -151,8 +151,7 @@ test("thread open with a bare --session is refused before the thread is opened o
   try {
     const http = join(state.dir, "http.json");
     const config = join(state.dir, "config.json");
-    writeFileSync(join(state.dir, "ledger.json"), JSON.stringify({ entries: [] }));
-    writeFileSync(config, JSON.stringify({ stateDir: state.dir, defaultCwd: state.dir, directives: { common: join(state.dir, "ledger.json"), local: "" } }));
+    writeFileSync(config, JSON.stringify({ stateDir: state.dir, defaultCwd: state.dir }));
     const r = await run(viaEnvFile(["env", `DORI_CONFIG=${config}`, `DORI_STATE_DIR=${state.dir}`, `DORI_ENV_FILE=${join(state.dir, "missing.env")}`, `DORI_DISCORD_STATE_DIR=${join(state.dir, "cards")}`, "DORI_DISCORD_TOKEN=fake", "DORI_DISCORD_CHANNEL=200000000000000002", `DORI_TEST_HTTP=${http}`,
       process.execPath, "--preload", join(import.meta.dir, "discord-cli-fake.ts"), cli, "thread", "open", "fix login", "--first", "Start here", "--session"]), { timeoutMs: 20_000 });
     expect({ code: r.code, err: r.err, out: r.out, requested: existsSync(http) }).toEqual({ code: 1, err: "--session needs a value", out: "", requested: false });
@@ -192,8 +191,7 @@ test("thread open with a bare --file is refused before the thread is opened, pos
   try {
     const http = join(state.dir, "http.json");
     const config = join(state.dir, "config.json");
-    writeFileSync(join(state.dir, "ledger.json"), JSON.stringify({ entries: [] }));
-    writeFileSync(config, JSON.stringify({ stateDir: state.dir, defaultCwd: state.dir, directives: { common: join(state.dir, "ledger.json"), local: "" } }));
+    writeFileSync(config, JSON.stringify({ stateDir: state.dir, defaultCwd: state.dir }));
     const r = await run(viaEnvFile(["env", `DORI_CONFIG=${config}`, `DORI_STATE_DIR=${state.dir}`, `DORI_ENV_FILE=${join(state.dir, "missing.env")}`, `DORI_DISCORD_STATE_DIR=${join(state.dir, "cards")}`, "DORI_DISCORD_TOKEN=fake", "DORI_DISCORD_CHANNEL=200000000000000002", `DORI_TEST_HTTP=${http}`,
       process.execPath, "--preload", join(import.meta.dir, "discord-cli-fake.ts"), cli, "thread", "open", "fix", "--first", "hi", "--file"]), { timeoutMs: 20_000 });
     expect({ code: r.code, err: r.err, requested: existsSync(http), mapped: existsSync(join(state.dir, "cards", "threads.json")) }).toEqual({ code: 1, err: "--file needs a value", requested: false, mapped: false });
