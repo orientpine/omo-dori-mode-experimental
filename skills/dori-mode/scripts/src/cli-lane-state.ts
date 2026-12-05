@@ -2,12 +2,18 @@ import { Checkpoints } from "./checkpoints.ts";
 import { laneLimits } from "./supervision.ts";
 import { appendRollover, outcomeLine, pendingStuck, readRollovers } from "./rollover-outcomes.ts";
 import { claimDone, closeLane, closeLessons, GoalUnverifiedError, objectDone, pauseLane, resumeLane, typeIntoPane } from "./done-flow.ts";
-import { plainSummaryProblem } from "./close-summary.ts";
 import { gateMissing } from "./merge-gate.ts";
 import { realClock } from "./run.ts";
 import type { Command } from "./cli-context.ts";
 import { die } from "./cli-context.ts";
 import { warnClaimSkills } from "./skill-check.ts";
+
+// --summary and --post-summary are still taken, so an older claim or close command keeps working, but the close posts
+// nothing in the lane's thread (owner Q749): one line on stderr says so.
+const warnSummaryIgnored = (context: Parameters<Command>[0], key: string): void => {
+  const given = ["summary", "post-summary"].filter((f) => context.flags.values[f] !== undefined);
+  if (given.length) console.error(`SUMMARY_IGNORED ${key}: ${given.map((f) => `--${f}`).join(" and ")} is no longer used; the close posts nothing in the thread (owner Q749). If the owner should know something, post it yourself with dori thread reply`);
+};
 
 const typeCommand: Command = async (context) => {
   const { key, opt, need, deps } = context;
@@ -24,17 +30,14 @@ const typeCommand: Command = async (context) => {
 };
 
 const claimDoneCommand: Command = async (context) => {
-  const { lane, key, deps, opt, postable, config, flags, evidence, postedId } = context;
+  const { lane, key, deps, opt, flags, evidence, postedId } = context;
   const l = await lane(key);
   const ungated = await gateMissing(deps, l.done);
   if (ungated.length) die(ungated.join("\n"), 5);
-  const summary = opt("summary");
-  if (summary !== undefined) postable(summary, `claim-done --summary ${l.key}`);
-  const bad = summary === undefined ? undefined : plainSummaryProblem(summary, config.discord.locale, config.discord.ownerSpeech);
-  if (bad) die(`SUMMARY_REFUSED ${l.key}: ${bad}; write it for the owner in plain words`, 2);
+  warnSummaryIgnored(context, l.key);
   const outcome = opt("rollover-outcome");
   if (flags.values["rollover-unresolved"] && outcome === undefined) die("--rollover-unresolved goes with --rollover-outcome \"<one line>\"", 2);
-  const claimed = await claimDone(deps, l, evidence(), summary, { posted: postedId(), postSummary: Boolean(flags.values["post-summary"]), ...(outcome !== undefined ? { rolloverOutcome: { line: outcome, resolved: !flags.values["rollover-unresolved"] } } : {}) });
+  const claimed = await claimDone(deps, l, evidence(), { posted: postedId(), ...(outcome !== undefined ? { rolloverOutcome: { line: outcome, resolved: !flags.values["rollover-unresolved"] } } : {}) });
   if (claimed.startsWith("ROLLOVER_OUTCOME_MISSING ")) die(claimed, 2);
   await warnClaimSkills(deps, l);
   console.log(claimed);
@@ -75,19 +78,16 @@ const resumeCommand: Command = async (context) => {
 };
 
 const closeCommand: Command = async (context) => {
-  const { opt, postable, key, config, lane, flags, evidences, deps, postedId } = context;
-  const summary = opt("summary");
-  if (summary !== undefined) postable(summary, `close --summary ${key ?? ""}`);
-  const bad = summary === undefined ? undefined : plainSummaryProblem(summary, config.discord.locale, config.discord.ownerSpeech);
-  if (bad) die(`SUMMARY_REFUSED ${key ?? ""}: ${bad}; write it for the owner in plain words`, 2);
+  const { opt, key, config, lane, flags, evidences, deps, postedId } = context;
   const target = await lane(key ?? die("close needs a lane key"));
+  warnSummaryIgnored(context, target.key);
   // --lesson, any number of times: kept after a successful close, each with the --evidence in its place, one --evidence
   // for all, or the Done line; never blocks the close. Evidence that pairs with no lesson is refused before anything.
   const paired = closeLessons(((flags.values.lesson as string[] | undefined) ?? []).map((t) => t.trim()), evidences(), target.done);
   const lessons = typeof paired === "string" ? die(`LESSON_EVIDENCE_MISMATCH ${target.key}: ${paired}; nothing was closed`, 2) : paired;
   const note = opt("note") ?? "closed by the lead";
   // --force cuts a lane still in its turn; without it the close waits for the turn to end (CLOSE_WAITING_LANE past the bound)
-  const r = await closeLane(deps, target, note, summary, postedId(), lessons, { force: Boolean(flags.values.force) });
+  const r = await closeLane(deps, target, note, postedId(), lessons, { force: Boolean(flags.values.force) });
   for (const line of r.lines) console.log(line);
   // a lane moved for being stuck that closes without its outcome line: the lead's note stands in, counted unknown (the
   // owner may have dropped or changed the work), so the historical outcome is not lost

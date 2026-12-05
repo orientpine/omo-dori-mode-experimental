@@ -40,14 +40,14 @@ test("the lane footer puts scratch checkouts in the lane's own folder, not /tmp,
 test("close names a scratch folder the lane left, with its size, and keeps it", async () => {
   mkdirSync(join(scratch(), "clone"), { recursive: true });
   writeFileSync(join(scratch(), "clone", "big"), Buffer.alloc(3 * 1024 * 1024));
-  const r = await closeLane(at(), lane, "manual", "Done.");
+  const r = await closeLane(at(), lane, "manual");
   expect(r.closed).toBe(true);
   expect(r.lines).toContainEqual(expect.stringMatching(new RegExp(`^DORI_SCRATCH_LEFT demo-lane 3\\.0M ${scratch()}`)));
   expect(Bun.file(join(scratch(), "clone", "big")).size).toBe(3 * 1024 * 1024);
 });
 
 test("close says nothing about scratch when the lane removed its folder", async () => {
-  const r = await closeLane(at(), lane, "manual", "Done.");
+  const r = await closeLane(at(), lane, "manual");
   expect(r.closed).toBe(true);
   expect(r.lines.filter((l) => l.startsWith("DORI_SCRATCH_LEFT"))).toEqual([]);
 });
@@ -55,7 +55,7 @@ test("close says nothing about scratch when the lane removed its folder", async 
 test("the watch's automatic close names a scratch folder the lane left, before LANE_CLOSED, and keeps it", async () => {
   mkdirSync(scratch(), { recursive: true });
   writeFileSync(join(scratch(), "a"), "x".repeat(2048));
-  await claimDone(at(), lane, "merged acme/app#1", "Done.");
+  await claimDone(at(), lane, "merged acme/app#1");
   await watchTick(at(T0 + 60_000));
   const settled = await watchTick(at(T0 + 6 * 60_000));
   const left = settled.findIndex((l) => l.startsWith("DORI_SCRATCH_LEFT demo-lane 2.0K "));

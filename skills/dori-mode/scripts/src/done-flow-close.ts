@@ -8,7 +8,6 @@ import { hasThread, type Lane, sessionOf, statusOf, withStatus } from "./registr
 import { iso, runtimesOf } from "./run.ts";
 import { closeSession } from "./sessions.ts";
 import { omoPane } from "./panes.ts";
-import { ownerSummary } from "./close-summary.ts";
 import { CostRecordBusy, laneSessionUsage, Supervision } from "./supervision.ts";
 import { Lessons, type LessonInput } from "./lessons.ts";
 import { postCloseThread } from "./done-flow-close-thread.ts";
@@ -16,11 +15,8 @@ import { scratchLeft } from "./scratch.ts";
 import { withLaneLifecycle } from "./lane-lifecycle.ts";
 import { CLOSE_QUIET_MS, CLOSE_WAIT_MS, laneRest, waitLaneRest } from "./close-wait.ts";
 
-// note goes into the lane's record. A lane with a work thread posts its own summary for the owner (summary, else the
-// claim's; close-summary.ts) there before the thread is marked done and archived; without one nothing is posted
-// (CLOSE_SUMMARY_NONE). A summary not fit for the owner is CLOSE_SUMMARY_REFUSED, a post that did not go out is
-// CLOSE_SUMMARY_NOT_SENT, and either way nothing is changed and the lane stays open. When the lane's result is already in the thread (posted, else the claim's
-// posted) and no summary is given here, none is posted: CLOSE_SUMMARY_SKIPPED, and the thread is marked as usual.
+// note goes into the lane's record. The close posts nothing in the lane's work thread; it marks it done and archives it
+// (owner Q749, done-flow-close-thread.ts). posted (else the claim's): the lane's result post there, kept in the receipt.
 // dori close --lesson TEXT, given any number of times: each lesson is one record (src/lessons.ts keeps one evidence per
 // rule), so the n-th --evidence goes with the n-th --lesson; one --evidence serves them all, none means the Done line. Any
 // other count cannot be paired and comes back as the reason, for the close to refuse before it does anything.
@@ -43,7 +39,7 @@ export const closeLessons = (rules: readonly string[], evidence: readonly string
 // lastWaitMs: the bound of that last wait (CLOSE_WAIT_MS).
 export type CloseOptions = { readonly force?: boolean; readonly waitMs?: number; readonly quietMs?: number; readonly lastWaitMs?: number };
 
-export const closeLane = async (deps: FlowDeps, given: Lane, note: string, summary?: string, posted?: string, lessons: readonly Pick<LessonInput, "rule" | "evidence">[] = [], opts: CloseOptions = {}): Promise<{ readonly closed: boolean; readonly lines: string[] }> => {
+export const closeLane = async (deps: FlowDeps, given: Lane, note: string, posted?: string, lessons: readonly Pick<LessonInput, "rule" | "evidence">[] = [], opts: CloseOptions = {}): Promise<{ readonly closed: boolean; readonly lines: string[] }> => {
   const exists = deps.exists ?? existsSync;
   const before = await verifyDone(deps, given);
   if (!before.checks) return { closed: false, lines: before.lines };
@@ -63,22 +59,11 @@ export const closeLane = async (deps: FlowDeps, given: Lane, note: string, summa
       lines.push(`CLOSE_WAITED ${lane.key} ${Math.round(rest.waitedMs / 1000)} s: ${rest.why}`);
     }
   }
-  let threadText = "";
-  const already = summary?.trim() || !hasThread(lane) ? undefined : (posted ?? lane.claim?.posted);
-  if (already) lines.push(`CLOSE_SUMMARY_SKIPPED ${lane.key}: its result is already in the thread (${already}); no second post`);
-  else if (hasThread(lane)) {
-    const s = ownerSummary(deps.config.discord, summary ?? lane.claim?.summary);
-    if (s.why) return { closed: false, lines: [...lines, `CLOSE_SUMMARY_REFUSED ${lane.key}: ${s.why}`] };
-    if (s.text) {
-      threadText = s.text;
-      lines.push(`CLOSE_SUMMARY ${lane.key} from the lane`);
-    } else lines.push(`CLOSE_SUMMARY_NONE ${lane.key}: the lane gave no summary; nothing posted in the thread`);
-  }
+  const already = hasThread(lane) ? (posted ?? lane.claim?.posted) : undefined;
   const cleanup: string[] = [];
   const warnings: string[] = [];
-  // A thread another open lane or an open question card still uses stays as it is: this lane's result is posted as a
-  // reply, and the thread is not marked done, renamed or archived. The last lane to close it marks it done. Read under the
-  // lock right before the post: a lane that opened on the thread while the close waited holds it too (review 4 of #542).
+  // A thread another open lane or an open question card still uses stays as it is: the thread is not marked done,
+  // renamed or archived. The last lane to close it marks it done. Read under the lock right before the mark: a lane that opened on the thread while the close waited holds it too (review 4 of #542).
   let holders: string[] = [];
   let standing = false;
   const readHolders = async (): Promise<void> => {
@@ -164,21 +149,17 @@ export const closeLane = async (deps: FlowDeps, given: Lane, note: string, summa
       outcome = { closed: false, lines: waiting(before) };
       return true;
     }
-    // the summary and its dedupe were made for lane.thread: the record is read again right before the post, and a dori
-    // set-thread since (while the summary was written, during a wait, across a revive's retry) refuses the close rather than
-    // post in the old thread and record the new one (reviews 5 and 9 of #542). set-thread takes no lane lock: one in the
-    // moment between this read and the post is not caught (docs/follow-ups.md).
+    // the close was given lane.thread: the record is read again right before the thread is marked, and a dori set-thread
+    // since (during a wait, across a revive's retry) refuses the close rather than mark the old thread and record the new
+    // one (reviews 5 and 9 of #542). set-thread takes no lane lock: one in the moment between this read and the mark is
+    // not caught (docs/follow-ups.md).
     const now = await deps.registry.read(lane.key);
     if (now && now.thread !== lane.thread) {
       outcome = { closed: false, lines: [...lines, `CLOSE_THREAD_CHANGED ${lane.key}: its thread moved from ${lane.thread} to ${now.thread} while the close ran; nothing was posted or closed. Close it again`] };
       return true;
     }
     await readHolders();
-    const notSent = await postCloseThread(deps, lane, already, threadText, holders, cleanup, warnings);
-    if (notSent !== undefined) {
-      outcome = { closed: false, lines: [...lines, ...warnings, `CLOSE_SUMMARY_NOT_SENT ${lane.key} ${lane.thread}: ${notSent.slice(0, 200)}`] };
-      return true;
-    }
+    await postCloseThread(deps, lane, already, holders, cleanup, warnings);
     // the lane's cost, recorded once (src/supervision.ts close), after every point that can still refuse the close: a
     // refused close leaves the lane working, and its later close takes the reading then. A reading or hook that fails is
     // printed and never keeps a verified lane open.

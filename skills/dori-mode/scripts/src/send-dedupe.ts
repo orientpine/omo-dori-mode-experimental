@@ -225,8 +225,6 @@ export const notePosted = (dir: string, place: string, id: string, opts: { reado
 
 // a repeat is not posted; the CLI exits SEND_DUPLICATE_EXIT so a caller cannot read it as a new post
 export const SEND_DUPLICATE_EXIT = 3;
-// a hook command (dori thread reply) that posted nothing because the text is already there: not a failure to retry
-export const isRepeat = (r: { readonly code: number; readonly out: string }): boolean => r.code === SEND_DUPLICATE_EXIT && /^SEND_DUPLICATE /m.test(r.out);
 
 const ago = (ms: number): string => {
   const s = Math.round(ms / 1000);

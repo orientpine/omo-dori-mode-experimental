@@ -11,7 +11,6 @@ const T0 = Date.parse("2026-01-01T12:00:00.000Z");
 
 const MIN = 60_000;
 
-const SUMMARY = "The demo page works now. Nothing is left.";
 
 const lane: Lane = { key: "demo-lane", title: "demo", thread: "chat:team/123", pane: "w:p1", brief: "/briefs/demo.md", done: "merged acme/app#1; closed acme/app#2", cwd: "/repo", openedAt: new Date(T0 - 60 * MIN).toISOString() };
 
@@ -52,7 +51,7 @@ test("a lane with no worktree of its own and unpushed commits in its cwd is not 
 test("a lane with a clean worktree of its own is not held by changes in the human's checkout", async () => {
   world.dirtyIn = { "/repo": " M notes.md" };
   world.aheadIn = { "/repo": "3" };
-  await claimDone(at(T0), lane, "merged acme/app#1 abc123", SUMMARY);
+  await claimDone(at(T0), lane, "merged acme/app#1 abc123");
   const lines = await watchTick(at(T0 + 6 * MIN));
   expect(lines.at(-1)).toStartWith("LANE_CLOSED demo-lane ");
 });
@@ -60,7 +59,7 @@ test("a lane with a clean worktree of its own is not held by changes in the huma
 test("a cwd that is no git checkout raises no objection of its own", async () => {
   world.inGit = false;
   const noGitDir = (ms: number) => ({ ...at(ms), exists: (p: string) => !p.endsWith("/.git") });
-  await claimDone(noGitDir(T0), lane, "merged acme/app#1 abc123", SUMMARY);
+  await claimDone(noGitDir(T0), lane, "merged acme/app#1 abc123");
   const lines = await watchTick(noGitDir(T0 + 6 * MIN));
   expect(lines.at(-1)).toStartWith("LANE_CLOSED demo-lane ");
 });
