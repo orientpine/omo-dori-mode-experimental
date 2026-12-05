@@ -1,6 +1,10 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+
 import { afterEach, beforeEach, expect, test } from "bun:test";
 
 import { type FlowDeps, watchTick } from "../src/done-flow.ts";
+import { stuckTick } from "../src/lane-stuck.ts";
 import type { Lane } from "../src/registry.ts";
 import { Reports } from "../src/reports.ts";
 import { terminal } from "./fake-hc.ts";
@@ -85,6 +89,51 @@ test("an hc lane whose agent reports error or blocked is told from its own statu
   expect(await stuck(T0 + 73 * MIN)).toEqual(["LANE_STUCK fix-a hc:t1 blocked for 11 min", `LANE_STUCK_TOLD fix-a ${LEAD}`]);
   expect(typedInto(LEAD)).toEqual(["[STUCK fix-a] hc:t1 has been error for 11 min and needs a person", "[STUCK fix-a] hc:t1 has been blocked for 11 min and needs a person"]);
   expect(world.calls.filter((c) => c[0] === "hc" && c.includes("send"))).toEqual([]);
+});
+
+test("review 1: a lane paused after the watch listed it is not told, and two watches at once tell a stall once", async () => {
+  await at(T0).registry.write(lane());
+  aoe("error", "Error: 529 overloaded\n❯ ");
+  expect(await stuck(T0)).toEqual([]);
+  // the watch listed the lane while it worked; dori pause parked it before the alert
+  const listed = (await at(T0).registry.read("fix-a")) as Lane;
+  await at(T0).registry.write({ ...listed, status: "paused", blockedSince: undefined, blockedAlerted: undefined });
+  const stale = (ms: number): FlowDeps => {
+    const d = at(ms);
+    return { ...d, registry: Object.assign(Object.create(Object.getPrototypeOf(d.registry)), d.registry, { open: async () => [listed] }) };
+  };
+  expect(await stuckTick(stale(T0 + 11 * MIN))).toEqual([]);
+  expect(await at(T0).registry.read("fix-a")).toMatchObject({ status: "paused" });
+  expect((await at(T0).registry.read("fix-a"))?.blockedAlerted).toBeUndefined();
+  expect((await at(T0).registry.read("fix-a"))?.blockedSince).toBeUndefined();
+  // back to work and still in error: two watches on the same tick tell it once
+  await at(T0).registry.write({ ...listed, blockedSince: T0 });
+  const both = (await Promise.all([stuckTick(at(T0 + 12 * MIN)), stuckTick(at(T0 + 12 * MIN))])).flat();
+  expect(both.filter((l) => l.startsWith("LANE_STUCK "))).toEqual([`LANE_STUCK fix-a ${PANE} error for 12 min`]);
+  expect(typedInto(LEAD)).toHaveLength(1);
+});
+
+test("review 1: an agent that is not omo is watched too, from its runtime's status word", async () => {
+  await at(T0).registry.write(lane({ pane: "hc:t1" }));
+  world.terminals = { t1: terminal({ status: { state: "blocked", app: "claude" } }) };
+  const claude = (ms: number): FlowDeps => depsFor(world, fakeClock(ms), state.dir, { leadPane: LEAD, nudgeAfterMin: 10, agentCommand: ["claude", "{prompt}"] });
+  expect((await watchTick(claude(T0))).filter((l) => l.startsWith("LANE_STUCK"))).toEqual([]);
+  expect((await watchTick(claude(T0 + 11 * MIN))).filter((l) => l.startsWith("LANE_STUCK"))).toEqual(["LANE_STUCK fix-a hc:t1 blocked for 11 min", `LANE_STUCK_TOLD fix-a ${LEAD}`]);
+});
+
+test("review 1: a report journal that cannot be read is warned once and does not stop the other lanes", async () => {
+  await at(T0).registry.write(lane({ reportProtocol: "jsonl-v1" }));
+  await at(T0).registry.write(lane({ key: "fix-b", pane: "hc:t1" }));
+  const journal = new Reports(state.dir).path("fix-a");
+  mkdirSync(dirname(journal), { recursive: true });
+  writeFileSync(journal, "not json\n");
+  aoe("error", "Error: 529 overloaded\n❯ ");
+  world.terminals = { t1: terminal({ status: { state: "error", app: "omo" } }) };
+  expect(await stuckTick(at(T0))).toEqual([]);
+  const out = await stuckTick(at(T0 + 11 * MIN));
+  expect(out.filter((l) => l.startsWith("LANE_STUCK "))).toEqual([`LANE_STUCK fix-a ${PANE} error for 11 min`, "LANE_STUCK fix-b hc:t1 error for 11 min"]);
+  expect(out.filter((l) => l.startsWith("LANE_WATCH_WARN"))).toHaveLength(1);
+  expect(await stuckTick(at(T0 + 12 * MIN))).toEqual([]);
 });
 
 test("a lane that already reported a question or blocker, or is paused, is not told: it already named what it waits on", async () => {

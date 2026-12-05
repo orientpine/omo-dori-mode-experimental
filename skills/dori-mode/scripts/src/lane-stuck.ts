@@ -1,8 +1,9 @@
 import { paneActivity } from "./aoe.ts";
 import type { FlowDeps } from "./done-flow.ts";
 import { isHerdrPane, paneRef, paneRuntime } from "./herdr.ts";
+import { withLaneLifecycle } from "./lane-lifecycle.ts";
 import { submitToPane } from "./panes.ts";
-import { statusOf } from "./registry.ts";
+import { type Lane, statusOf } from "./registry.ts";
 import { Reports } from "./reports.ts";
 import type { AgentStatus } from "./runtime/types.ts";
 
@@ -23,26 +24,42 @@ export const stuckTick = async (deps: FlowDeps): Promise<string[]> => {
   const activity = await paneActivity(deps.run, lanes.map((l) => l.pane ?? ""));
   const now = deps.clock.now();
   const out: string[] = [];
-  for (const lane of lanes) {
-    const act = activity.get(lane.pane ?? "");
-    const word = await reported(deps, lane.pane ?? "");
+  // read only when a stall is due: a journal that cannot be read is warned once and counts as no named wait (review 1)
+  const saidWait = (lane: Lane): boolean => {
+    if (lane.reportProtocol !== "jsonl-v1") return false;
+    try {
+      return new Reports(stateDir).read(lane.key)?.state === "blocked";
+    } catch (e) {
+      out.push(`LANE_WATCH_WARN stuck check ${lane.key}: report journal unreadable, told as a lane that named no wait: ${String(e).slice(0, 160)}`);
+      return false;
+    }
+  };
+  for (const listed of lanes) {
+    const pane = listed.pane ?? "";
+    const act = activity.get(pane);
+    const word = await reported(deps, pane);
     if (act === undefined && word === undefined) continue;
     const st = word === "blocked" || act === "waiting" || act === "question" ? "blocked" : word === "error" || act === "error" ? "error" : undefined;
-    const said = lane.reportProtocol === "jsonl-v1" && new Reports(stateDir).read(lane.key)?.state === "blocked";
-    if (!st || said) {
-      if (lane.blockedSince !== undefined) await deps.registry.patch(lane.key, { blockedSince: undefined, blockedAlerted: undefined });
-      continue;
-    }
-    if (lane.blockedSince === undefined) {
-      await deps.registry.patch(lane.key, { blockedSince: now });
-      continue;
-    }
-    const min = Math.floor((now - lane.blockedSince) / 60_000);
-    if (lane.blockedAlerted || min < deps.config.nudgeAfterMin) continue;
-    await deps.registry.patch(lane.key, { blockedAlerted: true });
-    out.push(`LANE_STUCK ${lane.key} ${lane.pane} ${st} for ${min} min`);
-    const sent = lead ? await submitToPane(deps.run, deps.clock, deps.config, lead, `[STUCK ${lane.key}] ${lane.pane} has been ${st} for ${min} min and needs a person`) : { status: "NOT_SUBMITTED", reason: "no leadPane" };
-    out.push(sent.status === "SUBMITTED" ? `LANE_STUCK_TOLD ${lane.key} ${lead}` : `LANE_STUCK_NOT_TOLD ${lane.key}: ${sent.reason}`);
+    // the marks change on the record as it is now, under the lane's lock: a pause, a close or another watch since the
+    // listing wins, so a stall is told once and never for a lane parked meanwhile (review 1)
+    const due = await withLaneLifecycle(deps, listed.key, async (): Promise<number | undefined> => {
+      const lane = await deps.registry.read(listed.key);
+      if (!lane || lane.pane !== pane || (statusOf(lane) !== "working" && statusOf(lane) !== "not-done")) return undefined;
+      const clear = async () => {
+        if (lane.blockedSince !== undefined) await deps.registry.patch(lane.key, { blockedSince: undefined, blockedAlerted: undefined });
+      };
+      if (!st) return clear().then(() => undefined);
+      if (lane.blockedSince === undefined) return deps.registry.patch(lane.key, { blockedSince: now }).then(() => undefined);
+      const min = Math.floor((now - lane.blockedSince) / 60_000);
+      if (lane.blockedAlerted || min < deps.config.nudgeAfterMin) return undefined;
+      if (saidWait(lane)) return clear().then(() => undefined);
+      await deps.registry.patch(lane.key, { blockedAlerted: true });
+      return min;
+    });
+    if (due === undefined) continue;
+    out.push(`LANE_STUCK ${listed.key} ${pane} ${st} for ${due} min`);
+    const sent = lead ? await submitToPane(deps.run, deps.clock, deps.config, lead, `[STUCK ${listed.key}] ${pane} has been ${st} for ${due} min and needs a person`) : { status: "NOT_SUBMITTED", reason: "no leadPane" };
+    out.push(sent.status === "SUBMITTED" ? `LANE_STUCK_TOLD ${listed.key} ${lead}` : `LANE_STUCK_NOT_TOLD ${listed.key}: ${sent.reason}`);
   }
   return out;
 };
