@@ -1,7 +1,7 @@
 // "words" marks status as [working] / [waiting] / [done] / [standing]; "emoji" uses 🔄 / 🔔 / ✅ / 📌 (and ⏳ / ✅ in progress text).
 export type StatusStyle = "words" | "emoji";
 
-// The speech this Dori uses with its owner in his channel and threads, which a lane's summary for him has to match (the
+// The speech this Dori uses with its owner in his channel and threads, which what it posts for him has to match (the
 // lanes write to the lead politely; 2026-10-20 a lane's ~요 summary went out under ZzangDori's name, owner "가끔 이렇게 너
 // 말투 달라지는 거니? 왜 달라지는 거야?"). "" follows discord.locale: Korean is casual (반말), any other locale is not checked.
 export type OwnerSpeech = "" | "casual" | "polite";
@@ -10,8 +10,8 @@ export const ownerSpeechOf = (locale: string, speech: OwnerSpeech = ""): OwnerSp
 
 // Words the Discord helpers write: thread status words, question-card labels, and how answer times are shown.
 // autoUnEye: the listener takes its eyes reaction off the owner's earlier messages once its bot writes in that channel.
-// freshness posts nothing in the owner's thread on its own; a silent lane is the lead's to retell. A close posts the
-// lane's summary for the owner (close-summary.ts), not fixed words. laneStartText is the first message
+// freshness posts nothing in the owner's thread on its own; a silent lane is the lead's to retell. A close posts
+// nothing there either; it only marks the thread done (owner Q749). laneStartText is the first message
 // dori launch posts in a discord:<id> work thread that has none ({title}, {goal}, {brief}, {done}, {key}, {pane}; a line
 // whose placeholder is empty is left out).
 // leadRunawayText / leadPausedText follow the LEAD_RUNAWAY / LEAD_AUTOTURN_PAUSED head dori watch posts to the pair channel

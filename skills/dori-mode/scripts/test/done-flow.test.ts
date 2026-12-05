@@ -11,7 +11,6 @@ const T0 = Date.parse("2026-01-01T12:00:00.000Z");
 
 const MIN = 60_000;
 
-const SUMMARY = "The demo page works now. Nothing is left.";
 
 const lane: Lane = { key: "demo-lane", title: "demo", thread: "chat:team/123", pane: "w:p1", brief: "/briefs/demo.md", done: "merged acme/app#1; closed acme/app#2", cwd: "/repo", openedAt: new Date(T0 - 60 * MIN).toISOString() };
 
@@ -37,17 +36,17 @@ test("an objection inside the window keeps the lane open and the lane hears why"
   expect(sent(world).some((t) => t.startsWith("[LEAD] not done: changelog entry missing"))).toBe(true);
 });
 
-test("five quiet minutes after a claim the lane is closed, its thread marked done and its worktree removed", async () => {
-  await claimDone(at(T0), lane, "merged acme/app#1 abc123", SUMMARY);
+test("five quiet minutes after a claim the lane is closed with nothing posted in its thread and its worktree removed", async () => {
+  await claimDone(at(T0), lane, "merged acme/app#1 abc123");
   expect(await watchTick(at(T0 + 4 * MIN))).toEqual(["LANE_DONE_CLAIMED demo-lane w:p1 merged acme/app#1 abc123"]);
   expect(closedVia()).toHaveLength(0);
   const lines = await watchTick(at(T0 + 5 * MIN + 1));
-  expect(lines).toEqual(["CLOSE_SUMMARY demo-lane from the lane", "COST demo-lane tokens=unknown costUsd=unknown", expect.stringMatching(/^LANE_CLOSED demo-lane /)]);
+  // a chat: thread has no done mark without a post, so the close only warns (owner Q749: the close posts nothing)
+  expect(lines).toEqual(["COST demo-lane tokens=unknown costUsd=unknown", "THREAD_DONE_WARN demo-lane chat:team/123: nothing posted and no Discord token to mark the thread done without a post; mark it by hand", expect.stringMatching(/^LANE_CLOSED demo-lane /)]);
   // the lane's pane is all its tab holds, so the tab closes (aoe.ts closeAoeSession for a herdr pane)
   expect(closedVia()).toEqual([["herdr", "tab", "close", "w:t-p1"]]);
-  // the owner's thread gets the lane's summary for him; the claim's evidence stays in the lane's record
-  expect(world.calls).toContainEqual(["notify", "chat:team/123", SUMMARY]);
-  expect(world.calls.some((c) => c[0] === "notify" && c[2]?.includes("abc123"))).toBe(false);
+  // nothing goes to the owner's thread: the threadDone hook would post a text; the claim's evidence stays in the lane's record
+  expect(world.calls.some((c) => c[0] === "notify")).toBe(false);
   expect(world.calls).toContainEqual(["git", "-C", "/repo", "worktree", "remove", WT]);
   const after = await at(T0).registry.read("demo-lane");
   expect(after && statusOf(after)).toBe("closed");
@@ -67,7 +66,7 @@ test("a lane moved for being stuck claims done only with its one outcome line, w
   expect(statusOf((await at(T0).registry.read("demo-lane")) ?? lane)).not.toBe("done-claimed");
   expect(readRollovers(state.dir).filter((e) => e.kind === "outcome")).toEqual([]);
   // When it claims with the line
-  const out = await claimDone(at(T0), lane, "merged acme/app#1", undefined, { rolloverOutcome: { line: "split the review fix\ninto two PRs", resolved: true } });
+  const out = await claimDone(at(T0), lane, "merged acme/app#1", { rolloverOutcome: { line: "split the review fix\ninto two PRs", resolved: true } });
   // Then the claim stands and the line names that rollover, on one line
   expect(out).toContain("LANE_DONE_CLAIMED demo-lane");
   expect(out).toContain("ROLLOVER_OUTCOME demo-lane resolved (rollover 2026-01-01T11:30:00.000Z): split the review fix into two PRs");
@@ -78,7 +77,7 @@ test("a lane moved for being stuck claims done only with its one outcome line, w
 
 test("a lane whose move did not solve it says so; a lane never moved for being stuck is not asked", async () => {
   stuckMove("demo-lane", "2026-01-01T11:30:00.000Z");
-  await claimDone(at(T0), lane, "merged acme/app#1", undefined, { rolloverOutcome: { line: "same block; scoped the PR down instead", resolved: false } });
+  await claimDone(at(T0), lane, "merged acme/app#1", { rolloverOutcome: { line: "same block; scoped the PR down instead", resolved: false } });
   expect(readRollovers(state.dir).find((e) => e.kind === "outcome")).toMatchObject({ resolved: false, line: "same block; scoped the PR down instead" });
   // a rung 3 move (or none) asks nothing
   const other: Lane = { ...lane, key: "other-lane", pane: "w:p2" };
@@ -91,7 +90,7 @@ test("only the move that started the current session is asked about: an earlier 
   // Given two stuck moves, the newer one answered: a claim again is not asked about the older one
   stuckMove("demo-lane", "2026-01-01T11:00:00.000Z");
   stuckMove("demo-lane", "2026-01-01T11:30:00.000Z");
-  await claimDone(at(T0), lane, "merged acme/app#1", undefined, { rolloverOutcome: { line: "second session split the PR", resolved: true } });
+  await claimDone(at(T0), lane, "merged acme/app#1", { rolloverOutcome: { line: "second session split the PR", resolved: true } });
   expect(readRollovers(state.dir).filter((e) => e.kind === "outcome").map((e) => e.kind === "outcome" && e.rolloverAt)).toEqual(["2026-01-01T11:30:00.000Z"]);
   expect(await claimDone(at(T0 + MIN), lane, "merged acme/app#1")).toStartWith("LANE_DONE_CLAIMED demo-lane");
   // Given a stuck move followed by a context move: the claim is not asked and the stuck move gets no credit
@@ -131,7 +130,7 @@ test("a Done signal that does not read back live becomes the objection", async (
 });
 
 test("a watcher restarted inside the window keeps the original deadline and announces the claim once", async () => {
-  await claimDone(at(T0), lane, "merged acme/app#1", SUMMARY);
+  await claimDone(at(T0), lane, "merged acme/app#1");
   const first = await watchTick(at(T0 + 2 * MIN));
   const afterRestart = await watchTick(at(T0 + 3 * MIN));
   const settled = await watchTick(at(T0 + 6 * MIN));

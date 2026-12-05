@@ -83,19 +83,16 @@ const USAGE_START = `dori <command> [options]
                                        print the lane's caps (supervision.defaults, then supervision.lanes.<key>, then its own);
                                        with flags, set its own (none: off). At a cap freshness tells the lead once (LANE_CAP);
                                        the lane is never stopped or told
-  claim-done [<key>] --evidence TEXT [--summary TEXT] [--posted ID|LINK] [--post-summary] [--rollover-outcome TEXT [--rollover-unresolved]]
+  claim-done [<key>] --evidence TEXT [--posted ID|LINK] [--rollover-outcome TEXT [--rollover-unresolved]]
                                        key defaults to the lane registered for this pane (its own session: $HC_TERMINAL_ID,
-                                       else $HERDR_PANE_ID, else its tmux session); --summary: 2 to 5 plain lines for the owner's thread in his language.
-                                       The result reaches the thread once: when this lane's session posted in its work thread
-                                       (dori send, dori thread) in the last 30 minutes, or --posted names that message, it is
-                                       the result (RESULT_ALREADY_POSTED) and the close posts no summary; --post-summary: that
-                                       post was not the result, post the summary anyway. A lane moved to a new session at
+                                       else $HERDR_PANE_ID, else its tmux session). The close posts nothing in the work thread
+                                       (owner Q749; an old --summary or --post-summary is SUMMARY_IGNORED): what the owner
+                                       should know the lane posts there itself with dori thread reply. Its post there in the
+                                       last 30 minutes, or the message --posted names, is kept as the claim's result post.
+                                       A lane moved to a new session at
                                        rung 4 of the stuck ladder gives --rollover-outcome: one line on what it did
                                        differently after the move (--rollover-unresolved: the move did not solve it); without
                                        it the claim is ROLLOVER_OUTCOME_MISSING, exit 2, nothing recorded
-                                       (what changed, what is left, when it reaches where it is used), posted before the close
-                                       marks the thread done; paths, commit hashes, backticks or report heads are refused
-                                       (SUMMARY_REFUSED, exit 2). Without it the close posts nothing in the thread
   object-done <key> --reason TEXT [--reason TEXT ...]
   pause  <key> <reason>                park a lane that waits on a human: no freshness nudge or post, STUCK or DEAD_PANE
                                        for it, and a done claim does not close it; the reason goes in its history.

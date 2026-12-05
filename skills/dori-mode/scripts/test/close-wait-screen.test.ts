@@ -41,7 +41,7 @@ test.each([
 ])("a lane %s at omo's idle input box with child-task rows under it closes at once", async (_how, l) => {
   world.screens[lane.pane!] = CHILDREN;
   await deps().registry.write(l);
-  const r = await closeLane(deps(), l, "closed by the lead", undefined, undefined, [], { waitMs: 300, lastWaitMs: 300, quietMs: 200 });
+  const r = await closeLane(deps(), l, "closed by the lead", undefined, [], { waitMs: 300, lastWaitMs: 300, quietMs: 200 });
   expect(r.lines.at(-1)).toMatch(/^CLOSED talk-lane /);
   expect(r.closed).toBe(true);
 });
@@ -63,7 +63,7 @@ test("a set-thread during the first busy wait refuses the close: the new thread 
     }
     return d.run(argv, opts);
   };
-  const r = await closeLane({ ...d, run, postInThread: async () => {}, markThreadDone: async (thread) => void marked.push(thread) }, l, "closed by the lead", undefined, "posted the result", [], { waitMs: 3_000, lastWaitMs: 300, quietMs: 200 });
+  const r = await closeLane({ ...d, run, postInThread: async () => {}, markThreadDone: async (thread) => void marked.push(thread) }, l, "closed by the lead", "posted the result", [], { waitMs: 3_000, lastWaitMs: 300, quietMs: 200 });
   expect(moved).toBe(true);
   expect(r.closed).toBe(false);
   expect(r.lines.at(-1)).toMatch(/^CLOSE_THREAD_CHANGED talk-lane: /);
@@ -91,7 +91,7 @@ test.each([
   };
   const l = { ...lane, pane, session: undefined };
   await d.registry.write(l);
-  const r = await closeLane({ ...d, run }, l, "closed by the lead", undefined, undefined, [], { waitMs: 300, lastWaitMs: 300, quietMs: 200 });
+  const r = await closeLane({ ...d, run }, l, "closed by the lead", undefined, [], { waitMs: 300, lastWaitMs: 300, quietMs: 200 });
   expect(r.lines.at(-1)).toMatch(closes ? /^CLOSED talk-lane / : /^CLOSE_WAITING_LANE talk-lane: /);
   expect(r.closed).toBe(closes);
 });

@@ -70,23 +70,23 @@ test("a turn begun during the Done check under the lock is not cut: CLOSE_WAITIN
     if (argv[0] === "gh" && argv.includes("2")) appendFileSync(log, toolUse);
     return d.run(argv, opts);
   };
-  const r = await closeLane({ ...d, run, registry, postInThread: async (_thread, text) => void posts.push(text), markThreadDone: async () => {} }, lane, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, lastWaitMs: 300 });
+  const r = await closeLane({ ...d, run, registry, postInThread: async (_thread, text) => void posts.push(text), markThreadDone: async () => {} }, lane, "closed by the lead", undefined, [], { quietMs: QUIET, lastWaitMs: 300 });
   expect(r.closed).toBe(false);
   expect(r.lines.at(-1)).toMatch(/^CLOSE_WAITING_LANE talk-lane: its last tool call has not been answered yet; nothing was closed/);
   expect(posts).toEqual([]);
   expect(closedVia()).toHaveLength(0);
 });
 
-test("a lane that joins the thread while the close waits keeps the thread open: the summary is a reply, the thread not marked done", async () => {
+test("a lane that joins the thread while the close waits keeps the thread open: nothing posted, the thread not marked done", async () => {
   const posts: string[] = [];
   let marked = 0;
   const d = deps();
   // the close's last wait reads the record first: another lane opens on the same thread right then
   const registry = onRead(d, 0, () => d.registry.write({ ...lane, key: "other-lane", pane: "w:p9", session: undefined }));
-  const r = await closeLane({ ...d, registry, postInThread: async (_thread, text) => void posts.push(text), markThreadDone: async () => void marked++ }, lane, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, lastWaitMs: 300 });
+  const r = await closeLane({ ...d, registry, postInThread: async (_thread, text) => void posts.push(text), markThreadDone: async () => void marked++ }, lane, "closed by the lead", undefined, [], { quietMs: QUIET, lastWaitMs: 300 });
   expect(r.closed).toBe(true);
   expect(marked).toBe(0);
-  expect(posts).toEqual(["talk: Done: merged."]);
+  expect(posts).toEqual([]);
 });
 
 test("a thread changed while the close waits refuses the close: nothing posted in either thread, nothing closed", async () => {
@@ -94,7 +94,7 @@ test("a thread changed while the close waits refuses the close: nothing posted i
   const d = deps();
   // the record is read before the last wait, then under the lock: the thread changes between the two
   const registry = onRead(d, 1, () => d.registry.write({ ...lane, thread: "discord:1566844859174756999" }));
-  const r = await closeLane({ ...d, registry, postInThread: async (_thread, text) => void posts.push(text), markThreadDone: async () => {} }, lane, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, lastWaitMs: 300 });
+  const r = await closeLane({ ...d, registry, postInThread: async (_thread, text) => void posts.push(text), markThreadDone: async () => {} }, lane, "closed by the lead", undefined, [], { quietMs: QUIET, lastWaitMs: 300 });
   expect(r.closed).toBe(false);
   expect(r.lines.at(-1)).toMatch(/^CLOSE_THREAD_CHANGED talk-lane: /);
   expect(posts).toEqual([]);
@@ -106,7 +106,7 @@ test.each([["while the summary is written", false], ["alongside a revive's move"
   const d = deps();
   // the summary was made for the old thread; the close's last wait reads the record first, and the thread changed by then
   const registry = onRead(d, 0, () => d.registry.write({ ...lane, thread: "discord:1566844859174756999", ...(moved ? { pane: "w:p2" } : {}) }));
-  const r = await closeLane({ ...d, registry, postInThread: async (_thread, text) => void posts.push(text), markThreadDone: async () => {} }, lane, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, lastWaitMs: 300 });
+  const r = await closeLane({ ...d, registry, postInThread: async (_thread, text) => void posts.push(text), markThreadDone: async () => {} }, lane, "closed by the lead", undefined, [], { quietMs: QUIET, lastWaitMs: 300 });
   expect(r.lines.at(-1)).toMatch(/^CLOSE_THREAD_CHANGED talk-lane: /);
   expect(posts).toEqual([]);
   expect(closedVia()).toHaveLength(0);
@@ -117,7 +117,7 @@ test("a lane a revive moved is closed at its new pane first, before the old pane
   const session = "1c5d0a3f-2222-4333-8444-a55566667777";
   writeFileSync(join(sessionDirFor(join(state.dir, "sessions"), "/repo"), `2026-01-01T11-30-00-000Z_${session}.jsonl`), `${JSON.stringify({ type: "session", id: session })}\n${oldAnswer()}`);
   const registry = onRead(d, 0, () => d.registry.write({ ...lane, thread: "none", pane: "w:p2", session }));
-  const r = await closeLane({ ...d, registry }, { ...lane, thread: "none" }, "closed by the lead", undefined, undefined, [], { quietMs: QUIET, lastWaitMs: 300 });
+  const r = await closeLane({ ...d, registry }, { ...lane, thread: "none" }, "closed by the lead", undefined, [], { quietMs: QUIET, lastWaitMs: 300 });
   expect(r.closed).toBe(true);
   const at = (p: (c: readonly string[]) => boolean) => world.calls.findIndex(p);
   const revived = at((c) => c[0] === "herdr" && c.includes("close") && c.some((a) => a.endsWith("p2")));
@@ -131,7 +131,7 @@ test("a conversation the screen alone shows (/new) is closed only after its scre
   world.screens[lane.pane!] = BUSY;
   const quiet = 1_500;
   const waiting = logLine(/CLOSE_WAIT_LANE talk-lane/);
-  const closing = closeLane({ ...deps(), postInThread: async () => {}, markThreadDone: async () => {} }, lane, "closed by the lead", "Done: merged.", undefined, [], { quietMs: quiet, waitMs: 30_000, lastWaitMs: 30_000 });
+  const closing = closeLane({ ...deps(), postInThread: async () => {}, markThreadDone: async () => {} }, lane, "closed by the lead", undefined, [], { quietMs: quiet, waitMs: 30_000, lastWaitMs: 30_000 });
   await waiting;
   const idle = logLine(/CLOSE_WAIT_QUIET talk-lane/);
   world.screens[lane.pane!] = IDLE;
@@ -155,7 +155,7 @@ test("a conversation the screen alone shows that goes idle just before the bound
   world.screens[lane.pane!] = BUSY;
   const waiting = logLine(/CLOSE_WAIT_LANE talk-lane/);
   // the bound (2 s) comes before the screen has been idle for the quiet time (4 s)
-  const closing = closeLane({ ...deps(), postInThread: async () => {}, markThreadDone: async () => {} }, lane, "closed by the lead", "Done: merged.", undefined, [], { quietMs: 4_000, waitMs: 2_000, lastWaitMs: 500 });
+  const closing = closeLane({ ...deps(), postInThread: async () => {}, markThreadDone: async () => {} }, lane, "closed by the lead", undefined, [], { quietMs: 4_000, waitMs: 2_000, lastWaitMs: 500 });
   await waiting;
   const idle = logLine(/CLOSE_WAIT_QUIET talk-lane/);
   world.screens[lane.pane!] = IDLE;
@@ -188,7 +188,7 @@ test.each([
   const d = deps();
   const l: Lane = { ...lane, pane, ...(noLog ? { session: undefined } : {}) };
   await d.registry.write(l);
-  const r = await closeLane({ ...d, run: run(d), postInThread: async () => {}, markThreadDone: async () => {} }, l, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, waitMs: 300, lastWaitMs: 300 });
+  const r = await closeLane({ ...d, run: run(d), postInThread: async () => {}, markThreadDone: async () => {} }, l, "closed by the lead", undefined, [], { quietMs: QUIET, waitMs: 300, lastWaitMs: 300 });
   expect(r.closed).toBe(false);
   expect(r.lines.at(-1)).toMatch(/^CLOSE_WAITING_LANE talk-lane: /);
   expect(world.calls.filter((c) => c.includes("close") || c.includes("kill-session"))).toHaveLength(0);
@@ -202,7 +202,7 @@ test("a wait cut short by a revive still checks Done again on the retry, even if
   // the last wait's first read: the lane starts a tool call, so that wait really waits
   const registry = onRead(d, 0, () => appendFileSync(log, toolUse));
   const waiting = logLine(/CLOSE_WAIT_LANE talk-lane/);
-  const closing = closeLane({ ...d, registry, postInThread: async (_thread, text) => void posts.push(text), markThreadDone: async () => {} }, lane, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, lastWaitMs: 30_000 });
+  const closing = closeLane({ ...d, registry, postInThread: async (_thread, text) => void posts.push(text), markThreadDone: async () => {} }, lane, "closed by the lead", undefined, [], { quietMs: QUIET, lastWaitMs: 30_000 });
   await waiting;
   // during that wait the PR is reopened and a revive moves the lane; then the old turn ends
   world.prState = "OPEN";
@@ -236,7 +236,7 @@ test("the watcher's last wait is as short as its first: a turn begun after the f
 });
 
 test("the watcher leaves a close refused for a changed thread to its next pass: its claim stands, no objection", async () => {
-  await claimDone(deps(), lane, "merged acme/app#1", "Merged.");
+  await claimDone(deps(), lane, "merged acme/app#1");
   await watchTick(deps(T0 + 60_000));
   const d = deps(T0 + 6 * 60_000);
   let gh = 0;

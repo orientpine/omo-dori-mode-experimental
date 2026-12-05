@@ -130,15 +130,13 @@ for (const thread of ["discord:", "none", ""]) {
   });
 }
 
-test("close with a thread runs the threadDone hook and warns nothing", async () => {
-  const deps = at(T0);
-  const envs: unknown[] = [];
-  const r = await closeLane({ ...deps, run: (argv, opts) => (argv[0] === "notify" && envs.push(opts?.env), deps.run(argv, opts)) }, lane, "manual", "SSO is on the login page now.");
-  // the thread gets the summary for the owner, not the lead's note
-  expect(hookCalls()).toEqual([["notify", THREAD, "SSO is on the login page now."]]);
-  // the closing lane is still open while its hook runs; dori thread done must not count it as another user of the thread
-  expect(envs).toEqual([{ DORI_CLOSING_LANE: "demo-lane" }]);
+test("close with a thread posts nothing through the threadDone hook: without a Discord token it warns the thread is not marked", async () => {
+  const r = await closeLane(at(T0), lane, "manual");
+  // the hook posts a text, and the close posts nothing in the thread (owner Q749)
+  expect(hookCalls()).toEqual([]);
+  expect(r.closed).toBe(true);
   expect(r.lines.some((l) => l.startsWith("THREAD_MISSING"))).toBe(false);
+  expect(r.lines).toContain(`THREAD_DONE_WARN demo-lane ${THREAD}: nothing posted and no Discord token to mark the thread done without a post; mark it by hand`);
 });
 
 test("the claim-done auto close also prints THREAD_MISSING for a lane with an empty thread", async () => {

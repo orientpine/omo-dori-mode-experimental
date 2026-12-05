@@ -29,18 +29,16 @@ export const USAGE_MIDDLE = `  review <owner/repo#N> [--dir CHECKOUT] [--model M
   worklog close <id> --result TEXT     close the item with what came of it; a note or Next line that reads as a promise
     [--ack-promise]                    (after, will, 뒤, 약속, ...) prints WORKLOG_CLOSE_PROMISE and refuses without --ack-promise
   worklog list [--open]                items as JSON; <stateDir>/worklog.md holds the same for reading
-  close  <key> [--note TEXT] [--summary TEXT] [--posted ID|LINK] [--lesson TEXT [--evidence PATH]]... [--force]
+  close  <key> [--note TEXT] [--posted ID|LINK] [--lesson TEXT [--evidence PATH]]... [--force]
                                        close now (Done signals must read back live); a lane still in its turn (writing its
                                        last answer, a tool call running) is waited for, up to 2 min (CLOSE_WAITED), and one
                                        still busy then is CLOSE_WAITING_LANE, exit 2, nothing changed; --force cuts it off.
-                                       A lane with a work thread first posts
-                                       its own summary for the owner there (--summary, else the claim's; none posts nothing,
-                                       CLOSE_SUMMARY_NONE): one not fit for him is CLOSE_SUMMARY_REFUSED, a post that failed is
-                                       CLOSE_SUMMARY_NOT_SENT, exit 2 and nothing changed. Then a discord:<id> thread is set
-                                       done and archived when DORI_DISCORD_TOKEN is set; a thread another open lane or an
-                                       open card uses only gets the summary posted. With the result already in the thread
-                                       (the claim's RESULT_ALREADY_POSTED, or --posted for one the lead relayed) and no
-                                       --summary, nothing is posted: CLOSE_SUMMARY_SKIPPED. A lane moved for being stuck that
+                                       The close posts nothing in the lane's work thread (owner Q749;
+                                       an old --summary is SUMMARY_IGNORED): a discord:<id> thread is set done and archived
+                                       when DORI_DISCORD_TOKEN is set; a thread another open lane or an open card uses is
+                                       left as it is. --posted names the lane's result post there, kept in the receipt.
+                                       If the owner should know something, the lane or the lead posts it with dori thread
+                                       reply. A lane moved for being stuck that
                                        closes with no outcome line gets the --note as one, counted unknown (ROLLOVER_OUTCOME)
   watch                                long-running: emits LANE_* lines every 30 s
   update [--pull] [--dry-run]           apply changed scripts to configured services and report unset new config keys

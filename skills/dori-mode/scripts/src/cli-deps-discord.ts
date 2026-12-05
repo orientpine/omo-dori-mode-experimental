@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { currentTmuxSession } from "./aoe.ts";
 import { configPath, envFilePath } from "./config.ts";
 import { recordThreadPost } from "./done-flow.ts";
-import { ownerSpeechProblem } from "./close-summary.ts";
+import { ownerSpeechProblem } from "./owner-speech.ts";
 import { koreanOwnerProblem, textRefusal, textWarning } from "./owner-text-warning.ts";
 import { bareThreadName } from "./messenger/discord-thread.ts";
 import { statusOf } from "./registry.ts";
@@ -80,7 +80,7 @@ export const makeDiscordDeps = (cli: Pick<Cli, "deps" | "config">) => {
     const c = await dc.call<{ type?: number; parent_id?: string | null }>("GET", `/channels/${id}`).catch(() => undefined);
     return !c || c.type === 1 || (channel !== "" && c.parent_id === channel);
   };
-  // What dori send, thread and ask post for the owner is in the speech this Dori uses with him (close-summary.ts
+  // What dori send, thread and ask post for the owner is in the speech this Dori uses with him (owner-speech.ts
   // ownerSpeechProblem), refused before anything is sent; the place is looked up only for a text that fails. Prose with
   // no Hangul is refused too (korean-discord: a warning 2026-11-17..2026-12-01 KST with no false alarm, judged on
   // 2026-12-01 06:31 KST by lane ledger-checks-promote and confirmed by the lead; refused from this merge on). A UTC time without KST is not checked (its warning was removed,

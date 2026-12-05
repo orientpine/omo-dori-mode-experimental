@@ -71,7 +71,7 @@ Everything lives in `~/.dori/config.json`, and every field is optional. The ones
 | `discord.statusStyle` | `"words"` (default) or `"emoji"` for Discord status marks |
 | `discord.autoUnEye` | `true` (default): `dori inbound discord` removes its eyes reaction from the owner's earlier messages once the bot writes in that channel or thread; `false` leaves it on |
 | `discord.callNames` | `[]` (default). The names the owner calls this Dori by, e.g. `["짱돌", "짱도리", "ZzangDori"]`. If the owner posts in the pair channel without one of these names, without mentioning this Dori's bot or role, and without replying to its post, this Dori loses its eyes on that message as soon as another Dori replies to it or links it. Empty: those eyes stay until this Dori writes there |
-| `dori close` summary | `freshness` posts nothing in the owner's thread on its own. A close posts the lane's own summary for the owner (`claim-done --summary`) before it marks the thread done; without one it posts nothing |
+| `dori close` posts | `freshness` posts nothing in the owner's thread on its own, and neither does a close: it only marks the thread done (owner Q749). What the owner should know, the lane or the lead posts there itself |
 
 The rest (timings, thresholds, heavy-slot count) has sensible defaults. The full table is in [`references/scripts.md`](skills/dori-mode/references/scripts.md). `DORI_CONFIG`, `DORI_STATE_DIR` and `DORI_LEAD_PANE` override the file.
 

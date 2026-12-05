@@ -56,7 +56,7 @@ export const migrateOldKeys = (input: Raw): { readonly raw: Raw; readonly warnin
   drop("handover", "laneRepeats", "the stuck ladder, dori tree, challenge, fork-explore, research and intent-check were removed (owner Q740)");
   for (const key of ["prompt", "title", "model", "services", "timers", "verifyMin", "cwd", "watchers", "readyMin", "laneContextPct", "laneCompactions", "laneAgeH", "laneAfterCompactK", "leadContextPct", "leadCompactions", "leadAgeH", "leadAfterCompactK", "autoRolloverLanes", "autoRolloverLead", "autoRetryMin", "autoWaitMin", "trainingTags", "trainingWatch", "supplementRounds", "proposalText", "statsPeers"]) drop("handover", key, "lead and lane rollover was removed (owner Q740)");
   for (const key of ["auditAfterMin", "auditWindowH", "auditLeadH", "auditSummaryAt"]) drop("handover", key, "the rollover audit was removed (owner Q740)");
-  drop("discord", "doneText", "a close posts the lane's own summary for the owner (dori claim-done --summary), and nothing without one");
+  drop("discord", "doneText", "a close posts nothing in the lane's thread; it only marks it done (owner Q749)");
   // owner 2026-11-04 "이거 뭐야? 시간도 안맞고 말이야 도움도 안돼": freshness posts nothing in the owner's thread on its own
   for (const key of ["quietText", "postRawReports"]) drop("discord", key, "dori freshness posts nothing in the owner's thread on its own; a silent lane's last report goes to the lead, who tells the owner in one plain line if he needs it");
   for (const key of ["reportText", "frozenText", "sizeText"]) drop("handover", key, "lead and lane rollover was removed (owner Q740)");

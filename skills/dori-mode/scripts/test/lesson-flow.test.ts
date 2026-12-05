@@ -21,7 +21,7 @@ afterEach(() => state.done());
 
 test("a successful close keeps the lesson for the lane's repo", async () => {
   const deps = depsFor(newWorld(), fakeClock(T0), state.dir);
-  const r = await closeLane(deps, lane, "verified", undefined, undefined, [lesson]);
+  const r = await closeLane(deps, lane, "verified", undefined, [lesson]);
   expect(r.closed).toBe(true);
   const kept = new Lessons(state.dir).read().lessons;
   expect(kept.map(({ rule, evidence, lane: key, cwd, outcome }) => ({ rule, evidence, lane: key, cwd, outcome }))).toEqual([{ ...lesson, lane: lane.key, cwd: "/repo", outcome: "pending" }]);
@@ -31,7 +31,7 @@ test("a successful close keeps the lesson for the lane's repo", async () => {
 test("a refused close keeps no lesson", async () => {
   const world = newWorld();
   world.prState = "OPEN";
-  const r = await closeLane(depsFor(world, fakeClock(T0), state.dir), lane, "not ready", undefined, undefined, [lesson, { rule: "Second", evidence: "/e" }]);
+  const r = await closeLane(depsFor(world, fakeClock(T0), state.dir), lane, "not ready", undefined, [lesson, { rule: "Second", evidence: "/e" }]);
   expect(r.closed).toBe(false);
   expect(new Lessons(state.dir).read().lessons).toEqual([]);
 });
@@ -39,7 +39,7 @@ test("a refused close keeps no lesson", async () => {
 test("a lesson that cannot be kept is a warning and the close still happens", async () => {
   const deps = depsFor(newWorld(), fakeClock(T0), state.dir);
   mkdirSync(join(state.dir, "lessons.jsonl"));
-  const r = await closeLane(deps, lane, "verified", undefined, undefined, [lesson]);
+  const r = await closeLane(deps, lane, "verified", undefined, [lesson]);
   expect(r.closed).toBe(true);
   expect((await deps.registry.read(lane.key))?.status).toBe("closed");
   expect(r.lines.some((l) => l.startsWith(`LESSON_WARNING ${lane.key}: `))).toBe(true);
@@ -54,7 +54,7 @@ test("a close without --lesson leaves the journal alone", async () => {
 
 test("a close with two lessons keeps both, in order, each with its LESSON line", async () => {
   const deps = depsFor(newWorld(), fakeClock(T0), state.dir);
-  const r = await closeLane(deps, lane, "verified", undefined, undefined, [lesson, { rule: "Read the pane before typing", evidence: "/evidence/pane.txt" }]);
+  const r = await closeLane(deps, lane, "verified", undefined, [lesson, { rule: "Read the pane before typing", evidence: "/evidence/pane.txt" }]);
   expect(r.closed).toBe(true);
   const kept = new Lessons(state.dir).read().lessons;
   expect(kept.map((l) => [l.rule, l.evidence]).sort()).toEqual([["Read the pane before typing", "/evidence/pane.txt"], [lesson.rule, lesson.evidence]]);
@@ -62,7 +62,7 @@ test("a close with two lessons keeps both, in order, each with its LESSON line",
 });
 
 test("one lesson that cannot be kept does not cost the others", async () => {
-  const r = await closeLane(depsFor(newWorld(), fakeClock(T0), state.dir), lane, "verified", undefined, undefined, [{ rule: "", evidence: "/e" }, lesson]);
+  const r = await closeLane(depsFor(newWorld(), fakeClock(T0), state.dir), lane, "verified", undefined, [{ rule: "", evidence: "/e" }, lesson]);
   expect(r.closed).toBe(true);
   expect(r.lines.filter((l) => l.startsWith(`LESSON_WARNING ${lane.key}: `)).length).toBe(1);
   expect(new Lessons(state.dir).read().lessons.map((l) => l.rule)).toEqual([lesson.rule]);

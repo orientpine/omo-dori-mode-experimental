@@ -67,7 +67,7 @@ export class GoalUnverifiedError extends Error {}
 // thread) and the close posted the claim's summary there too, the same result twice within a minute (owner 2026-10-21
 // 07:19 KST "지금 왜 두번씩 답변하는지"; 11 lanes on 2026-10-20, e.g. jev-recall-filter and cyto-ocr-merge). So dori send and
 // dori thread record what a lane's own session posts in its work thread, and the newest such post made up to
-// RESULT_POST_MS before the claim is taken as the result: the close then posts no summary.
+// RESULT_POST_MS before the claim is taken as the result, kept as the claim's posted.
 export const RESULT_POST_MS = 30 * 60_000;
 const KEEP_POSTS = 5;
 const POST_TEXT = 120;
@@ -87,7 +87,7 @@ const resultPost = (lane: Lane, now: number): ThreadPost | undefined => lane.thr
 
 // rolloverOutcome: a lane moved to a new session for being stuck (rung 4) says in one line what it did differently after
 // the move; resolved false when the move did not solve it (the lane is done another way)
-export type ClaimOptions = { readonly posted?: string | undefined; readonly postSummary?: boolean; readonly rolloverOutcome?: { readonly line: string; readonly resolved: boolean } };
+export type ClaimOptions = { readonly posted?: string | undefined; readonly rolloverOutcome?: { readonly line: string; readonly resolved: boolean } };
 
 // The outcome of the lane's stuck rollover, kept in the rollover log next to it once the claim is recorded:
 // ROLLOVER_OUTCOME_MISSING when the lane owes one and gave none (nothing is recorded), else what the claim output adds.
@@ -105,17 +105,16 @@ const claimOutcome = (deps: FlowDeps, lane: Lane, at: string, given: ClaimOption
   };
 };
 
-// summary: what the owner's thread gets when the lane closes (dori claim-done --summary), kept with the claim; posted: the
-// lane's result already in its thread (opts.posted, else its own post there in the last RESULT_POST_MS), so the close posts
-// no summary; opts.postSummary: that post was not the result, post the summary anyway
-export const claimDone = (deps: FlowDeps, given: Lane, evidence: string, summary?: string, opts: ClaimOptions = {}): Promise<string> => withLaneLifecycle(deps, given.key, async () => {
+// posted: the lane's result already in its thread (opts.posted, else its own post there in the last RESULT_POST_MS), kept
+// with the claim; the close posts nothing in the thread either way (owner Q749)
+export const claimDone = (deps: FlowDeps, given: Lane, evidence: string, opts: ClaimOptions = {}): Promise<string> => withLaneLifecycle(deps, given.key, async () => {
   const lane = (await deps.registry.read(given.key)) ?? given, at = iso(deps.clock); // the record now, under the lane's lock
-  const posted = opts.postSummary || !hasThread(lane) ? undefined : (opts.posted ?? resultPost(lane, deps.clock.now())?.id);
-  const claim = { at, evidence, emitted: false, ...(summary?.trim() ? { summary: summary.trim() } : {}), ...(posted ? { posted } : {}) };
+  const posted = hasThread(lane) ? (opts.posted ?? resultPost(lane, deps.clock.now())?.id) : undefined;
+  const claim = { at, evidence, emitted: false, ...(posted ? { posted } : {}) };
   const outcome = claimOutcome(deps, lane, at, opts.rolloverOutcome);
   if (outcome.missing) return outcome.missing;
   const scratch = scratchLeft(lane.key);
-  const postedLine = `${posted ? `\nRESULT_ALREADY_POSTED ${lane.key} ${posted}: the close posts no summary in the thread (the lane's result is there); --post-summary posts it anyway` : ""}${scratch ? `\n${scratch}` : ""}`;
+  const postedLine = scratch ? `\n${scratch}` : "";
   // A paused lane waits on a human, so its claim is recorded and announced but never closes it on a timer.
   if (statusOf(lane) === "paused") {
     await deps.registry.write({ ...lane, claim, history: [...(lane.history ?? []), { at, status: "paused", note: `done claimed while paused: ${evidence}` }] });

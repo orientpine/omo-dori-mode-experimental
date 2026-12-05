@@ -60,7 +60,7 @@ afterEach(() => state.done());
 
 test("a close while the lane's turn runs waits for its answer and closes the lane after it", async () => {
   const waiting = logLine(/CLOSE_WAIT_LANE talk-lane/);
-  const closing = closeLane(deps(), lane, "closed by the lead", undefined, undefined, [], { quietMs: QUIET });
+  const closing = closeLane(deps(), lane, "closed by the lead", undefined, [], { quietMs: QUIET });
   await waiting;
   expect(closedVia()).toHaveLength(0);
   appendFileSync(log, answer);
@@ -72,12 +72,12 @@ test("a close while the lane's turn runs waits for its answer and closes the lan
 });
 
 test("a lane still busy at the bound is not closed: CLOSE_WAITING_LANE, nothing changed; --force cuts it", async () => {
-  const r = await closeLane(deps(), lane, "closed by the lead", undefined, undefined, [], { waitMs: 300 });
+  const r = await closeLane(deps(), lane, "closed by the lead", undefined, [], { waitMs: 300 });
   expect(r.closed).toBe(false);
   expect(r.lines.at(-1)).toMatch(/^CLOSE_WAITING_LANE talk-lane: it is writing its answer after \d+ s; nothing was closed\..*--force/);
   expect(closedVia()).toHaveLength(0);
   expect(statusOf((await deps().registry.read(lane.key))!)).toBe("working");
-  const forced = await closeLane(deps(), lane, "closed by the lead", undefined, undefined, [], { force: true });
+  const forced = await closeLane(deps(), lane, "closed by the lead", undefined, [], { force: true });
   expect(forced.closed).toBe(true);
   expect(closedVia()).toHaveLength(1);
 });
@@ -85,7 +85,7 @@ test("a lane still busy at the bound is not closed: CLOSE_WAITING_LANE, nothing 
 test("a follow-up injected right after the answer is a new turn: the close waits for that one too", async () => {
   appendFileSync(log, answer);
   const waiting = logLine(/CLOSE_WAIT_LANE talk-lane/);
-  const closing = closeLane(deps(), lane, "closed by the lead", undefined, undefined, [], { quietMs: 60_000, waitMs: 60_000 });
+  const closing = closeLane(deps(), lane, "closed by the lead", undefined, [], { quietMs: 60_000, waitMs: 60_000 });
   await waiting;
   appendFileSync(log, followUp);
   const busy = logLine(/CLOSE_WAIT_BUSY talk-lane: a follow-up was injected \(senpi.todo-owed\)/);
@@ -99,7 +99,7 @@ test("a follow-up injected right after the answer is a new turn: the close waits
 
 test("a lane whose turn already ended closes at once", async () => {
   appendFileSync(log, oldAnswer());
-  const r = await closeLane(deps(), lane, "closed by the lead", undefined, undefined, [], { waitMs: 60_000 });
+  const r = await closeLane(deps(), lane, "closed by the lead", undefined, [], { waitMs: 60_000 });
   expect(r.closed).toBe(true);
   expect(r.lines.some((l) => l.startsWith("CLOSE_WAITED "))).toBe(false);
 });
@@ -144,7 +144,7 @@ test("a revive that gives the lane a new busy pane while the close runs is waite
     await deps().registry.write({ ...lane, pane: "w:p2", session: revived });
   });
   const waiting = logLine(/CLOSE_WAIT_LANE talk-lane/);
-  const closing = closeLane(d, lane, "closed by the lead", undefined, undefined, [], { quietMs: QUIET });
+  const closing = closeLane(d, lane, "closed by the lead", undefined, [], { quietMs: QUIET });
   await waiting;
   expect(closedVia()).toHaveLength(0);
   appendFileSync(fresh, answer);
@@ -168,7 +168,7 @@ test("a revive that types its prompt while the close waits for the lane's lock i
   });
   await published;
   const waiting = logLine(/CLOSE_WAIT_LANE talk-lane/);
-  const closing = closeLane(d, lane, "closed by the lead", undefined, undefined, [], { quietMs: QUIET });
+  const closing = closeLane(d, lane, "closed by the lead", undefined, [], { quietMs: QUIET });
   await revive;
   await waiting;
   expect(closedVia()).toHaveLength(0);
@@ -184,7 +184,7 @@ test("a lane whose agent moved to another conversation in its pane (/new) is wai
   writeFileSync(nowLog, `${JSON.stringify({ type: "session", id: "2d6e1b40-3333-4444-8555-b66677778888" })}\n`);
   world.screens[lane.pane!] = "⠋ Working... (esc to interrupt)\n────────\n❯ \n────────";
   const waiting = logLine(/CLOSE_WAIT_LANE talk-lane/);
-  const closing = closeLane(deps(), lane, "closed by the lead", undefined, undefined, [], { quietMs: QUIET });
+  const closing = closeLane(deps(), lane, "closed by the lead", undefined, [], { quietMs: QUIET });
   await waiting;
   expect(closedVia()).toHaveLength(0);
   world.screens[lane.pane!] = "────────\n❯ \n────────";
@@ -197,7 +197,7 @@ test("a lane whose agent moved to another conversation in its pane (/new) is wai
 test("a Done line replaced while the close waits is read again: a signal no longer live refuses the close, the new line kept", async () => {
   const d = deps();
   const waiting = logLine(/CLOSE_WAIT_LANE talk-lane/);
-  const closing = closeLane(d, lane, "closed by the lead", undefined, undefined, [], { quietMs: QUIET });
+  const closing = closeLane(d, lane, "closed by the lead", undefined, [], { quietMs: QUIET });
   await waiting;
   const done = "file /definitely/missing/close-wait-REPORT.md";
   await d.registry.write({ ...lane, done });
@@ -217,7 +217,7 @@ test("the usage of a turn the last wait waited for is in the lane's cost", async
   let reads = 0;
   // the last wait reads the record first: a turn that uses 500 tokens runs and ends right then
   const registry = new Proxy(d.registry, { get: (t, p) => p === "read" ? async (key: string) => { if (reads++ === 0) appendFileSync(log, entry({ ...said, usage: { totalTokens: 500 } })); return t.read(key); } : (Reflect.get(t, p) as unknown) instanceof Function ? (Reflect.get(t, p) as (...a: unknown[]) => unknown).bind(t) : Reflect.get(t, p) });
-  const r = await closeLane({ ...d, registry }, lane, "closed by the lead", undefined, undefined, [], { quietMs: QUIET });
+  const r = await closeLane({ ...d, registry }, lane, "closed by the lead", undefined, [], { quietMs: QUIET });
   expect(r.closed).toBe(true);
   expect(r.lines).toContainEqual(expect.stringMatching(/^COST talk-lane tokens=500 /));
 });
@@ -231,7 +231,7 @@ test("a turn begun after the first wait and still running at the last bound refu
   let reads = 0;
   const posts: string[] = [];
   const registry = new Proxy(d.registry, { get: (t, p) => p === "read" ? async (key: string) => { if (reads++ === 0) appendFileSync(log, toolUse); return t.read(key); } : (Reflect.get(t, p) as unknown) instanceof Function ? (Reflect.get(t, p) as (...a: unknown[]) => unknown).bind(t) : Reflect.get(t, p) });
-  const r = await closeLane({ ...d, registry, postInThread: async (_thread, text) => void posts.push(text), markThreadDone: async () => {} }, threaded, "closed by the lead", "Done: merged.", undefined, [], { quietMs: QUIET, lastWaitMs: 300 });
+  const r = await closeLane({ ...d, registry, postInThread: async (_thread, text) => void posts.push(text), markThreadDone: async () => {} }, threaded, "closed by the lead", undefined, [], { quietMs: QUIET, lastWaitMs: 300 });
   expect(r.closed).toBe(false);
   expect(r.lines.at(-1)).toMatch(/^CLOSE_WAITING_LANE talk-lane: its last tool call has not been answered yet after \d+ s; nothing was closed/);
   expect(posts).toEqual([]);

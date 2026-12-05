@@ -15,13 +15,14 @@ setDefaultTimeout(30_000); // load-proof: the CLI tests here start dori send and
 // Owner 2026-10-21 07:19 KST "지금 왜 두번씩 답변하는지": a lane posted its result in the owner's thread itself (dori thread
 // reply / dori send, as its brief asked), then dori close posted the claim's summary there as well, 37 s and 86 s later
 // (jev-recall-filter 1562176450587664625 -> 1562176605869318166, cyto-ocr-merge 1562180973939138774 -> 1562181334640893983).
+// Owner Q749 (2026-12-05) then took the close's post away altogether: the close posts nothing in the thread, and the lane's
+// result post it knows of is kept in the claim and the receipt.
 
 const T0 = Date.parse("2026-10-20T18:51:57.888Z");
 const MIN = 60_000;
 const THREAD_ID = "1561963113488842792";
 const PANE = "aoe_jev-recall-filter_b0928fff";
 const lane: Lane = { key: "jev-recall-filter", title: "JEV로 recall 후보 큰 모델 앞 거르기 시험", thread: `discord:${THREAD_ID}`, pane: PANE, brief: "/b.md", done: "file /etc/hostname", cwd: "/repo", openedAt: new Date(T0 - 60 * MIN).toISOString() };
-const SUMMARY = "큰 모델이 recall 후보를 읽기 전에 JEV로 거르는 걸 질문 53개로 쟀어. 정답 하나도 안 잃는 기준이면 읽을 후보가 60개에서 평균 36개로 줄어.";
 const LANE_POST = "큰 모델이 읽기 전에 JEV로 거르는 거 쟀어(질문 53개). 정답 하나도 안 잃는 기준이면 후보가 60개에서 평균 36개로 줄어.";
 
 let state: ReturnType<typeof withState>;
@@ -59,19 +60,19 @@ const lanePosted = async (ms: number, id = "1562176450587664625") => {
 test("jev-recall-filter replay: the lane posted its result in the shared thread, so the close posts no second copy", async () => {
   await at(T0).registry.write({ ...lane, key: "cyto-ocr-merge", title: "PR #155", pane: "aoe_cyto-ocr-merge_786bc61b" });
   await lanePosted(T0 - 28_000);
-  const claimed = await claimDone(at(T0), await read(), "REPORT JEV_RECALL_FILTER_OK", SUMMARY);
-  expect(claimed.split("\n")).toEqual([`LANE_DONE_CLAIMED ${lane.key} ${PANE} REPORT JEV_RECALL_FILTER_OK`, `RESULT_ALREADY_POSTED ${lane.key} 1562176450587664625: the close posts no summary in the thread (the lane's result is there); --post-summary posts it anyway`]);
+  const claimed = await claimDone(at(T0), await read(), "REPORT JEV_RECALL_FILTER_OK");
+  expect(claimed).toBe(`LANE_DONE_CLAIMED ${lane.key} ${PANE} REPORT JEV_RECALL_FILTER_OK`);
+  expect((await read()).claim?.posted).toBe("1562176450587664625");
   const f = fakeDiscord();
   const r = await closeLane(at(T0 + 10_000, f.close), await read(), "closed by the lead");
   expect(r.closed).toBe(true);
   expect(f.posts()).toEqual([]);
-  expect(r.lines).toContain(`CLOSE_SUMMARY_SKIPPED ${lane.key}: its result is already in the thread (1562176450587664625); no second post`);
-  expect(JSON.stringify((await read()).receipt)).toContain("thread left open: open lane cyto-ocr-merge uses it too; result already posted (1562176450587664625)");
+  expect(JSON.stringify((await read()).receipt)).toContain("thread left open: open lane cyto-ocr-merge uses it too; result already posted (1562176450587664625), nothing posted");
 });
 
 test("cyto-ocr-merge replay: a result sent with dori send into a thread that also holds an open card is not repeated by the close", async () => {
   await lanePosted(T0 - 81_000, "1562180973939138774");
-  await claimDone(at(T0), await read(), "merged #155", SUMMARY);
+  await claimDone(at(T0), await read(), "merged #155");
   const f = fakeDiscord();
   const r = await closeLane(at(T0 + 5_000, { ...f.close, openCards: (ref) => (ref === lane.thread ? ["Q336"] : []) }), await read(), "closed");
   expect(r.closed).toBe(true);
@@ -81,7 +82,7 @@ test("cyto-ocr-merge replay: a result sent with dori send into a thread that als
 
 test("a lane alone in its thread: the close posts nothing more and still marks the thread done and archives it", async () => {
   await lanePosted(T0 - MIN);
-  await claimDone(at(T0), await read(), "ok", SUMMARY);
+  await claimDone(at(T0), await read(), "ok");
   const f = fakeDiscord();
   const r = await closeLane(at(T0 + MIN, f.close), await read(), "closed");
   expect(r.closed).toBe(true);
@@ -92,56 +93,43 @@ test("a lane alone in its thread: the close posts nothing more and still marks t
 
 test("the automatic close five quiet minutes after the claim posts no second copy either", async () => {
   await lanePosted(T0 - MIN);
-  await claimDone(at(T0), await read(), "ok", SUMMARY);
+  await claimDone(at(T0), await read(), "ok");
   const f = fakeDiscord();
   const out = await watchTick(at(T0 + 10 * MIN, f.close));
   expect(out.some((l) => l.startsWith(`LANE_CLOSED ${lane.key} `))).toBe(true);
   expect(f.posts()).toEqual([]);
 });
 
-test("a lane that did not post its result still gets exactly one summary post", async () => {
-  await claimDone(at(T0), await read(), "ok", SUMMARY);
+test("a lane that did not post its result gets nothing posted by the close either; the thread is still marked done", async () => {
+  await claimDone(at(T0), await read(), "ok");
   const f = fakeDiscord();
   expect((await closeLane(at(T0 + MIN, f.close), await read(), "closed")).closed).toBe(true);
-  expect(f.posts()).toEqual([SUMMARY]);
-});
-
-test("a post older than the window (a progress line) does not stand in for the result", async () => {
-  await lanePosted(T0 - RESULT_POST_MS - MIN);
-  expect(await claimDone(at(T0), await read(), "ok", SUMMARY)).not.toContain("RESULT_ALREADY_POSTED");
-  const f = fakeDiscord();
-  await closeLane(at(T0 + MIN, f.close), await read(), "closed");
-  expect(f.posts()).toEqual([SUMMARY]);
-});
-
-test("--post-summary: the lane's last post was not its result, so the close posts the summary once", async () => {
-  await lanePosted(T0 - MIN);
-  expect(await claimDone(at(T0), await read(), "ok", SUMMARY, { postSummary: true })).not.toContain("RESULT_ALREADY_POSTED");
-  const f = fakeDiscord();
-  await closeLane(at(T0 + MIN, f.close), await read(), "closed");
-  expect(f.posts()).toEqual([SUMMARY]);
-});
-
-test("a result the lead relayed: dori close --posted <id> posts no summary; dori claim-done --posted names it too", async () => {
-  await claimDone(at(T0), await read(), "ok", SUMMARY);
-  const f = fakeDiscord();
-  const r = await closeLane(at(T0 + MIN, f.close), await read(), "closed", undefined, "1561966208209915975");
   expect(f.posts()).toEqual([]);
-  expect(r.lines).toContain(`CLOSE_SUMMARY_SKIPPED ${lane.key}: its result is already in the thread (1561966208209915975); no second post`);
+  expect(f.marks()).toEqual(["GET", 'PATCH {"name":"✅ 스파크 GPU 활용 조사"}', 'PATCH {"archived":true}']);
+});
+
+test("a post older than the window (a progress line) is not kept as the claim's result post", async () => {
+  await lanePosted(T0 - RESULT_POST_MS - MIN);
+  await claimDone(at(T0), await read(), "ok");
+  expect((await read()).claim?.posted).toBeUndefined();
+  const f = fakeDiscord();
+  await closeLane(at(T0 + MIN, f.close), await read(), "closed");
+  expect(f.posts()).toEqual([]);
+});
+
+test("a result the lead relayed: dori close --posted <id> keeps it in the receipt; dori claim-done --posted keeps it in the claim", async () => {
+  await claimDone(at(T0), await read(), "ok");
+  const f = fakeDiscord();
+  expect((await closeLane(at(T0 + MIN, f.close), await read(), "closed", "1561966208209915975")).closed).toBe(true);
+  expect(f.posts()).toEqual([]);
+  expect(JSON.stringify((await read()).receipt)).toContain("result already posted (1561966208209915975), nothing posted");
 
   await at(T0).registry.write(lane);
-  expect(await claimDone(at(T0), await read(), "ok", undefined, { posted: "1561966208209915975" })).toContain(`RESULT_ALREADY_POSTED ${lane.key} 1561966208209915975`);
+  await claimDone(at(T0), await read(), "ok", { posted: "1561966208209915975" });
+  expect((await read()).claim?.posted).toBe("1561966208209915975");
   const g = fakeDiscord();
   expect((await closeLane(at(T0 + MIN, g.close), await read(), "closed")).closed).toBe(true);
   expect(g.posts()).toEqual([]);
-});
-
-test("an explicit close --summary is posted even when the lane posted: the lead asked for it", async () => {
-  await lanePosted(T0 - MIN);
-  await claimDone(at(T0), await read(), "ok", SUMMARY);
-  const f = fakeDiscord();
-  await closeLane(at(T0 + MIN, f.close), await read(), "closed", "정리해서 다시 말하면, 후보가 줄어.");
-  expect(f.posts()).toEqual(["정리해서 다시 말하면, 후보가 줄어."]);
 });
 
 test("only the lane's own pane and its own thread count, and only the newest five posts are kept", async () => {
