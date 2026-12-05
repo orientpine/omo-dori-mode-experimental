@@ -78,11 +78,13 @@ test("a remote that is not private gets nothing; a private one gets the snapshot
   expect((await pushAll(deps(), [dir])).at(-1)).toBe(`STATE_GIT_PUSH_NOCHANGE ${dir}`);
 });
 
-test("a file with a real secret value or the owner's words is left out of the push; the ledger keeps his words", async () => {
-  // Given: a lane note holding the VPN password, a handover note quoting the owner, the directive ledger quoting him
+test("a file with a real secret value or the owner's words is left out of the push; the ledger and the memory's owner-directives file keep his words", async () => {
+  // Given: a lane note holding the VPN password, a handover note quoting the owner, the directive ledger and the memory's
+  // owner-directives file quoting him
   put("state/lanes/vpn.json", `{"note":"pw is ${REAL}"}\n`);
   put("state/handover/x.md", `the owner said: ${OWNER}\n`);
   put("directives.json", `{"entries":[{"original":"${OWNER}"}]}\n`);
+  put("memory/reference/owner-directives.md", `- 형 원문(그대로):\n${OWNER}\n`);
   put("state/lanes/b.json", "{}\n");
   await commitDir(deps(), dir);
   approve(deps(), "lead: test", []);
@@ -91,7 +93,7 @@ test("a file with a real secret value or the owner's words is left out of the pu
   // Then
   expect(lines).toContain(`STATE_GIT_PUSH_LEFT_OUT ${dir} state/lanes/vpn.json real-secret (a value from dori.env)`);
   expect(lines).toContain(`STATE_GIT_PUSH_LEFT_OUT ${dir} state/handover/x.md owner-message x1`);
-  expect(remoteFiles("dot-dori")).toEqual([".gitignore", "directives.json", "state/lanes/b.json"]);
+  expect(remoteFiles("dot-dori")).toEqual([".gitignore", "directives.json", "memory/reference/owner-directives.md", "state/lanes/b.json"]);
   expect(remoteHas(REAL)).toBe(false);
   // and the local repo still has every file
   expect(git(dir, "ls-files")).toContain("state/lanes/vpn.json");
