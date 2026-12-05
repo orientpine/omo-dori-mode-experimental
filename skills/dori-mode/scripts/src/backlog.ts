@@ -926,6 +926,7 @@ export const backlogTick = async (d: TickDeps, opts: { readonly force?: boolean 
       const key = laneKeyOf(item.id);
       save(d.stateDir, logged(item, at, "starting", { status: "running", pane: "starting", lane: key, ranAs: writeLimit(item) }));
       try {
+        if (item.cwd !== undefined && dirProblem(item.cwd)) throw new StartRefused(`--cwd ${item.cwd} ${dirProblem(item.cwd)}`); // gone since add (#245): refused before the launch opens a thread, record or pane (upstream #243, https://github.com/sisyphuslabs/dori-superagent/pull/243)
         const r = await d.launch(item, copy, key);
         save(d.stateDir, logged(item, at, `started: ${r.startup}`, { status: "running", pane: r.pane, lane: key, ranAs: writeLimit(item) }));
         d.inbox("backlog-start", `backlog-start-${item.id}-${at}`, `BACKLOG_STARTED ${item.id} (${item.title}, p${item.priority}) in ${r.pane}: ${r.startup}`);
@@ -933,8 +934,7 @@ export const backlogTick = async (d: TickDeps, opts: { readonly force?: boolean 
       } catch (e) {
         const why = (e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ").slice(0, 300);
         // a launch that registered the lane before failing (a startup error) still runs as that lane
-        // a refused launch is never a start; another failure is one only when the lane under this key was opened from this
-        // attempt's own launch copy
+        // a refused launch is never a start; another failure is one only when the lane under this key was opened from this attempt's own launch copy
         const lane = e instanceof StartRefused ? undefined : (await d.lanes()).find((l) => l.key === key);
         if (lane && isOpenLane(lane) && resolve(lane.brief) === resolve(copy)) {
           save(d.stateDir, logged(item, at, `started with an error: ${why}`, { status: "running", pane: lane.pane ?? "?", lane: key, ranAs: writeLimit(item) }));

@@ -1,11 +1,11 @@
 // dori backlog add --cwd: a directory that is not there is refused at add, not hours later when a pass starts the lane in it
 // (upstream #245, https://github.com/sisyphuslabs/dori-superagent/pull/245).
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { addItem, BacklogError, readItem } from "../src/backlog.ts";
+import { addItem, BacklogError, backlogTick, readItem } from "../src/backlog.ts";
 import { pasteQuote } from "../src/powershell.ts";
 import { qualifiedPlace } from "../src/cli-context.ts";
 import { run } from "../src/run.ts";
@@ -38,6 +38,30 @@ test("add refuses a --cwd that is missing or a file and stores nothing; a real d
   mkdirSync(join(root, "repo"));
   expect(add("c2", join(root, "repo", "..", "repo")).cwd).toBe(join(root, "repo"));
   expect(add("c3").cwd).toBeUndefined();
+});
+
+// upstream sisyphuslabs/dori-superagent#243 (https://github.com/sisyphuslabs/dori-superagent/pull/243): a start refuses a
+// --cwd that is not there before it opens anything; add checked it, but the folder can go before a pass starts the item
+test("a pass holds an item whose --cwd went after add, before its launch opens a thread, a pane or a record", async () => {
+  // Given: an item added with a real folder, which is removed before the pass
+  mkdirSync(join(root, "repo"));
+  add("moved", join(root, "repo"));
+  rmSync(join(root, "repo"), { recursive: true });
+  const launched: string[] = [];
+  const host = join(root, "host");
+  // When
+  const lines = await backlogTick({
+    stateDir: state, now: () => Date.parse("2026-11-17T01:00:00Z"), lanes: async () => [], busy: async () => [], limited: async () => undefined, inbox: () => {},
+    settings: { enabled: true, everyMin: 60, maxLanes: 3, maxStarts: 1, hostMaxLanes: 2, hostDir: host, pairRepairPattern: "", intakeDone: "file {stateDir}/r/{id}.md", writeNeedsOwnerLink: false, feedCommand: [], orderKinds: [], dayReportAt: "", timeZone: "UTC" },
+    host: { dir: host, user: "me", instance: "i1", max: 2 },
+    launch: async (item) => {
+      launched.push(item.id);
+      return { pane: "p", startup: "STARTUP_OK" };
+    },
+  });
+  // Then: no launch was called; the item is held with the reason, and the host slot is free again
+  const why = `dori launch refused it: --cwd ${join(root, "repo")} is not a directory`;
+  expect({ launched, lines, held: readItem(state, "moved")?.held, slots: readdirSync(host) }).toEqual({ launched: [], lines: [`BACKLOG_HELD moved: ${why}`], held: why, slots: [] });
 });
 
 // upstream sisyphuslabs/dori-superagent#303 (https://github.com/sisyphuslabs/dori-superagent/pull/303, issue #302): the
