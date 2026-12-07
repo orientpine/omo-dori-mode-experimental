@@ -1,6 +1,6 @@
 import { closeSync, openSync, readSync, realpathSync, statSync, watch } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { captureTmux, paneLife, QUESTION_MARK } from "./aoe.ts";
+import { captureTmux, paneLife, questionOpen } from "./aoe.ts";
 import type { FlowDeps } from "./done-flow-state.ts";
 import { isHerdrPane, paneRef, paneRuntime } from "./herdr.ts";
 import { paneGoneForSure } from "./lane-revive.ts";
@@ -105,7 +105,7 @@ const goneForSure = async (deps: FlowDeps, pane: string): Promise<boolean> => {
 const restingScreen = (screen: string): boolean => {
   const lines = screen.replace(/\n+$/, "").split("\n");
   const box = lines.findLastIndex((l) => l.trimStart().startsWith("❯"));
-  return box >= 0 && lines.slice(box + 1).filter((l) => !CHILD_ROW.test(l)).length <= 4 && !turnRunning(screen) && !QUESTION_MARK.test(screen);
+  return box >= 0 && lines.slice(box + 1).filter((l) => !CHILD_ROW.test(l)).length <= 4 && !turnRunning(screen) && !questionOpen(screen);
 };
 // why the screen shows the lane busy, else undefined. Another agent (panes.ts omoPane) draws no omo input box: the
 // status the pane's own runtime reports (herdr pane get, hc get; herdr.ts paneRuntime) says whether it rests, idle or

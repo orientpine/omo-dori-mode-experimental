@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import { captureTmux, listAoePanes, liveSessions, paneLife, QUESTION_MARK, sessionFor, target, tmuxPanePid, waitForPrompt } from "./aoe.ts";
+import { captureTmux, listAoePanes, liveSessions, paneLife, questionOpen, sessionFor, target, tmuxPanePid, waitForPrompt } from "./aoe.ts";
 import { sessionFile } from "./background.ts";
 import type { Backend, DoriConfig } from "./config.ts";
 import { herdrOk, herdrRef, herdrResult, herdrRuntime, isHerdrPane, shellInFrontName } from "./herdr.ts";
@@ -202,7 +202,7 @@ const paneKeys = (run: Runner, clock: Clock, config: DoriConfig, pane: string, t
       const behind = await backgroundAgent(run, pane);
       if (behind) return `the agent in the pane is a background job of its shell (pid ${behind}): its shell, not omo, would read the text, so it was not typed`;
       // upstream #70: an omo question open in a herdr pane would take the text as its answer
-      if (herdr && QUESTION_MARK.test(await captureTmux(run, pane))) return `PANE_BLOCKED: a question is open in ${pane} (Ask user); the text would answer it, so nothing was typed`;
+      if (herdr && questionOpen(await captureTmux(run, pane))) return `PANE_BLOCKED: a question is open in ${pane} (Ask user); the text would answer it, so nothing was typed`;
       if (!(await waitForPrompt(run, clock, pane, 10, 1_000))) return "no ❯ prompt in the pane";
       for (const part of sendChunks(text)) if ((await send(part)).code !== 0) return herdr ? "herdr send-text failed" : "tmux send-keys failed";
       return undefined;

@@ -75,6 +75,20 @@ test("an open omo question in an hc pane gets nothing typed", async () => {
   expect(fake.sent).toEqual([]);
 });
 
+// 2026-12-07 hc:t6w: the lane had read aoe.ts, so the regex line itself sat high on its screen over omo's idle input box,
+// and every dori type and dori pause was PANE_BLOCKED. omo 5.1.100 draws an open question in place of that box, between
+// its last two borders (real capture: ~/.soodori/qa/question-guard-false-block/real-question-screen.txt).
+const BORDER = "─".repeat(60);
+const QUOTED = [" read aoe.ts", " export const QUESTION_MARK = /Ask user ·|\\(\\d+\\/\\d+ answered\\)/;", " Submit (0/1 answered) - Enter advances", BORDER, "❯ ", BORDER, " ~/repo • 32K/1M"].join("\n");
+const ASKING = [" Ask user · 30m", BORDER, " Ask user · 30m", " → Choice    Submit", " pick A or B?", " → 1. A", "   2. B", " Submit (0/1 answered) - Enter advances", " ↑↓ move  1-9 select", "", BORDER, " ~/repo • 32K/1M", " waiting_human · question"].join("\n");
+
+test("question words in the conversation above omo's idle input box block nothing; a question drawn in the box still does", async () => {
+  const fake = new FakeHc({ t6w: terminal({ screen: QUOTED }), t7: terminal({ screen: ASKING }) });
+  expect(await hcType(runnerOf(fake), "hc:t6w", "[LEAD] hi")).toBeUndefined();
+  expect(await hcType(runnerOf(fake), "hc:t7", "[LEAD] hi")).toStartWith("PANE_BLOCKED: a question is open in hc:t7");
+  expect(fake.sent).toEqual([{ id: "t6w", text: "[LEAD] hi" }]);
+});
+
 test("a lane opened while hc is the runtime is an hc terminal, listed and found as hc:<id>, and closed through hc", async () => {
   process.env["DORI_RUNTIME"] = "hc";
   const fake = new FakeHc();

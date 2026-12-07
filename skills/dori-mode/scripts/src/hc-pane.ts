@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { BUSY_MARK, liveSessions, QUESTION_MARK, sessionFor } from "./aoe.ts";
+import { BUSY_MARK, liveSessions, questionOpen, sessionFor } from "./aoe.ts";
 import { readFrozen } from "./frozen.ts";
 import { Registry } from "./registry.ts";
 import { hcCall, isKind } from "./runtime/hc/exec.ts";
@@ -187,7 +187,7 @@ export const hcStaleBlock = async (run: Runner, pane: string, now = Date.now()):
   const since = t?.["status_ms"];
   if (status?.state !== "blocked" || typeof since !== "number" || now - since < STALE_BLOCKED_MS) return undefined;
   const screen = await hc(run).read(hcRef(pane), 0).catch(() => "");
-  return idleInputBox(screen) && !QUESTION_MARK.test(screen) ? since : undefined;
+  return idleInputBox(screen) && !questionOpen(screen) ? since : undefined;
 };
 
 // What dori type gets into an hc pane: hc send pastes the text and presses Enter in one call, so Enter is nothing here;
@@ -206,7 +206,7 @@ export const hcType = async (run: Runner, pane: string, text: string): Promise<s
   // the open-question guard needs the screen: one that cannot be read cannot rule a question out (plan-r8, challenge)
   const screen = await hc(run).read(hcRef(pane), 0).catch(() => undefined);
   if (screen === undefined) return `the screen of ${pane} could not be read, so an open question cannot be ruled out; nothing was typed`;
-  if (QUESTION_MARK.test(screen)) return `PANE_BLOCKED: a question is open in ${pane} (Ask user); the text would answer it, so nothing was typed`;
+  if (questionOpen(screen)) return `PANE_BLOCKED: a question is open in ${pane} (Ask user); the text would answer it, so nothing was typed`;
   const out = await hc(run).deliver(hcRef(pane), text, { when: "any" });
   if (out.kind === "delivered") return undefined;
   if (out.kind === "no-agent") return `PANE_DEAD: hc says no agent reads ${pane}; nothing was typed`;
