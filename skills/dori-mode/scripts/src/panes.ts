@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import { captureTmux, listAoePanes, liveSessions, paneLife, questionOpen, sessionFor, target, tmuxPanePid, waitForPrompt } from "./aoe.ts";
+import { captureTmux, listAoePanes, liveSessions, paneLife, sessionFor, target, tmuxPanePid, waitForPrompt } from "./aoe.ts";
 import { sessionFile } from "./background.ts";
 import type { Backend, DoriConfig } from "./config.ts";
 import { herdrOk, herdrRef, herdrResult, herdrRuntime, isHerdrPane, shellInFrontName } from "./herdr.ts";
@@ -10,7 +10,7 @@ import { replacementOf } from "./frozen.ts";
 import { type Clock, type Runner, runtimesOf } from "./run.ts";
 import { procTable, topAgent } from "./session-id.ts";
 import { isOmoExecutable } from "./executable.ts";
-import { type PaneKeys, submitText, type Submitted } from "./submit.ts";
+import { type PaneKeys, questionOpen, submitText, type Submitted } from "./submit.ts";
 import { watchLog } from "./watch-log.ts";
 
 export type Pane = {

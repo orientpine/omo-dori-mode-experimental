@@ -174,15 +174,6 @@ test("upstream #66/#70 on herdr: an omo pane with a question open, and a bare-ag
   expect(sent(world)).toEqual([]);
 });
 
-test("on herdr too, question words in the conversation above omo's idle input box block nothing; only the box itself is read", async () => {
-  const deps = omo();
-  const border = "─".repeat(40);
-  world.screens = { "w1:p1": [" QUESTION_MARK = /Ask user ·|\\(\\d+\\/\\d+ answered\\)/", " Ask user · old", border, "❯ ", border, " ~/repo"].join("\n") };
-  const r = await submitToPane(deps.run, deps.clock, deps.config, "w1:p1", "[LEAD] hi");
-  expect((r as { reason?: string }).reason ?? "").not.toStartWith("PANE_BLOCKED");
-  expect(sent(world).length).toBeGreaterThan(0);
-});
-
 // upstream dori-superagent #69 (https://github.com/sisyphuslabs/dori-superagent/pull/69): herdr keeps calling an agent
 // suspended with Ctrl+Z idle while its shell is in front, and that shell would run the text as a command
 test("upstream #69 on herdr: a bare-agent pane with a shell in front (sh -c included), an unreadable or empty foreground, or an agent in no running state gets nothing; an agent alone in front is typed into", async () => {

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
-import { BUSY_MARK, liveSessions, questionOpen, sessionFor } from "./aoe.ts";
+import { BUSY_MARK, liveSessions, sessionFor } from "./aoe.ts";
+import { questionOpen } from "./submit.ts";
 import { readFrozen } from "./frozen.ts";
 import { Registry } from "./registry.ts";
 import { hcCall, isKind } from "./runtime/hc/exec.ts";

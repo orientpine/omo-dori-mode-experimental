@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { closeHerdrSession, herdrAgentPid, herdrLife, herdrRead, herdrSessions, herdrShellPid, isHerdrPane, openHerdrSession, procEnv } from "./herdr.ts";
 import type { Pane } from "./panes.ts";
 import { type Clock, type Runner, runtimesOf } from "./run.ts";
-import { turnRunning } from "./submit.ts";
+import { questionOpen, turnRunning } from "./submit.ts";
 import { onDuty } from "./duty-line.ts";
 
 // pane: the herdr pane id of a herdr session (herdr.ts); aoe sessions are matched by their tmux name
@@ -65,18 +65,7 @@ export const aoeStates = async (run: Runner): Promise<Map<string, string>> => {
 // a monitor ("◉ watching ..."), what is on duty (duty-line.ts onDuty), a scheduled goal continuation, an active goal; aoe's state lags behind all of these, and shows an open omo question ("Ask user · ...") as idle.
 export const BUSY_MARK = "esc to interrupt";
 export const WAKE_MARKS = ["◉ watching", "wake source", "goal continues in", "Pursuing goal"];
-const QUESTION_MARK = /Ask user ·|\(\d+\/\d+ answered\)/;
-// An open omo question: omo 5.1.100 draws senpi's Ask user dialog (its "Ask user · <countdown>" title, the question and
-// its "Submit (N/M answered)" line, no ruled line inside) in place of its input box, between the screen's last two
-// full-width ─ borders; only status lines follow the lower one. The conversation above is not read: a lane that read this
-// file kept the regex line above its idle ❯ box, and every dori type into it was PANE_BLOCKED (2026-12-07, hc:t6w). A
-// screen without that frame is read whole, so a dialog drawn in a frame not seen before still holds the text.
-export const questionOpen = (screen: string): boolean => {
-  const lines = screen.split("\n");
-  const borders = lines.flatMap((l, i) => (/^\s*─{8,}\s*$/.test(l) ? [i] : []));
-  const [top, bottom] = borders.slice(-2);
-  return QUESTION_MARK.test((top === undefined || bottom === undefined ? lines : lines.slice(top + 1, bottom)).join("\n"));
-};
+
 
 export type Activity = "busy" | "running" | "waiting" | "error" | "question" | "idle";
 

@@ -61,6 +61,15 @@ const inputBox = (screen: string): { readonly top: number; readonly width: numbe
   return prompt < 0 ? { top: lines.length, width: Infinity, lines: [] } : { top: prompt, width: Infinity, lines: [lines[prompt] ?? ""] };
 };
 
+// An open omo question: omo 5.1.100 draws senpi's Ask user dialog (its "Ask user · <countdown>" title, the question and
+// its "Submit (N/M answered)" line, no ruled line inside) in place of its input box, so only the box is read, cut as above.
+// The conversation above is not: a lane that read aoe.ts kept this regex line above its idle ❯ box, and every dori type
+// into it was PANE_BLOCKED (2026-12-07, hc:t6w). A screen without two borders is read whole, since the dialog has no ❯
+// line to fall back on and one drawn in a frame not seen before must still hold the text.
+const QUESTION_MARK = /Ask user ·|\(\d+\/\d+ answered\)/;
+export const questionOpen = (screen: string): boolean =>
+  QUESTION_MARK.test(screen.split("\n").filter(isBorder).length >= 2 ? inputBox(screen).lines.join("\n") : screen);
+
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
 
 // A text sent while a turn runs waits in senpi's queue above the input box as "Steering: <text>" (one line,

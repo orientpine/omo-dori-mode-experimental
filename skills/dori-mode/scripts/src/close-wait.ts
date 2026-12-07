@@ -1,6 +1,6 @@
 import { closeSync, openSync, readSync, realpathSync, statSync, watch } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { captureTmux, paneLife, questionOpen } from "./aoe.ts";
+import { captureTmux, paneLife } from "./aoe.ts";
 import type { FlowDeps } from "./done-flow-state.ts";
 import { isHerdrPane, paneRef, paneRuntime } from "./herdr.ts";
 import { paneGoneForSure } from "./lane-revive.ts";
@@ -9,7 +9,7 @@ import { CHILD_ROW } from "./runtime/herdr/probe.ts";
 import type { Lane } from "./registry.ts";
 import { sessionFile } from "./session-transcript.ts";
 import { sessionDirFor } from "./session-id.ts";
-import { turnRunning } from "./submit.ts";
+import { questionOpen, turnRunning } from "./submit.ts";
 import { watchLog } from "./watch-log.ts";
 
 // dori close of a lane that is still talking (dori-superagent #298, read only): a lane claims done and then writes its
