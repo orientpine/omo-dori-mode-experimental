@@ -68,8 +68,9 @@ test("text for an hc omo pane goes in through hc send and reads SUBMITTED; a gon
   expect(touched()).toEqual([]);
 });
 
+// omo draws the dialog in place of its input box (real capture, ~/.soodori/qa/question-guard-false-block/real-question-screen.txt)
 test("an open omo question in an hc pane gets nothing typed", async () => {
-  const fake = new FakeHc({ t1: terminal({ screen: "Ask user · pick one\n─────\n❯ \n─────" }) });
+  const fake = new FakeHc({ t1: terminal({ screen: `${"─".repeat(40)}\n Ask user · 30m\n pick one\n → 1. A\n Submit (0/1 answered)\n${"─".repeat(40)}\n ~/repo` }) });
   const deps = depsFor(newWorld(), fakeClock(0), dir, { backend: "herdr" });
   expect(await submitToPane(runnerOf(fake), deps.clock, deps.config, "hc:t1", "[LEAD] hi")).toMatchObject({ status: "NOT_SUBMITTED", reason: expect.stringContaining("PANE_BLOCKED") });
   expect(fake.sent).toEqual([]);

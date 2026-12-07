@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { closeHerdrSession, herdrAgentPid, herdrLife, herdrRead, herdrSessions, herdrShellPid, isHerdrPane, openHerdrSession, procEnv } from "./herdr.ts";
 import type { Pane } from "./panes.ts";
 import { type Clock, type Runner, runtimesOf } from "./run.ts";
-import { turnRunning } from "./submit.ts";
+import { questionOpen, turnRunning } from "./submit.ts";
 import { onDuty } from "./duty-line.ts";
 
 // pane: the herdr pane id of a herdr session (herdr.ts); aoe sessions are matched by their tmux name
@@ -65,7 +65,7 @@ export const aoeStates = async (run: Runner): Promise<Map<string, string>> => {
 // a monitor ("◉ watching ..."), what is on duty (duty-line.ts onDuty), a scheduled goal continuation, an active goal; aoe's state lags behind all of these, and shows an open omo question ("Ask user · ...") as idle.
 export const BUSY_MARK = "esc to interrupt";
 export const WAKE_MARKS = ["◉ watching", "wake source", "goal continues in", "Pursuing goal"];
-export const QUESTION_MARK = /Ask user ·|\(\d+\/\d+ answered\)/;
+
 
 export type Activity = "busy" | "running" | "waiting" | "error" | "question" | "idle";
 
@@ -82,7 +82,7 @@ export const paneActivity = async (run: Runner, panes: readonly string[]): Promi
     const screen = await captureTmux(run, pane);
     if (turnRunning(screen)) out.set(pane, "busy");
     else if (state === "waiting" || state === "error") out.set(pane, state);
-    else if (QUESTION_MARK.test(screen)) out.set(pane, "question");
+    else if (questionOpen(screen)) out.set(pane, "question");
     else if (WAKE_MARKS.some((m) => screen.includes(m)) || onDuty(screen)) out.set(pane, "running");
     else out.set(pane, state === "idle" ? "idle" : "running");
   }
