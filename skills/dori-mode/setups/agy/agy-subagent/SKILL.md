@@ -44,8 +44,7 @@ dori-agy -f "$f" --data public [--model gemini-4-neon-high] [--timeout 1200]; ec
 | 7 | empty answer | rephrase once as a text-only ask |
 | 8 | DORI_AGY_QUOTA: Google says the quota is used up | **no retry**. Send the lead one line with the stderr line and carry on without agy. Later calls stay refused until `agy usage` shows the quota back (every group when no `--model` is given). |
 | 9 | DORI_AGY_PRIVATE | do not send that material; tell the lead if the task needs it |
-| 10 | DORI_AGY_PERMISSIONS: agy's saved settings widen its permissions | tell the lead; only a person changes agy's settings |
-| 11 | DORI_AGY_CONTEXT: agy would load rules, hooks or plugins beside the prompt | tell the lead; only a person moves them |
+| 11 | DORI_AGY_CONTEXT: agy would load workspace rules beside the prompt | tell the lead; only a person moves them |
 | 75 | busy (only with DORI_AGY_LOCK_WAIT=0) | wait or go on without agy |
 
 There is no daily count cap: Google's own 5-hour and weekly quota is the limit.

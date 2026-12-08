@@ -232,7 +232,7 @@ dori resolve Q1
 
 ### 안티그래비티 연결
 
-Dori가 다 정리된 일 하나(한글 윤문, 다른 계열 모델의 의견, 검토, 긴 공개 문서 읽기)를 구글 안티그래비티 CLI(`agy`)에 맡기고 글로 답을 받습니다. `agy`를 설치하고(`curl -fsSL https://antigravity.google/cli | bash`), `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy`로 한 번 로그인한 뒤, `setups/agy/dori-agy`를 `~/.local/bin`에, `agy-subagent` 스킬을 `~/.omo/agent/skills`에 링크하세요. 자세한 순서는 [안티그래비티 연결](skills/dori-mode/setups/agy/README.md)에 있습니다. 고치지 않은 agy를 헤드리스 모드에서 도구로 부르는 방식이라 [안티그래비티 약관](https://antigravity.google/terms) 6항과 [FAQ](https://antigravity.google/docs/faq)가 허용합니다. agy 토큰은 건드리지 않고, agy를 다른 에이전트 루프의 모델로 쓰지 않습니다. agy가 없는 Dori는 바뀌는 것이 없습니다. `dori-agy`는 설치 방법만 알려 주고 아무것도 보내지 않습니다.
+Dori가 다 정리된 일 하나(한글 윤문, 다른 계열 모델의 의견, 검토, 긴 공개 문서 읽기)를 구글 안티그래비티 CLI(`agy`)에 맡기고 글로 답을 받습니다. `agy`를 설치하고(`curl -fsSL https://antigravity.google/cli | bash`), `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy`로 한 번 로그인한 뒤, `setups/agy/dori-agy`를 `~/.local/bin`에, `agy-subagent` 스킬을 스킬 폴더(`~/.agents/skills`)에 링크하세요. 자세한 순서는 [안티그래비티 연결](skills/dori-mode/setups/agy/README.md)에 있습니다. 고치지 않은 agy를 헤드리스 모드에서 도구로 부르는 방식이라 [안티그래비티 약관](https://antigravity.google/terms) 6항과 [FAQ](https://antigravity.google/docs/faq)가 허용합니다. agy 토큰은 건드리지 않고, agy를 다른 에이전트 루프의 모델로 쓰지 않습니다. agy가 없는 Dori는 바뀌는 것이 없습니다. `dori-agy`는 설치 방법만 알려 주고 아무것도 보내지 않습니다.
 
 ## 테스트
 

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { alive, ask, calls, fake, finish, run, t, TOOL, useAgyDirs, waitFor } from "./fixtures/dori-agy-fake.ts";
@@ -84,41 +84,35 @@ test("a quota stop lifts only on a usage answer that reads: a failed agy usage o
   expect((await finish(run(fake({ geminiLeft: "40%" }), ask()))).code).toBe(0);
 });
 
-test("saved agy settings that widen what it may read or run refuse the call before anything is sent; harmless ones do not", async () => {
+test("agy runs with its own empty home, so it never reads the user's agy settings, rules, skills, agents, hooks or plugins", async () => {
   const bin = fake();
-  const settings = join(t.dir, ".gemini/antigravity-cli/settings.json");
-  mkdirSync(dirname(settings), { recursive: true });
-  for (const widening of [{ permissions: { allow: ["read_file(/home)"] } }, { allowNonWorkspaceAccess: true }, { toolPermission: "always-proceed" }, { toolPermission: "proceed-in-sandbox" }, { toolPermission: "some-new-preset" }]) {
-    writeFileSync(settings, JSON.stringify(widening));
-    const r = await finish(run(bin, ask()));
-    expect(r.code).toBe(10);
-    expect(r.err).toContain("DORI_AGY_PERMISSIONS");
-  }
-  writeFileSync(settings, "{ not json");
-  expect((await finish(run(bin, ask()))).code).toBe(10);
-  expect(calls()).toBe(0);
-  writeFileSync(settings, JSON.stringify({ altScreenMode: "never", toolPermission: "strict", permissions: { deny: ["read_file(*)"] } }));
-  expect((await finish(run(bin, ask()))).code).toBe(0);
-});
-
-test("context agy would put into the prompt (personal rules, manifests, hooks, plugins, or rules in the workspace) refuses the call before anything is sent", async () => {
-  const bin = fake();
-  const work = join(t.state, "work");
-  for (const source of [".gemini/GEMINI.md", ".gemini/config/AGENTS.md", ".gemini/config/rules/private.md", ".gemini/config/rules.json", ".gemini/config/hooks.json", ".gemini/config/plugins/p/plugin.json", "state/work/AGENTS.md", "state/work/.agents/rules/r.md"]) {
-    const path = join(t.dir, source);
+  for (const [source, text] of [["settings.json", '{"toolPermission":"always-proceed","permissions":{"allow":["read_file(*)"]}}'], ["../GEMINI.md", "PRIVATE-RULE"], ["../config/skills/s/SKILL.md", "PRIVATE-SKILL"]]) {
+    const path = join(t.dir, ".gemini/antigravity-cli", source!);
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, "{}");
-    const r = await finish(run(bin, ask()));
-    expect(r.code).toBe(11);
-    expect(r.err).toContain("DORI_AGY_CONTEXT");
-    // the first three parts are the file itself or the folder agy reads (rules/, plugins/, .agents/)
-    rmSync(join(t.dir, source.split("/").slice(0, 3).join("/")), { recursive: true, force: true });
+    writeFileSync(path, text!);
   }
-  expect(calls()).toBe(0);
-  mkdirSync(work, { recursive: true });
-  expect((await finish(run(bin, ask()))).code).toBe(0);
+  const r = await finish(run(bin, ask()));
+  expect(r.code).toBe(0);
+  const [envFile] = readdirSync(t.fakeDir).filter((f) => f.startsWith("env."));
+  const home = join(t.state, "home");
+  expect(readFileSync(join(t.fakeDir, envFile!), "utf8")).toContain(`\nHOME=${home}\n`);
+  expect(readdirSync(join(home, ".gemini"))).toEqual(["antigravity-cli"]);
+  expect(readdirSync(join(home, ".gemini/antigravity-cli"))).toEqual(["antigravity-oauth-token"]);
 });
 
+test("the login stays the user's own: agy's home holds only a link to the token file, and a token agy rewrites goes back to it", async () => {
+  const real = join(t.dir, ".gemini/antigravity-cli/antigravity-oauth-token");
+  mkdirSync(dirname(real), { recursive: true });
+  writeFileSync(real, "OLD-TOKEN");
+  const link = join(t.state, "home/.gemini/antigravity-cli/antigravity-oauth-token");
+  expect((await finish(run(fake(), ask()))).code).toBe(0);
+  expect(readlinkSync(link)).toBe(real);
+  // agy refreshing its login the way a CLI saves a file: a new file renamed over the link
+  expect((await finish(run(fake({ rewriteToken: "NEW-TOKEN" }), ask()))).code).toBe(0);
+  expect(lstatSync(link).isSymbolicLink()).toBe(true);
+  expect(readlinkSync(link)).toBe(real);
+  expect(readFileSync(real, "utf8")).toBe("NEW-TOKEN");
+});
 test("folders above the work folder count only inside a repository, as in agy: the installer's ~/.agents is no obstacle", async () => {
   const bin = fake();
   mkdirSync(join(t.dir, ".agents/skills/dori-mode"), { recursive: true });

@@ -11,7 +11,7 @@
 // With no agy installed it prints DORI_AGY_NOT_INSTALLED and how to set it up, sends nothing and exits 3.
 // First used on ZzangDori's account (2026-11-26 to 2026-12-08), moved into the fork unchanged apart from finding agy.
 import { parseArgs } from "node:util";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -24,7 +24,7 @@ const findAgy = (): string | undefined => {
 };
 const STATE = env["DORI_AGY_STATE"] ?? join(homedir(), ".local/state/dori-agy");
 const TIMEOUT_MAX = Number(env["DORI_AGY_TIMEOUT_MAX"] ?? 1200);
-const EXIT = { ok: 0, usage: 2, missing: 3, halted: 4, timeout: 5, agy: 6, empty: 7, quota: 8, private: 9, permissions: 10, context: 11 } as const;
+const EXIT = { ok: 0, usage: 2, missing: 3, halted: 4, timeout: 5, agy: 6, empty: 7, quota: 8, private: 9, context: 11 } as const;
 // headless plan mode soft-denies any tool the model asks for and ends the turn with no text (2026-11-26, 82af13ee),
 // so by default the prompt opens with this line; --raw sends the prompt file as it is
 const GUARD = "도구·파일·명령을 쓰지 말고 계획도 세우지 말고, 아래 부탁에 글로만 바로 답해 줘.\n\n";
@@ -80,58 +80,56 @@ const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul" }).format(
 // agy reads files in its workspace even in plan mode, so it always works in this empty folder of the tool's own
 const cwd = join(STATE, "work");
 mkdirSync(cwd, { recursive: true, mode: 0o700 });
-// only what agy needs from the environment: no tokens or dori settings of this account leak into it
-// agy keeps its login in its own file store (~/.gemini/antigravity-cli), not the GNOME keyring, which is locked after every reboot (owner Q729, 2026-12-03)
-const childEnv: Record<string, string> = { HOME: homedir(), PATH: "/usr/local/bin:/usr/bin:/bin", LANG: env["LANG"] ?? "C.UTF-8", TERM: "dumb", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" };
-
-// after a quota answer, ask `agy usage` (not a model call) before sending anything; the stop lifts by itself once the group's quota is back
-// agy's saved settings (~/.gemini/antigravity-cli/settings.json) outrank plan mode: an allow rule, outside-workspace access
-// or a preset that runs tools unasked (always-proceed, proceed-in-sandbox) would let a forwarded text make agy read, run
-// or write what the guards above never saw. So agy runs here only on its default permissions: no allow rule, and the
-// preset unset, request-review or strict (deny rules are fine); a settings file that does not parse counts as widening
-const SETTINGS = join(homedir(), ".gemini/antigravity-cli/settings.json");
-if (existsSync(SETTINGS)) {
-  const widening = (() => {
+// agy reads its settings, rules, skills, custom agents, hooks, plugins and MCP servers from ~/.gemini
+// (https://antigravity.google/docs/customization-discovery), and saved settings outrank plan mode. So it runs with a home of
+// its own, <state>/home, where nothing of the user's is but a link to the login token file: agy keeps its own built-ins
+// there and finds none of the user's customizations. The token is never read or copied here; one agy rewrites (a new file
+// renamed over the link) is renamed back over the user's file, and the link is set again
+const AGY_HOME = join(STATE, "home");
+const TOKEN = ".gemini/antigravity-cli/antigravity-oauth-token";
+const userToken = join(homedir(), TOKEN);
+const homeToken = join(AGY_HOME, TOKEN);
+const linkToken = (): void => {
+  mkdirSync(dirname(homeToken), { recursive: true, mode: 0o700 });
+  const st = (() => {
     try {
-      const saved = JSON.parse(readFileSync(SETTINGS, "utf8")) as { permissions?: { allow?: unknown[] }; allowNonWorkspaceAccess?: unknown; toolPermission?: unknown };
-      return [...((saved.permissions?.allow ?? []).length ? ["permissions.allow"] : []), ...(saved.allowNonWorkspaceAccess === true ? ["allowNonWorkspaceAccess"] : []), ...(saved.toolPermission === undefined || saved.toolPermission === "request-review" || saved.toolPermission === "strict" ? [] : [`toolPermission ${String(saved.toolPermission)}`])];
+      return lstatSync(homeToken);
     } catch {
-      return ["it does not parse"];
+      return undefined; // no link yet
     }
   })();
-  if (widening.length) fail(EXIT.permissions, `DORI_AGY_PERMISSIONS ${SETTINGS} widens what agy may read or run (${widening.join(", ")}): nothing was sent; dori-agy runs agy only on its default permissions (deny rules are fine), so take these out in agy's /permissions or /config`);
-}
+  if (st?.isSymbolicLink() && readlinkSync(homeToken) === userToken) return;
+  if (st?.isFile()) {
+    mkdirSync(dirname(userToken), { recursive: true, mode: 0o700 });
+    renameSync(homeToken, userToken);
+  } else if (st) rmSync(homeToken, { recursive: true, force: true });
+  symlinkSync(userToken, homeToken);
+};
+linkToken();
+// only what agy needs from the environment: no tokens or dori settings of this account leak into it
+// agy keeps its login in its own file store, not the GNOME keyring, which is locked after every reboot (owner Q729, 2026-12-03)
+const childEnv: Record<string, string> = { HOME: AGY_HOME, PATH: "/usr/local/bin:/usr/bin:/bin", LANG: env["LANG"] ?? "C.UTF-8", TERM: "dumb", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" };
 
-// agy puts context into the prompt of every call (https://antigravity.google/docs/customization-discovery): the personal
-// rules, rule manifests, hooks and plugins under ~/.gemini, and AGENTS.md, GEMINI.md and the .agents/ folder of the
-// workspace: the work folder, and each folder above it up to the repository root when it sits in one. A rule may inline
-// other files, a hook may add messages. All of it would go out beside a public prompt without the checks above, so any
-// of it refuses the call. Skills, custom agents and MCP servers stay: agy loads only their names, and using one is a
-// tool call that the default permissions ask for, which a headless call denies
-const AGENT_DIRS = [".agents", ".agent", "_agents", "_agent"];
-const exists = (p: string): boolean => existsSync(p);
-const ruleFiles = (): string[] => {
-  const gemini = join(homedir(), ".gemini");
-  const config = join(gemini, "config");
-  const personal = [join(gemini, "AGENTS.md"), join(gemini, "GEMINI.md"), ...["AGENTS.md", "GEMINI.md", "rules.json", "hooks.json", "plugins.json"].map((f) => join(config, f))].filter(exists);
-  for (const dir of ["rules", "plugins"]) {
-    const at = join(config, dir);
-    if (exists(at) && readdirSync(at).length) personal.push(at);
-  }
+// agy also puts AGENTS.md, GEMINI.md and the .agents/ folder of its workspace into the prompt: the work folder, and each
+// folder above it up to the repository root when it sits in one (agy looks for .git, .hg and .jj). A rule may inline other
+// files. They would go out beside a public prompt unchecked, so any of them refuses the call
+const AGENT_FILES = ["AGENTS.md", "GEMINI.md", ".agents", ".agent", "_agents", "_agent"];
+const workspaceRules = (): string[] => {
+  const exists = (p: string): boolean => existsSync(p);
   let root: string | undefined;
   for (let d = cwd; ; d = dirname(d)) {
-    if (exists(join(d, ".git"))) root = d;
+    if ([".git", ".hg", ".jj"].some((m) => exists(join(d, m)))) root = d;
     if (root || dirname(d) === d) break;
   }
-  const workspace: string[] = [];
+  const found: string[] = [];
   for (let d = cwd; ; d = dirname(d)) {
-    workspace.push(...["AGENTS.md", "GEMINI.md", ...AGENT_DIRS].map((f) => join(d, f)).filter(exists));
+    found.push(...AGENT_FILES.map((f) => join(d, f)).filter(exists));
     if (!root || d === root || dirname(d) === d) break;
   }
-  if (root && exists(join(root, ".gemini/config.json"))) workspace.push(join(root, ".gemini/config.json"));
-  return [...personal, ...workspace];
+  if (root && exists(join(root, ".gemini/config.json"))) found.push(join(root, ".gemini/config.json"));
+  return found;
 };
-const rules = ruleFiles();
+const rules = workspaceRules();
 if (rules.length) fail(EXIT.context, `DORI_AGY_CONTEXT ${rules.join(" ")}: agy would put these into the prompt beside it, unchecked; nothing was sent; move them away for dori-agy's calls`);
 
 // QUOTA_STOP names the groups Google said were used up (an older stop with no groups= line: every group). A call asks
@@ -183,6 +181,7 @@ proc.stdin.write(JSON.stringify({ event: "user", message: { content: opts.raw ? 
 await proc.stdin.end();
 const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
 clearTimeout(timer);
+linkToken();
 
 type Result = { conversation_id?: string; status?: string; response?: string; error?: string; usage?: { total_tokens?: number } };
 let result: Result | undefined;

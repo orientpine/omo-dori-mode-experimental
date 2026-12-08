@@ -61,12 +61,14 @@ settings; that is why `dori-agy` refuses personal and company material until a p
    `dori-agy` always runs agy with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`. Never copy the token file to another account
    or machine (terms 6a).
 
-3. Put `dori-agy` on the PATH and give the Dori's sessions the skill that says when and how to call it (`~/.dori/src`
-   is the Dori checkout; the links follow `dori update`):
+3. Put `dori-agy` on the PATH and give the Dori's sessions the skill that says when and how to call it, in the skill
+   folder `install.sh` uses (`~/.agents/skills`, or your `SKILLS_DIR`; `~/.dori/src` is the Dori checkout; the links follow
+   `dori update`):
 
    ```sh
+   s="${SKILLS_DIR:-$HOME/.agents/skills}"; mkdir -p "$s" ~/.local/bin
    ln -sf ~/.dori/src/skills/dori-mode/setups/agy/dori-agy ~/.local/bin/dori-agy
-   ln -sfn ~/.dori/src/skills/dori-mode/setups/agy/agy-subagent ~/.omo/agent/skills/agy-subagent
+   ln -sfn ~/.dori/src/skills/dori-mode/setups/agy/agy-subagent "$s/agy-subagent"
    ```
 
 4. Check it with a public ping (one model call):
@@ -86,6 +88,12 @@ dori-agy -f <prompt file> --data public|personal|company [--model <slug>] [--con
 
 - The prompt comes from a file and goes to agy on stdin, never on the command line or in a log. The answer is on
   stdout, one status line (`DORI_AGY_OK conversation=... seconds=... tokens=...`) on stderr.
+- agy runs with a home of its own, `<state>/home`, so it never reads your agy settings, rules, skills, custom agents,
+  hooks, plugins or MCP servers in `~/.gemini` (saved settings would outrank plan mode, and rules and skill descriptions
+  would go into every prompt). That home holds only a link to your login file
+  (`~/.gemini/antigravity-cli/antigravity-oauth-token`), never a copy; when agy refreshes the login it saves a new file
+  there, which `dori-agy` moves back over yours and links again. Conversations of `dori-agy`'s calls live in that home
+  too, so `--conversation` continues only those.
 - agy runs in plan mode in its sandbox, without `--dangerously-skip-permissions`, so it answers in text and asks for
   no approvals. Plan mode may still read files in its workspace, so agy always works in the tool's own empty folder
   (`<state>/work`); there is no option to point it at other files. A line asking for a text-only answer goes before the prompt; `--raw` leaves it out.
@@ -113,20 +121,19 @@ mobile number is refused, also when it is reached through a link or a relative p
 | 7 | `DORI_AGY_EMPTY` | agy ended with no text; ask once more as a text-only ask |
 | 8 | `DORI_AGY_QUOTA` | Google says the quota is used up: no retry, tell the lead in one line; the stop names that model group (every group without `--model`, since agy then uses its saved model); a later call to a stopped group asks `agy usage` first and stays refused until it shows the quota back, while calls to other groups go on |
 | 9 | `DORI_AGY_PRIVATE` | that material does not go to agy; tell the lead if the job needs it |
-| 10 | `DORI_AGY_PERMISSIONS` | agy's saved settings (`~/.gemini/antigravity-cli/settings.json`) allow more than its defaults (any `permissions.allow` rule, `allowNonWorkspaceAccess`, a `toolPermission` other than unset, `request-review` or `strict`), which would outrank plan mode: take them out in agy's `/permissions` or `/config` |
-| 11 | `DORI_AGY_CONTEXT` | agy would put context into the prompt, unchecked beside it: personal rules, rule manifests, hooks or plugins (`~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`, and `AGENTS.md`, `GEMINI.md`, `rules/`, `rules.json`, `hooks.json`, `plugins/`, `plugins.json` in `~/.gemini/config/`), or `AGENTS.md`, `GEMINI.md`, `.agents/` in `<state>/work` (and the folders above it up to the repository root when it is in one): move them away for dori-agy's calls. Skills, custom agents and MCP servers do not count: agy loads only their names, and using one needs a permission a headless call does not get |
+| 11 | `DORI_AGY_CONTEXT` | agy would put workspace rules into the prompt, unchecked beside it: `AGENTS.md`, `GEMINI.md` or `.agents/` in `<state>/work`, or in a folder above it up to the repository root when it is in one: move them away for dori-agy's calls |
 | 75 | (busy) | only with `DORI_AGY_LOCK_WAIT=0`: wait, or go on without agy |
 
 ## Limits
 
 `dori-agy` keeps a prompt from carrying what it should not, and keeps agy from taking more than the prompt: it checks
-the prompt file, refuses agy settings that widen its permissions and context agy would add to the prompt, and runs agy
-in plan mode, in its sandbox, in an empty folder. It trusts agy itself to keep to its documented permissions and
+the prompt file, gives agy a home with none of your customizations and refuses workspace rules agy would add to the
+prompt, and runs agy in plan mode, in its sandbox, in an empty folder. It trusts agy itself to keep to its documented permissions and
 discovery: an agy release that reads more than its documentation says, or Google's handling of what is sent, is
-outside what this tool can check. It reads agy's settings and folders only as they are documented on the day it was
-written (2026-12-08); a new kind of customization agy adds later is not known to it until this tool is changed.
+outside what this tool can check. Keeping agy apart rests on agy taking its folders from `HOME` (checked with agy 1.5.25 on 2026-12-08: with that home,
+it opened nothing in the real `~/.gemini`); agy 1.5.25 has no other setting that moves them.
 
 ## Remove
 
-`rm ~/.local/bin/dori-agy ~/.omo/agent/skills/agy-subagent`; agy itself is `~/.local/bin/agy` and its login
+`rm ~/.local/bin/dori-agy "${SKILLS_DIR:-$HOME/.agents/skills}/agy-subagent"`; agy itself is `~/.local/bin/agy` and its login
 `~/.gemini/antigravity-cli/`.

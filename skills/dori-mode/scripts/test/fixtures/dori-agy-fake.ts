@@ -18,7 +18,7 @@ export const useAgyDirs = (): void => {
 };
 
 // The tool hands agy a fixed environment, so the fake's behaviour is written into the script itself.
-export const fake = (opts: { sleep?: number; mode?: "ok" | "ban" | "error" | "empty" | "quota"; child?: boolean; geminiLeft?: string; claudeLeft?: string; errorText?: string; usageFail?: boolean } = {}): string => {
+export const fake = (opts: { sleep?: number; mode?: "ok" | "ban" | "error" | "empty" | "quota"; child?: boolean; geminiLeft?: string; claudeLeft?: string; errorText?: string; usageFail?: boolean; rewriteToken?: string } = {}): string => {
   const path = join(t.dir, "agy");
   const answer = `printf '%s\\n' '{"event":"init","conversation_id":"c-1","init":{}}' '{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"ANSWER-SECRET-42\\n","usage":{"total_tokens":42}}}'`;
   const ban = `printf '%s\\n' '{"event":"result","result":{"conversation_id":"","status":"ERROR","error":"403 This service has been disabled in this account for violation of Terms of Service."}}'; exit 1`;
@@ -32,6 +32,7 @@ D=${t.fakeDir}
 if [ "$1" = usage ]; then ${opts.usageFail ? `echo usage down >&2; touch "$D/usage.$$"; exit 1` : usage}; fi
 printf '%s\\n' "$@" > "$D/argv.$$"
 pwd > "$D/cwd.$$"
+${opts.rewriteToken ? `printf %s ${opts.rewriteToken} > "$HOME/.gemini/antigravity-cli/token.tmp" && mv "$HOME/.gemini/antigravity-cli/token.tmp" "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"` : ""}
 env > "$D/env.$$"
 cat > "$D/stdin.$$"
 echo $$ > "$D/pid"
