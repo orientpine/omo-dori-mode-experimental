@@ -9,6 +9,7 @@ import { formatTelegramInbound } from "./messenger/telegram-line.ts";
 import { ThreadLedger } from "./messenger/thread-ledger.ts";
 import { Telegram } from "./messenger/telegram.ts";
 import { DiscordListener } from "./messenger/discord-listener.ts";
+import { cacheOpenDiscordLaneThreads } from "./messenger/discord-lane-threads.ts";
 import { realTimers } from "./messenger/typing.ts";
 import type { Command } from "./cli-context.ts";
 import { die, envSlackToken, every } from "./cli-context.ts";
@@ -52,6 +53,7 @@ const inboundCommand: Command = async (context) => {
       shadow: !!shadowInbox,
       words: config.discord,
       inboxFile: shadowInbox || liveInbox,
+      openLaneThreads: cacheOpenDiscordLaneThreads(context.deps.registry, realClock.now, (line) => console.log(line)),
       timers: { ...realTimers, setTimeout: (cb, ms) => setTimeout(cb, ms) },
       now: realClock.now,
       log: (line) => console.log(line),
