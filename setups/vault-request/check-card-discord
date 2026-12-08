@@ -200,8 +200,9 @@ def authorize(operation: Operation, proof: str) -> None:
     if [line for line in content.splitlines() if line.startswith("vault:")] != [expected]:
         raise Refused
     owner = policy.owner_id
-    if (not discord.owner_reacted(path, "✅", owner, 0)
-            or discord.owner_reacted(path, "⛔", owner, 0)
+    approved = (discord.owner_reacted(path, "✅", owner, 0)
+                or discord.owner_reacted(path, "✅", owner, 1))
+    if (not approved or discord.owner_reacted(path, "⛔", owner, 0)
             or discord.owner_reacted(path, "⛔", owner, 1)):
         raise Refused
     # The owner may have reacted after an edit made during the reaction lookups.

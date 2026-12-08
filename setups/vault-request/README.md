@@ -47,7 +47,8 @@ The lead passes the Discord **Copy Message Link** URL as `--card`, in the
 form `https://discord.com/channels/<guild>/<channel>/<message>` with no query
 or fragment. The checker confirms the channel and guild, allowed channel,
 card author, exact line and a maximum age of 24 hours. Only the owner's
-non-bot ✅ counts; the owner's ⛔ wins. It refuses edited cards, ambiguous
+non-bot ✅ counts. Normal and Super reactions both count; the owner's ⛔
+wins in either form. It refuses edited cards, ambiguous
 cards, unavailable checks and errors, and has a 7-second wall-clock deadline.
 It checks current Discord state; a reaction changed after the check cannot
 recall a write. `caller_uid` is still audited by the wrapper, but the card

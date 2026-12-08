@@ -170,7 +170,17 @@ class DiscordCardTests(unittest.TestCase):
         self.votes[("⛔", 0)] = [{"id": str(i)} for i in range(1, 101)] + [{"id": OWNER}]
         self.denied()
 
-    def test_owner_super_cancel_wins(self) -> None:
+    def test_owner_super_approval_alone_consumes_card(self) -> None:
+        self.votes = {("✅", 1): [{"id": OWNER}]}
+        result = self.invoke()
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+        self.assertEqual(self.ledger.read_text(), f"{MESSAGE} {hashlib.sha256(self.line.encode()).hexdigest()}\n")
+
+    def test_owner_normal_cancel_vetoes_super_approval(self) -> None:
+        self.votes = {("✅", 1): [{"id": OWNER}], ("⛔", 0): [{"id": OWNER}]}
+        self.denied()
+
+    def test_owner_super_cancel_vetoes_normal_approval(self) -> None:
         self.votes[("⛔", 1)] = [{"id": OWNER}]
         self.denied()
 
