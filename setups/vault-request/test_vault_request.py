@@ -4,6 +4,9 @@ import json
 import os
 from pathlib import Path
 import pwd
+import select
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -22,6 +25,7 @@ script, root, account, owner, *args = sys.argv[1:]
 root = Path(root)
 wrapper = runpy.run_path(script)["main"]
 wrapper.__globals__.update(CONFIG_DIR=root / "config", AUDIT_DIR=root / "audit")
+wrapper.__globals__["CHECKER_TIMEOUT"] = 2
 config_inodes = {(p.stat().st_dev, p.stat().st_ino)
                  for p in (root / "config", root / "config" / (account + ".json"))}
 real_fstat = os.fstat
@@ -84,13 +88,30 @@ class VaultRequestTests(unittest.TestCase):
         }
         self.config_file.touch(mode=0o600)
 
-    def invoke(self, *args: str, owner: int = 0) -> subprocess.CompletedProcess[bytes]:
+    def launch(self, *args: str, owner: int = 0) -> subprocess.Popen[bytes]:
         self.config_file.write_text(json.dumps(self.config))
-        return subprocess.run(
+        return subprocess.Popen(
             [sys.executable, "-IB", "-c", BOOTSTRAP, str(WRAPPER), str(self.root),
              self.account, str(owner), *args],
-            env={**os.environ, "SUDO_UID": "1234"}, capture_output=True, timeout=5,
+            env={**os.environ, "SUDO_UID": "1234"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
+
+    def invoke(self, *args: str, owner: int = 0) -> subprocess.CompletedProcess[bytes]:
+        with self.launch(*args, owner=owner) as wrapper:
+            out, err = wrapper.communicate(timeout=5)
+            return subprocess.CompletedProcess(wrapper.args, wrapper.returncode, out, err)
+
+    def ready_socket(self) -> tuple[socket.socket, str]:
+        path = str(self.root / "ready.sock")
+        receiver = self.enterContext(socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM))
+        receiver.bind(path)
+        receiver.settimeout(5)
+        notify = (
+            "import socket\n"
+            "with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as ready:\n"
+            f"    ready.sendto(str(pid).encode(), {path!r})\n"
+        )
+        return receiver, notify
 
     def assert_refused(self, result: subprocess.CompletedProcess[bytes], reason: str) -> None:
         self.assertEqual((result.returncode, result.stdout, result.stderr), (2, b"", reason.encode() + b"\n"))
@@ -157,3 +178,54 @@ class VaultRequestTests(unittest.TestCase):
     def test_insecure_audit_file_prevents_execution(self) -> None:
         self.audit.chmod(0o622)
         self.assert_refused(self.invoke("mail.search", "status"), "audit")
+
+    def test_interruption_stops_helper_group_before_delayed_write_and_audits(self) -> None:
+        ready, notify = self.ready_socket()
+        term_seen = self.root / "terminated"
+        self.helper.write_text(
+            "import os, signal, time\nfrom pathlib import Path\n"
+            f"signal.signal(signal.SIGTERM, lambda *_: Path({str(term_seen)!r}).touch())\n"
+            "pid = os.getpid()\n" + notify
+            + f"time.sleep(2)\nPath({str(self.marker)!r}).touch()\n"
+        )
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            self.audit.write_text("")
+            term_seen.unlink(missing_ok=True)
+            self.marker.unlink(missing_ok=True)
+            with self.subTest(sig=sig.name), self.launch("mail.publish", "report-1", "--card", "approved") as wrapper:
+                pgid = int(ready.recv(32))
+                wrapper.send_signal(sig)
+                out, err = wrapper.communicate(timeout=5)
+                with self.assertRaises(ProcessLookupError, msg="helper group survived cancellation"):
+                    os.killpg(pgid, 0)
+                self.assertFalse(self.marker.exists(), "helper made its delayed write after cancellation")
+                self.assertTrue(term_seen.exists(), "helper did not receive SIGTERM before SIGKILL")
+                self.assertEqual((wrapper.returncode, out, err), (128 + sig, b"", b"interrupted\n"))
+                record = json.loads(self.audit.read_text())
+                self.assertEqual((record["name"], record["rc"], record["outcome"]),
+                                 ("mail.publish", 128 + sig, "interrupted"))
+
+    def test_checker_timeout_and_interrupt_leave_no_worker_running(self) -> None:
+        ready, notify = self.ready_socket()
+        checker = Path(self.config["card_checker"][-1])
+        checker.write_text(
+            "import subprocess, sys, time\n"
+            "sys.stdin.buffer.read()\n"
+            "pid = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(30)']).pid\n"
+            + notify + "time.sleep(30)\n"
+        )
+        for sig in (None, signal.SIGTERM):
+            with self.subTest(sig=sig), self.launch("mail.publish", "report-1", "--card", "approved") as wrapper:
+                fd = os.pidfd_open(int(ready.recv(32)))
+                try:
+                    if sig is not None:
+                        wrapper.send_signal(sig)
+                    out, err = wrapper.communicate(timeout=15)
+                    self.assertTrue(select.select([fd], [], [], 0.5)[0], "checker worker survived")
+                    expected = (2, b"", b"card\n") if sig is None else (128 + sig, b"", b"interrupted\n")
+                    self.assertEqual((wrapper.returncode, out, err), expected)
+                    self.assertFalse(self.marker.exists())
+                finally:
+                    if not select.select([fd], [], [], 0)[0]:
+                        signal.pidfd_send_signal(fd, signal.SIGKILL)
+                    os.close(fd)

@@ -43,6 +43,9 @@ returns the helper's exit status. It appends one JSON line per call to
 (`-` if not resolved), and exit status. It never logs arguments or proof.
 Failure to open a private audit file prevents execution. An append failure
 suppresses the response but cannot undo a side effect already made by a helper.
+On SIGINT, SIGTERM or SIGHUP the wrapper stops the active helper or checker
+group, records `outcome: "interrupted"`, and exits with `128 + signal`.
+A checker timeout stops its process group and refuses the request.
 
 ## Installation notes (for the host administrator)
 

@@ -13,10 +13,12 @@ import stat
 import subprocess
 import sys
 import time
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from selectors import DefaultSelector, EVENT_READ
-from typing import BinaryIO, Final, Literal
+from types import FrameType
+from typing import BinaryIO, Final, Iterator, Literal
 from urllib.parse import unquote
 
 CONFIG_DIR: Final = Path("/etc/dori-vault")
@@ -24,6 +26,7 @@ AUDIT_DIR: Final = Path("/var/log/dori-vault")
 OPEN_FLAGS: Final = os.O_NOFOLLOW | os.O_NONBLOCK
 MAX_FILE: Final = 64 * 1024
 MAX_OUTPUT: Final = 1024 * 1024
+CHECKER_TIMEOUT: Final = 10
 NAME: Final = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
 SLOT: Final = re.compile(r"\{([0-9]{1,2})\}")
 ENV_LINE: Final = re.compile(rb"(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*(.*)")
@@ -192,14 +195,57 @@ def redact(output: bytes, secrets: set[bytes]) -> bytes:
     return bytes(result)
 
 
-def capture(argv: list[str], env: dict[str, str]) -> tuple[int, bytes]:
+class Interrupted(Exception):
+    """The wrapper received a catchable cancellation signal."""
+
+
+class Cancellation:
+    def __init__(self) -> None:
+        self.signum = 0
+        self.active = False
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, self.receive)
+
+    def receive(self, signum: int, _frame: FrameType | None) -> None:
+        self.signum = self.signum or signum
+        if self.active:
+            self.active = False  # Further signals cannot interrupt cleanup.
+            raise Interrupted
+
+    @contextmanager
+    def supervise(self, child: subprocess.Popen[bytes]) -> Iterator[None]:
+        # Arm only once Popen has returned a process we can clean up.
+        try:
+            try:
+                self.active = True
+                if self.signum:
+                    raise Interrupted
+                yield
+            finally:
+                self.active = False
+        except Interrupted:
+            with suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGTERM)
+                # Give the whole group time to stop without reaping its leader yet.
+                time.sleep(0.2)
+            with suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+            raise
+        except (Refusal, OSError, subprocess.TimeoutExpired):
+            with suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+            raise
+        # The surrounding Popen context reaps its child on every exit.
+
+
+def capture(argv: list[str], env: dict[str, str], cancellation: Cancellation) -> tuple[int, bytes]:
     """Bound capture in bytes and time; never stream unfiltered helper output."""
     deadline = time.monotonic() + 30
     with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, cwd="/", env=env, start_new_session=True) as child:
         assert child.stdout is not None
         data = bytearray()
-        try:
+        with cancellation.supervise(child):
             with DefaultSelector() as selector:
                 selector.register(child.stdout, EVENT_READ)
                 while selector.select(max(0, deadline - time.monotonic())):
@@ -213,22 +259,17 @@ def capture(argv: list[str], env: dict[str, str]) -> tuple[int, bytes]:
                     if len(data) > MAX_OUTPUT:
                         break
             raise Refusal("execution")
-        except (Refusal, OSError, subprocess.TimeoutExpired):
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            raise Refusal("execution") from None
 
 
-def authorize(checker: list[str], payload: bytes, env: dict[str, str]) -> None:
+def authorize(checker: list[str], payload: bytes, env: dict[str, str], cancellation: Cancellation) -> None:
     try:
-        result = subprocess.run(checker, input=payload, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, cwd="/", env=env,
-                                start_new_session=True, timeout=10)
+        with subprocess.Popen(checker, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, cwd="/", env=env, start_new_session=True) as child:
+            with cancellation.supervise(child):
+                child.communicate(input=payload, timeout=CHECKER_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         raise Refusal("card") from None
-    if result.returncode != 0:
+    if child.returncode != 0:
         raise Refusal("card")
 
 
@@ -237,6 +278,7 @@ def main(words: list[str]) -> int:
     if uid == 0:
         print("config", file=sys.stderr)
         return 2
+    cancellation = Cancellation()
     user = pwd.getpwuid(uid)
     caller = os.environ.get("SUDO_UID", "")
     caller_uid = int(caller) if re.fullmatch(r"[0-9]{1,10}", caller) else uid
@@ -266,28 +308,39 @@ def main(words: list[str]) -> int:
                 secret_paths = [Path(path) for path in paths]
                 block_paths(request.argv, secret_paths)
                 secrets = secret_values(secret_paths)
+                if cancellation.signum:
+                    raise Interrupted
                 if request.proof is not None:
                     checker = command(config.get("card_checker"))
                     block_paths(checker, secret_paths)
                     payload = json.dumps({"caller_uid": caller_uid, "account": user.pw_name,
                                           "name": name, "args": request.args, "proof": request.proof}).encode()
-                    authorize(checker, payload, env)
-                child_rc, raw = capture(request.argv, env)
+                    authorize(checker, payload, env, cancellation)
+                if cancellation.signum:
+                    raise Interrupted
+                child_rc, raw = capture(request.argv, env, cancellation)
                 output = redact(raw, secrets)
                 rc = child_rc
             except Refusal as error:
                 reason = error.reason
-            except (OSError, UnicodeError, re.error):
+            except Interrupted:
+                pass  # The recorded signal determines the audit outcome below.
+            except (OSError, UnicodeError, re.error, subprocess.TimeoutExpired):
                 reason = "execution"
-            line = json.dumps({"time": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                               "caller_uid": caller_uid, "name": name, "rc": rc}).encode() + b"\n"
+            if cancellation.signum:
+                rc, reason = 128 + cancellation.signum, "interrupted"
+            record = {"time": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                      "caller_uid": caller_uid, "name": name, "rc": rc}
+            if reason == "interrupted":
+                record["outcome"] = reason
+            line = json.dumps(record).encode() + b"\n"
             if audit.write(line) != len(line):
                 raise Refusal("audit")
     except (OSError, Refusal):
         reason = "audit"
     if reason:
         print(reason, file=sys.stderr)
-        return 2
+        return rc if reason == "interrupted" else 2
     sys.stdout.buffer.write(output)
     return rc
 
