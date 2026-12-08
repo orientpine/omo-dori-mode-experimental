@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { leadDownTick, wakeCheck } from "../src/lead-down.ts";
 import { writeFrozen } from "../src/frozen.ts";
@@ -101,6 +101,21 @@ test("wake waits for watch's configured window and late start, then watch yields
   }
 });
 
+test("watch first seeing the outage after wake takes over does not delay its next retry", async () => {
+  const state = withState();
+  try {
+    const { host, tick } = fixture(state.dir);
+    expect(await tick(0)).toEqual([]);
+    expect(await tick(32)).toEqual([expect.stringContaining("WAKE_STARTED")]);
+    expect(await tick(33, leadDownTick)).toEqual([expect.stringContaining("LEAD_DOWN")]);
+    expect(await tick(41)).toEqual([]);
+    expect(await tick(42)).toEqual([expect.stringContaining(`WAKE_STARTED ${PANE} down since ${new Date(NOW).toISOString()}`)]);
+    expect(host.starts).toBe(2);
+  } finally {
+    state.done();
+  }
+});
+
 test("disabled automation and a frozen lead are never started", async () => {
   const state = withState();
   try {
@@ -150,6 +165,40 @@ test.skipIf(process.platform === "win32")("the real CLI delegates a fake account
     expect(await invoke("down")).toStartWith(`WAKE_STARTED ${PANE}`);
     expect(await invoke("down")).toBe("");
     expect((await Bun.file(starts).text()).trim().split("\n")).toEqual([expect.stringContaining(`self-restart.sh --start ${ID} ${PANE}`)]);
+  } finally {
+    state.done();
+  }
+});
+
+test.skipIf(process.platform !== "linux")("the same-account service PATH lets the direct CLI find a healthy herdr lead", async () => {
+  const state = withState();
+  try {
+    const home = state.dir;
+    const pane = "w1:p2";
+    const bin = join(home, ".local/bin");
+    const configDir = join(home, ".dori");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(configDir);
+    writeFileSync(join(configDir, "config.json"), JSON.stringify({ leadPane: pane, runtime: "herdr", update: { repo: home } }));
+    writeFileSync(join(bin, "herdr"), `#!/bin/sh
+case "$*" in
+  'pane get ${pane}') echo '{"result":{"pane":{"pane_id":"${pane}"}}}' ;;
+  'pane process-info --pane ${pane}') echo '{"result":{"process_info":{"foreground_processes":[{"pid":42,"cmdline":"omo --model m"}]}}}' ;;
+  *) exit 9 ;;
+esac
+`, { mode: 0o700 });
+
+    const unit = await Bun.file(new URL("../../setups/wake-check/dori-wake-check.service", import.meta.url)).text();
+    // Emulate the unit's PATH override and %h without starting systemd. Drop host directories so only fixture tools can run.
+    const servicePath = /^Environment=PATH=(.+)$/m.exec(unit)?.[1] ?? "";
+    const path = servicePath.replaceAll("%h", home).split(":").filter((dir) => dir.startsWith(`${home}/`)).join(":");
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "../src/cli.ts"), "wake-check"], {
+      cwd: home,
+      env: { HOME: home, PATH: path || join(home, "empty-path") },
+      stdout: "pipe", stderr: "pipe", stdin: "ignore",
+    });
+    const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    expect({ code, err, out: out.trim() }).toEqual({ code: 0, err: "", out: "WAKE_OK" });
   } finally {
     state.done();
   }

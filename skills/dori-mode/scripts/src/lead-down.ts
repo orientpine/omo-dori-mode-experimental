@@ -198,9 +198,11 @@ const recoverLocked = async (deps: FlowDeps, context: Pick<Attempt, "pane" | "so
   const since = Date.parse(next.since);
   const grace = deps.config.leadReviveMin * 60_000;
   if (source === "wake") {
-    // Reserve the normal three attempt slots and their settling time, even if watch hasn't run.
-    const watchSince = Date.parse(watched?.since ?? next.since);
-    if (now < Math.max(watchSince + grace + REVIVE_MAX * REVIVE_EVERY_MS, lastAttempt(watched) + REVIVE_EVERY_MS)) return out;
+    if (!next.lastReviveAt) {
+      // Reserve watch's window only until wake takes over; a late watch cannot move wake's retry schedule.
+      const watchSince = Date.parse(watched?.since ?? next.since);
+      if (now < Math.max(watchSince + grace + REVIVE_MAX * REVIVE_EVERY_MS, lastAttempt(watched) + REVIVE_EVERY_MS)) return out;
+    }
   } else if (wake?.lastReviveAt || now - since < grace) return out;
 
   if (source === "wake" && now - lastAttempt(next) < REVIVE_EVERY_MS) return out;
