@@ -67,7 +67,7 @@ export const inboxRows = (file: string, note: (line: string) => void): unknown[]
   let skipped = 0;
   for (const line of existsSync(file) ? readFileSync(file, "utf8").split("\n") : []) {
     if (!line.trim()) continue;
-    const row = parsed(line);
+    const row = parseInboxLine(line);
     if (row === undefined || row.at > 0) skipped++;
     if (row !== undefined) rows.push(row.value);
   }
@@ -76,7 +76,7 @@ export const inboxRows = (file: string, note: (line: string) => void): unknown[]
 };
 
 // the line as a row, else the longest whole row it ends with (a torn row's prefix before it), with where that row starts
-const parsed = (line: string): { readonly value: unknown; readonly at: number } | undefined => {
+export const parseInboxLine = (line: string): { readonly value: unknown; readonly at: number } | undefined => {
   for (let at = 0; at >= 0; at = line.indexOf("{", at + 1)) {
     try {
       return { value: JSON.parse(line.slice(at)), at };

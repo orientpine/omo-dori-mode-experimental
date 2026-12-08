@@ -1,4 +1,5 @@
 import type { RuntimeChoice } from "./run.ts";
+import type { BridgeConfig } from "./config-alert-bridge.ts";
 import type { RelatedSettings } from "./related-thread.ts";
 import type { StateGitSettings } from "./state-git.ts";
 import type { SupervisionSettings } from "./supervision.ts";
@@ -38,7 +39,7 @@ export type GuardThresholds = {
 
 export type Backend = "herdr" | "aoe";
 
-export type DoriConfig = {
+export type DoriConfig = BridgeConfig & {
   readonly backend: Backend;
   readonly runtime?: RuntimeChoice["kind"];
   // https://github.com/sisyphuslabs/dori-superagent/pull/284: identifies the runtime of the existing lead session.
