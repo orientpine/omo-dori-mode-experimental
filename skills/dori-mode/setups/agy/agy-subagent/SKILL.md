@@ -27,7 +27,7 @@ dori-agy -f "$f" --data public [--model gemini-4-neon-high] [--timeout 1200]; ec
   `personal` and `company` are refused (exit 9) until the owner decides the Interactions training-use setting
   (terms 5). Do not relabel such material as `public` to get it through. Files under `private/`, `*.private.*`,
   and text with a resident or mobile number are refused even when labeled `public`.
-- One call at a time (flock in the wrapper); a second caller waits up to 900 s. Calls take 30 to 600 s.
+- One call at a time per account (flock in the wrapper); a second caller waits up to 900 s. Calls take 30 to 600 s.
 - The prompt goes in whole: agy does not see this session. By default a guard line asks for a text-only answer.
   `--raw` drops it.
 

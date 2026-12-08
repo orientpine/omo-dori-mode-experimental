@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { alive, ask, calls, fake, finish, promptFile, run, t, TOOL, useAgyDirs, waitFor } from "./fixtures/dori-agy-fake.ts";
+import { alive, ask, calls, fake, finish, promptFile, run, acct, t, TOOL, useAgyDirs, waitFor } from "./fixtures/dori-agy-fake.ts";
 
 useAgyDirs();
 
@@ -68,7 +68,7 @@ test("--timeout cannot raise the per-call cap", async () => {
 test("a suspension-style refusal halts this and every later call", async () => {
   const banned = await finish(run(fake({ mode: "ban" }), ask()));
   expect(banned.code).toBe(4);
-  expect(existsSync(join(t.state, "HALTED"))).toBe(true);
+  expect(existsSync(acct("HALTED"))).toBe(true);
   const later = await finish(run(fake(), ask()));
   expect(later.code).toBe(4);
   expect(calls()).toBe(1);
@@ -77,7 +77,7 @@ test("a suspension-style refusal halts this and every later call", async () => {
 test("an ordinary agy error is reported without halting", async () => {
   const r = await finish(run(fake({ mode: "error" }), ask()));
   expect(r.code).toBe(6);
-  expect(existsSync(join(t.state, "HALTED"))).toBe(false);
+  expect(existsSync(acct("HALTED"))).toBe(false);
 });
 
 test("an empty answer is DORI_AGY_EMPTY with a non-zero exit", async () => {
@@ -86,7 +86,7 @@ test("an empty answer is DORI_AGY_EMPTY with a non-zero exit", async () => {
   expect(r.out).toBe("");
   expect(r.err).toContain("DORI_AGY_EMPTY conversation=c-2");
   expect(r.err).not.toContain("DORI_AGY_OK");
-  expect(existsSync(join(t.state, "HALTED"))).toBe(false);
+  expect(existsSync(acct("HALTED"))).toBe(false);
 });
 
 test("a text-only guard goes before the prompt by default; --raw sends the prompt as it is", async () => {
@@ -117,8 +117,8 @@ test("a quota answer stops at once with no retry, and later calls are refused wh
   expect(stopped.code).toBe(8);
   expect(stopped.err).toContain("DORI_AGY_QUOTA");
   expect(calls()).toBe(1);
-  expect(existsSync(join(t.state, "QUOTA_STOP"))).toBe(true);
-  expect(existsSync(join(t.state, "HALTED"))).toBe(false);
+  expect(existsSync(acct("QUOTA_STOP"))).toBe(true);
+  expect(existsSync(acct("HALTED"))).toBe(false);
   const later = await finish(run(fake({ geminiLeft: "0%" }), ask()));
   expect(later.code).toBe(8);
   expect(later.err).toContain("used up until 2026-12-12T22:22:15Z");
@@ -129,7 +129,7 @@ test("the quota stop lifts by itself once agy usage shows the quota back", async
   expect((await finish(run(fake({ mode: "quota" }), ask()))).code).toBe(8);
   const back = await finish(run(fake({ geminiLeft: "40%" }), ask()));
   expect(back.code).toBe(0);
-  expect(existsSync(join(t.state, "QUOTA_STOP"))).toBe(false);
+  expect(existsSync(acct("QUOTA_STOP"))).toBe(false);
   expect(calls()).toBe(2);
 });
 

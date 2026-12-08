@@ -7,6 +7,8 @@ import { join } from "node:path";
 export const TOOL = join(import.meta.dir, "../../../setups/agy/dori-agy");
 // one fresh folder per test: the fake agy, its records (fake/), the tool's state (state/) and prompt files
 export const t = { dir: "", state: "", fakeDir: "" };
+// the account folder beside the login file: the lock, HALTED, QUOTA_STOP and agy's own home
+export const acct = (...parts: string[]): string => join(t.dir, ".gemini/dori-agy", ...parts);
 export const useAgyDirs = (): void => {
   beforeEach(() => {
     t.dir = mkdtempSync(join(tmpdir(), "dori-agy-test-"));

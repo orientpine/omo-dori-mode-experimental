@@ -12,9 +12,8 @@
 // First used on ZzangDori's account (2026-11-26 to 2026-12-08), moved into the fork unchanged apart from finding agy.
 import { parseArgs } from "node:util";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 const env = process.env;
 // where agy is: DORI_AGY_BIN, else the official installer's place (curl -fsSL https://antigravity.google/cli | bash puts it
@@ -31,10 +30,13 @@ const EXIT = { ok: 0, usage: 2, missing: 3, halted: 4, timeout: 5, agy: 6, empty
 const GUARD = "도구·파일·명령을 쓰지 말고 계획도 세우지 말고, 아래 부탁에 글로만 바로 답해 줘.\n\n";
 // what Google's suspension answers say (11/16 report cases): stop, never retry or switch accounts
 const BANNED = /violation of terms of service|TOS_VIOLATION|PERMISSION_DENIED|service has been disabled|account (has been )?(suspended|disabled)/i;
-const HALTED = join(STATE, "HALTED");
+// the account folder beside the login file holds what belongs to the Google account, not to one caller: the lock (taken
+// by the wrapper), the suspension and quota stops, and agy's own home. Calls with other state folders share it
+const ACCOUNT = join(homedir(), ".gemini/dori-agy");
+const HALTED = join(ACCOUNT, "HALTED");
 // Google's quota answer (RESOURCE_EXHAUSTED / 429); after one, calls stay refused until `agy usage` shows the quota back
 const QUOTA = /RESOURCE_EXHAUSTED|quota|rate.?limit|\b429\b/i;
-const QUOTA_STOP = join(STATE, "QUOTA_STOP");
+const QUOTA_STOP = join(ACCOUNT, "QUOTA_STOP");
 const PRIVATE_OK = join(STATE, "PRIVATE_OK");
 const DATA = ["public", "personal", "company"] as const;
 // a last net under a wrong --data public: private/ paths, resident numbers, mobile numbers
@@ -58,6 +60,18 @@ if (!opts.file) fail(EXIT.usage, `DORI_AGY_USAGE -f <prompt file> is required\n$
 if (!DATA.includes(opts.data as (typeof DATA)[number])) fail(EXIT.usage, `DORI_AGY_USAGE --data must be one of ${DATA.join("|")}: public = public documents, our own code and test text; personal = the owner's, his wife's or anyone else's personal material; company = company material\n${USAGE}`);
 const BIN = findAgy() ?? fail(EXIT.missing, `DORI_AGY_NOT_INSTALLED no agy here (${env["DORI_AGY_BIN"] ? `DORI_AGY_BIN=${env["DORI_AGY_BIN"]} does not exist` : "not in ~/.local/bin nor on PATH"}): nothing was sent. To connect Antigravity, install it (curl -fsSL https://antigravity.google/cli | bash), log in once with AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy, as skills/dori-mode/setups/agy/README.md says; otherwise go on without agy`);
 mkdirSync(STATE, { recursive: true, mode: 0o700 });
+mkdirSync(ACCOUNT, { recursive: true, mode: 0o700 });
+// a stop an older dori-agy kept in the state folder moves to the account; one that cannot move still counts there
+for (const stop of [HALTED, QUOTA_STOP]) {
+  const old = join(STATE, basename(stop));
+  if (!existsSync(old) || existsSync(stop)) continue;
+  try {
+    renameSync(old, stop);
+  } catch {
+    fail(EXIT.halted, `DORI_AGY_HALTED a stop of an older dori-agy is at ${old} and could not move to ${stop}; a person moves it; nothing was sent`);
+  }
+}
+if (existsSync(join(STATE, "HALTED"))) fail(EXIT.halted, `DORI_AGY_HALTED ${join(STATE, "HALTED")} is there; a person must check the account and remove it`);
 if (existsSync(HALTED)) fail(EXIT.halted, `DORI_AGY_HALTED an earlier call got a suspension-style refusal (${readFileSync(HALTED, "utf8").trim()}); a person must check the account and remove ${HALTED}`);
 
 const prompt = (() => {
@@ -86,32 +100,33 @@ const cwd = realpathSync(join(STATE, "work"));
 // (https://antigravity.google/docs/customization-discovery), and saved settings outrank plan mode. So it runs with a home of
 // its own, where nothing of the user's is but a link to the login token file: agy keeps its own built-ins there and finds
 // none of the user's customizations. The token is never read or copied here; one agy rewrites (a new file renamed over
-// the link) is renamed back over the user's file, and the link is set again. The home sits beside the login file, so the
-// rename never crosses filesystems (if it fails anyway, calls stop with kind=login), and there is one home per state
-// folder, ~/.gemini/dori-agy-home/<its hash>, so the state folder's lock guards every touch of that home's link
-const AGY_HOME = join(homedir(), ".gemini/dori-agy-home", createHash("sha256").update(realpathSync(STATE)).digest("hex").slice(0, 16));
+// the link) is renamed back over the user's file, and the link is set again. The home, ~/.gemini/dori-agy/home, sits
+// beside the login file, so the rename never crosses filesystems, and the account lock guards every touch of its link;
+// any failure there ends the call with kind=login
+const AGY_HOME = join(ACCOUNT, "home");
 const TOKEN = ".gemini/antigravity-cli/antigravity-oauth-token";
 const userToken = join(homedir(), TOKEN);
 const homeToken = join(AGY_HOME, TOKEN);
+const loginFailed = (e: unknown): never => fail(EXIT.agy, `DORI_AGY_ERROR kind=login: the link from agy's home ${homeToken} to the login file ${userToken} could not be set (${(e as NodeJS.ErrnoException).code ?? "error"}); if a file is left at the first path it is agy's refreshed login, and a person moves it over the second; nothing more is sent until then`);
 const linkToken = (): void => {
-  mkdirSync(dirname(homeToken), { recursive: true, mode: 0o700 });
-  const st = (() => {
-    try {
-      return lstatSync(homeToken);
-    } catch {
-      return undefined; // no link yet
-    }
-  })();
-  if (st?.isSymbolicLink() && readlinkSync(homeToken) === userToken) return;
-  if (st?.isFile()) {
-    try {
+  try {
+    mkdirSync(dirname(homeToken), { recursive: true, mode: 0o700 });
+    const st = (() => {
+      try {
+        return lstatSync(homeToken);
+      } catch {
+        return undefined; // no link yet
+      }
+    })();
+    if (st?.isSymbolicLink() && readlinkSync(homeToken) === userToken) return;
+    if (st?.isFile()) {
       mkdirSync(dirname(userToken), { recursive: true, mode: 0o700 });
       renameSync(homeToken, userToken);
-    } catch (e) {
-      fail(EXIT.agy, `DORI_AGY_ERROR kind=login: agy saved a refreshed login at ${homeToken} that could not go back over ${userToken} (${(e as NodeJS.ErrnoException).code ?? "error"}); a person must move it there; nothing more is sent until then`);
-    }
-  } else if (st) rmSync(homeToken, { recursive: true, force: true });
-  symlinkSync(userToken, homeToken);
+    } else if (st) rmSync(homeToken, { recursive: true, force: true });
+    symlinkSync(userToken, homeToken);
+  } catch (e) {
+    loginFailed(e);
+  }
 };
 linkToken();
 // only what agy needs from the environment: no tokens or dori settings of this account leak into it
@@ -174,12 +189,21 @@ const argv = [BIN, "--input-format", "stream-json", "--output-format", "stream-j
   ...(opts.conversation ? ["--conversation", opts.conversation] : []), ...(opts.model ? ["--model", opts.model] : [])];
 const started = Date.now();
 // setsid makes agy the leader of its own process group, so a timeout kills everything it started
-const proc = Bun.spawn(["setsid", ...argv], { cwd, env: childEnv, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+// agy also gets the account lock (fd 9, which the wrapper took): a supervisor killed outright leaves the lock with agy
+// until agy ends, so no other call shares its home meanwhile
+const proc = Bun.spawn(["setsid", ...argv], { cwd, env: childEnv, stdio: ["pipe", "pipe", "pipe", "ignore", "ignore", "ignore", "ignore", "ignore", "ignore", "inherit"] });
 const killAgy = (): void => {
   try { process.kill(-proc.pid, "SIGKILL"); } catch { /* the group already ended */ }
 };
 // agy is in its own session, out of reach of a signal to this one: a supervisor that is stopped takes agy's group with it
-for (const [sig, n] of [["SIGINT", 2], ["SIGTERM", 15], ["SIGHUP", 1]] as const) process.on(sig, () => { killAgy(); void proc.exited.then(() => process.exit(128 + n)); });
+for (const [sig, n] of [["SIGINT", 2], ["SIGTERM", 15], ["SIGHUP", 1]] as const)
+  process.on(sig, () => {
+    killAgy();
+    void proc.exited.then(() => {
+      linkToken();
+      process.exit(128 + n);
+    });
+  });
 let timedOut = false;
 const timer = setTimeout(() => {
   timedOut = true;
@@ -206,16 +230,27 @@ const quota = !timedOut && !banned && status !== "SUCCESS" && QUOTA.test(`${resu
 // metadata only: never the prompt, the answer, or agy's error text (it may quote the prompt)
 const record = { at: new Date().toISOString(), day, conversation_id: result?.conversation_id ?? "", status, banned, quota, agy_exit: code, seconds, data: opts.data,
   prompt_bytes: Buffer.byteLength(prompt), raw: !!opts.raw, response_bytes: Buffer.byteLength(result?.response ?? ""), total_tokens: result?.usage?.total_tokens ?? null };
-appendFileSync(join(STATE, "calls.jsonl"), JSON.stringify(record) + "\n", { mode: 0o600 });
-// the stops are written before the login is put back, so a failure there never loses one
-if (banned) writeFileSync(HALTED, `${record.at} status=${status} agy_exit=${code}\n`, { mode: 0o600 });
-if (quota) writeFileSync(QUOTA_STOP, `${record.at} status=${status} agy_exit=${code}\ngroups=${[...new Set([...stopped, ...groupsOf(opts.model)])].join("|")}\n`, { mode: 0o600 });
+// the stops first, then the login, then the record: a full disk or a failed rename never loses a stop or the answer
+const written = (path: string, text: string): string => {
+  try {
+    writeFileSync(path, text, { mode: 0o600 });
+    return "";
+  } catch (e) {
+    return ` (the stop could not be written at ${path}: ${(e as NodeJS.ErrnoException).code ?? "error"}; stop using agy until a person checks)`;
+  }
+};
+const stopNote = banned ? written(HALTED, `${record.at} status=${status} agy_exit=${code}\n`) : quota ? written(QUOTA_STOP, `${record.at} status=${status} agy_exit=${code}\ngroups=${[...new Set([...stopped, ...groupsOf(opts.model)])].join("|")}\n`) : "";
 linkToken();
+try {
+  appendFileSync(join(STATE, "calls.jsonl"), JSON.stringify(record) + "\n", { mode: 0o600 });
+} catch (e) {
+  console.error(`DORI_AGY_RECORD_FAILED ${join(STATE, "calls.jsonl")}: ${(e as NodeJS.ErrnoException).code ?? "error"}`);
+}
 const tail = `conversation=${record.conversation_id || "-"} seconds=${seconds} tokens=${record.total_tokens ?? "-"}`;
 
 if (timedOut) fail(EXIT.timeout, `DORI_AGY_TIMEOUT killed after ${timeoutS}s; ${tail}`);
-if (banned) fail(EXIT.halted, `DORI_AGY_HALTED agy answered with a suspension-style refusal; every later call is refused until a person removes ${HALTED}; ${tail}`);
-if (quota) fail(EXIT.quota, `DORI_AGY_QUOTA Google answered that the quota is used up; do not retry, tell the lead in one line; later calls are refused until agy usage shows the quota back; ${tail}`);
+if (banned) fail(EXIT.halted, `DORI_AGY_HALTED agy answered with a suspension-style refusal; every later call is refused until a person removes ${HALTED}${stopNote}; ${tail}`);
+if (quota) fail(EXIT.quota, `DORI_AGY_QUOTA Google answered that the quota is used up; do not retry, tell the lead in one line; later calls are refused until agy usage shows the quota back${stopNote}; ${tail}`);
 // agy's error text may quote the prompt or the answer, so only its kind is printed
 const agyError = `${result?.error ?? ""}\n${err}`;
 const kind = /not logged in|authenticat|\b401\b/i.test(agyError) ? "auth" : /network|ECONN|unavailable|\b503\b|deadline/i.test(agyError) ? "network" : "other";

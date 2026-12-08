@@ -88,7 +88,7 @@ dori-agy -f <prompt file> --data public|personal|company [--model <slug>] [--con
 
 - The prompt comes from a file and goes to agy on stdin, never on the command line or in a log. The answer is on
   stdout, one status line (`DORI_AGY_OK conversation=... seconds=... tokens=...`) on stderr.
-- agy runs with a home of its own, `~/.gemini/dori-agy-home/<one per state folder>` (beside your login file), so it never reads your agy settings, rules, skills, custom agents,
+- agy runs with a home of its own, `~/.gemini/dori-agy/home` (beside your login file), so it never reads your agy settings, rules, skills, custom agents,
   hooks, plugins or MCP servers in `~/.gemini` (saved settings would outrank plan mode, and rules and skill descriptions
   would go into every prompt). That home holds only a link to your login file
   (`~/.gemini/antigravity-cli/antigravity-oauth-token`), never a copy; when agy refreshes the login it saves a new file
@@ -97,7 +97,10 @@ dori-agy -f <prompt file> --data public|personal|company [--model <slug>] [--con
 - agy runs in plan mode in its sandbox, without `--dangerously-skip-permissions`, so it answers in text and asks for
   no approvals. Plan mode may still read files in its workspace, so agy always works in the tool's own empty folder
   (`<state>/work`); there is no option to point it at other files. A line asking for a text-only answer goes before the prompt; `--raw` leaves it out.
-- One call at a time (a `flock` in the wrapper; a second caller waits up to `DORI_AGY_LOCK_WAIT`, 900 s, then 75).
+- One call at a time per account, whatever state folder a caller uses (a `flock` on `~/.gemini/dori-agy/lock` in the
+  wrapper, which agy holds too; a second caller waits up to `DORI_AGY_LOCK_WAIT`, 900 s, then 75). The suspension and
+  quota stops (`HALTED`, `QUOTA_STOP`) are the account's too, in `~/.gemini/dori-agy/`; `calls.jsonl`, `PRIVATE_OK` and
+  the work folder stay in the state folder.
   Each call is cut at `--timeout`, at most `DORI_AGY_TIMEOUT_MAX` (1200 s), with everything agy started; so is a call whose
   `dori-agy` is stopped (SIGINT, SIGTERM, SIGHUP).
 - No count cap: Google's own 5-hour and weekly quota is the limit.
@@ -115,7 +118,7 @@ mobile number is refused, also when it is reached through a link or a relative p
 | 0 | `DORI_AGY_OK` | the answer is on stdout; check its claims against the files before relying on them |
 | 2 | `DORI_AGY_USAGE` | fix the call |
 | 3 | `DORI_AGY_NOT_INSTALLED` | no agy here: set it up as above, or go on without agy |
-| 4 | `DORI_AGY_HALTED` | a suspension-style refusal: every later call stops until a person checks the account and removes `<state>/HALTED` |
+| 4 | `DORI_AGY_HALTED` | a suspension-style refusal: every later call stops until a person checks the account and removes `~/.gemini/dori-agy/HALTED` |
 | 5 | `DORI_AGY_TIMEOUT` | split the job smaller; do not just resend it |
 | 6 | `DORI_AGY_ERROR` | only the kind is printed (agy's own text may quote the prompt): `kind=auth` log in again as above, `kind=network` retry once, `kind=login` agy's refreshed login could not go back over yours (the line says where it is; a person moves it), `kind=other` tell the lead |
 | 7 | `DORI_AGY_EMPTY` | agy ended with no text; ask once more as a text-only ask |

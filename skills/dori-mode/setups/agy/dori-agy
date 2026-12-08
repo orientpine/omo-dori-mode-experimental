@@ -8,14 +8,16 @@
 #       11 agy would load workspace rules (DORI_AGY_CONTEXT), 75 busy
 set -euo pipefail
 STATE="${DORI_AGY_STATE:-$HOME/.local/state/dori-agy}"
-mkdir -p "$STATE"
-chmod 700 "$STATE"
+# the lock is the account's, beside the login file: calls with any state folder on this account go one at a time
+ACCOUNT="$HOME/.gemini/dori-agy"
+mkdir -p "$STATE" "$ACCOUNT"
+chmod 700 "$STATE" "$ACCOUNT"
 HERE="$(dirname "$(readlink -f "$0")")"
 WAIT="${DORI_AGY_LOCK_WAIT:-900}"
 if [ "$WAIT" = "0" ]; then LOCK=(-n); else LOCK=(-w "$WAIT"); fi
 BUN="${DORI_AGY_BUN:-$(command -v bun || echo "$HOME/.bun/bin/bun")}"
 # the lock is held on fd 9, which bun inherits: bun then takes this pid, so stopping the pid dori-agy was started with
 # reaches the supervisor, which takes agy down with it (flock with a command would fork and not pass the signal on)
-exec 9>"$STATE/lock"
+exec 9>"$ACCOUNT/lock"
 flock -E 75 "${LOCK[@]}" 9 || exit $?
 exec "$BUN" "$HERE/dori-agy.ts" "$@"
