@@ -126,7 +126,7 @@ mobile number is refused, also when it is reached through a link or a relative p
 | 8 | `DORI_AGY_QUOTA` | Google says the quota is used up: no retry, tell the lead in one line; the stop names that model group (every group without `--model`, since agy then uses its saved model); a later call to a stopped group asks `agy usage` first and stays refused until it shows the quota back, while calls to other groups go on |
 | 9 | `DORI_AGY_PRIVATE` | that material does not go to agy; tell the lead if the job needs it |
 | 11 | `DORI_AGY_CONTEXT` | agy would put workspace rules into the prompt, unchecked beside it: `AGENTS.md`, `GEMINI.md` or `.agents/` in `<state>/work`, or in a folder above it up to the repository root when it is in one: move them away for dori-agy's calls |
-| 75 | (busy) | only with `DORI_AGY_LOCK_WAIT=0`: wait, or go on without agy |
+| 75 | (busy) | another call on this account held the lock past `DORI_AGY_LOCK_WAIT` (900 s; at once with `0`): wait, or go on without agy |
 
 ## Limits
 
