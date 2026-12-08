@@ -114,8 +114,17 @@ mobile number is refused, also when it is reached through a link or a relative p
 | 8 | `DORI_AGY_QUOTA` | Google says the quota is used up: no retry, tell the lead in one line; the stop names that model group (every group without `--model`, since agy then uses its saved model); a later call to a stopped group asks `agy usage` first and stays refused until it shows the quota back, while calls to other groups go on |
 | 9 | `DORI_AGY_PRIVATE` | that material does not go to agy; tell the lead if the job needs it |
 | 10 | `DORI_AGY_PERMISSIONS` | agy's saved settings (`~/.gemini/antigravity-cli/settings.json`) allow more than its defaults (any `permissions.allow` rule, `allowNonWorkspaceAccess`, a `toolPermission` other than unset, `request-review` or `strict`), which would outrank plan mode: take them out in agy's `/permissions` or `/config` |
-| 11 | `DORI_AGY_CONTEXT` | agy would put rule files into the prompt (`~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.gemini/config/AGENTS.md`, `~/.gemini/config/GEMINI.md`, `~/.gemini/config/rules/*.md`, or `AGENTS.md`, `GEMINI.md`, `.agents/` in `<state>/work` or a folder above it), unchecked beside the prompt: move them away for dori-agy's calls |
+| 11 | `DORI_AGY_CONTEXT` | agy would put context into the prompt, unchecked beside it: personal rules, rule manifests, hooks or plugins (`~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`, and `AGENTS.md`, `GEMINI.md`, `rules/`, `rules.json`, `hooks.json`, `plugins/`, `plugins.json` in `~/.gemini/config/`), or `AGENTS.md`, `GEMINI.md`, `.agents/` in `<state>/work` (and the folders above it up to the repository root when it is in one): move them away for dori-agy's calls. Skills, custom agents and MCP servers do not count: agy loads only their names, and using one needs a permission a headless call does not get |
 | 75 | (busy) | only with `DORI_AGY_LOCK_WAIT=0`: wait, or go on without agy |
+
+## Limits
+
+`dori-agy` keeps a prompt from carrying what it should not, and keeps agy from taking more than the prompt: it checks
+the prompt file, refuses agy settings that widen its permissions and context agy would add to the prompt, and runs agy
+in plan mode, in its sandbox, in an empty folder. It trusts agy itself to keep to its documented permissions and
+discovery: an agy release that reads more than its documentation says, or Google's handling of what is sent, is
+outside what this tool can check. It reads agy's settings and folders only as they are documented on the day it was
+written (2026-12-08); a new kind of customization agy adds later is not known to it until this tool is changed.
 
 ## Remove
 

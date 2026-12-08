@@ -101,17 +101,32 @@ test("saved agy settings that widen what it may read or run refuse the call befo
   expect((await finish(run(bin, ask()))).code).toBe(0);
 });
 
-test("rule files agy would put into the prompt (global, or in the work folder and its parents) refuse the call before anything is sent", async () => {
+test("context agy would put into the prompt (personal rules, manifests, hooks, plugins, or rules in the workspace) refuses the call before anything is sent", async () => {
   const bin = fake();
-  for (const rule of [".gemini/GEMINI.md", ".gemini/config/AGENTS.md", ".gemini/config/rules/private.md", "AGENTS.md"]) {
-    const path = join(t.dir, rule);
+  const work = join(t.state, "work");
+  for (const source of [".gemini/GEMINI.md", ".gemini/config/AGENTS.md", ".gemini/config/rules/private.md", ".gemini/config/rules.json", ".gemini/config/hooks.json", ".gemini/config/plugins/p/plugin.json", "state/work/AGENTS.md", "state/work/.agents/rules/r.md"]) {
+    const path = join(t.dir, source);
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, "@[notes](/home/someone/private/notes.md)");
+    writeFileSync(path, "{}");
     const r = await finish(run(bin, ask()));
     expect(r.code).toBe(11);
-    expect(r.err).toContain(`DORI_AGY_CONTEXT ${path}`);
-    rmSync(path);
+    expect(r.err).toContain("DORI_AGY_CONTEXT");
+    // the first three parts are the file itself or the folder agy reads (rules/, plugins/, .agents/)
+    rmSync(join(t.dir, source.split("/").slice(0, 3).join("/")), { recursive: true, force: true });
   }
   expect(calls()).toBe(0);
+  mkdirSync(work, { recursive: true });
   expect((await finish(run(bin, ask()))).code).toBe(0);
+});
+
+test("folders above the work folder count only inside a repository, as in agy: the installer's ~/.agents is no obstacle", async () => {
+  const bin = fake();
+  mkdirSync(join(t.dir, ".agents/skills/dori-mode"), { recursive: true });
+  writeFileSync(join(t.dir, ".agents/skills/dori-mode/SKILL.md"), "dori");
+  writeFileSync(join(t.dir, "AGENTS.md"), "home rules");
+  expect((await finish(run(bin, ask()))).code).toBe(0);
+  mkdirSync(join(t.dir, ".git"));
+  const inRepo = await finish(run(bin, ask()));
+  expect(inRepo.code).toBe(11);
+  expect(inRepo.err).toContain(join(t.dir, "AGENTS.md"));
 });

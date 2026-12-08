@@ -102,23 +102,37 @@ if (existsSync(SETTINGS)) {
   if (widening.length) fail(EXIT.permissions, `DORI_AGY_PERMISSIONS ${SETTINGS} widens what agy may read or run (${widening.join(", ")}): nothing was sent; dori-agy runs agy only on its default permissions (deny rules are fine), so take these out in agy's /permissions or /config`);
 }
 
-// agy puts its rule files into the prompt of every call (https://antigravity.google/docs/rules): the global ones and those
-// in the work folder and its parents, and a rule may inline other files. They would go out beside a public prompt without
-// the checks above, so any rule file agy would load refuses the call
-const RULE_NAMES = ["AGENTS.md", "GEMINI.md", ".agents", ".agent"];
+// agy puts context into the prompt of every call (https://antigravity.google/docs/customization-discovery): the personal
+// rules, rule manifests, hooks and plugins under ~/.gemini, and AGENTS.md, GEMINI.md and the .agents/ folder of the
+// workspace: the work folder, and each folder above it up to the repository root when it sits in one. A rule may inline
+// other files, a hook may add messages. All of it would go out beside a public prompt without the checks above, so any
+// of it refuses the call. Skills, custom agents and MCP servers stay: agy loads only their names, and using one is a
+// tool call that the default permissions ask for, which a headless call denies
+const AGENT_DIRS = [".agents", ".agent", "_agents", "_agent"];
+const exists = (p: string): boolean => existsSync(p);
 const ruleFiles = (): string[] => {
   const gemini = join(homedir(), ".gemini");
-  const found = ["AGENTS.md", "GEMINI.md", "config/AGENTS.md", "config/GEMINI.md"].map((f) => join(gemini, f)).filter((p) => existsSync(p));
-  const modular = join(gemini, "config/rules");
-  if (existsSync(modular)) found.push(...readdirSync(modular).filter((f) => f.endsWith(".md")).map((f) => join(modular, f)));
-  for (let d = cwd; ; d = dirname(d)) {
-    found.push(...RULE_NAMES.map((f) => join(d, f)).filter((p) => existsSync(p)));
-    if (dirname(d) === d) break;
+  const config = join(gemini, "config");
+  const personal = [join(gemini, "AGENTS.md"), join(gemini, "GEMINI.md"), ...["AGENTS.md", "GEMINI.md", "rules.json", "hooks.json", "plugins.json"].map((f) => join(config, f))].filter(exists);
+  for (const dir of ["rules", "plugins"]) {
+    const at = join(config, dir);
+    if (exists(at) && readdirSync(at).length) personal.push(at);
   }
-  return found;
+  let root: string | undefined;
+  for (let d = cwd; ; d = dirname(d)) {
+    if (exists(join(d, ".git"))) root = d;
+    if (root || dirname(d) === d) break;
+  }
+  const workspace: string[] = [];
+  for (let d = cwd; ; d = dirname(d)) {
+    workspace.push(...["AGENTS.md", "GEMINI.md", ...AGENT_DIRS].map((f) => join(d, f)).filter(exists));
+    if (!root || d === root || dirname(d) === d) break;
+  }
+  if (root && exists(join(root, ".gemini/config.json"))) workspace.push(join(root, ".gemini/config.json"));
+  return [...personal, ...workspace];
 };
 const rules = ruleFiles();
-if (rules.length) fail(EXIT.context, `DORI_AGY_CONTEXT ${rules.join(" ")}: agy would put these rule files into the prompt beside it, unchecked; nothing was sent; move them away for dori-agy's calls`);
+if (rules.length) fail(EXIT.context, `DORI_AGY_CONTEXT ${rules.join(" ")}: agy would put these into the prompt beside it, unchecked; nothing was sent; move them away for dori-agy's calls`);
 
 // QUOTA_STOP names the groups Google said were used up (an older stop with no groups= line: every group). A call asks
 // `agy usage` (not a model call) only for its own groups that are stopped: the model's group, or every group with no
