@@ -53,6 +53,7 @@ const deps: FlowDeps = {
   clock: realClock,
   registry: new Registry(config.stateDir),
   config,
+  ownerInbox: { path: process.env["DORI_DISCORD_INBOX"]?.trim() ?? "", discordId: process.env["DORI_DISCORD_OWNER"]?.trim() ?? "" },
   // a close leaves a thread with an open question card as it is (cards are kept per Discord thread id)
   openCards: (ref: string) => (ref.startsWith("discord:") ? openCardIds(new QuestionStore(cardDir()), discordThreadId(ref)) : []),
   answeredCards: () => new QuestionStore(cardDir()).all().filter((q) => q.status === "answered"),

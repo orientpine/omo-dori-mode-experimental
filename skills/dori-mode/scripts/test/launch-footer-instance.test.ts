@@ -27,7 +27,7 @@ test("relative selectors resolve from the launching cwd before the command runs 
     const command = rendered.text.match(/with (.+ report) /)?.[1];
     expect(command).toContain(`DORI_CONFIG=${join(launchRoot, "config.json")}`);
     expect(command).toContain(`DORI_STATE_DIR=${stateDir}`);
-    expect(rendered.text.match(/run (\[.*?\])\. It prints SUBMITTED/)?.[1]).toBe('["dori","type","hc:t3","--text","<report line>"]');
+    expect(rendered.text.match(/run (\["dori","type",[^\n]*?\])/)?.[1]).toBe('["dori","type","hc:t3","--text","<report line>"]');
     await new Registry(stateDir).write({ key: "report-lane", title: "reports", thread: "none", brief: "/b.md", done: "file /done", openedAt: "2026-01-01T12:00:00.000Z" });
     const child = Bun.spawn(["sh", "-c", `${command} report-lane --kind milestone --text "relative bound"`], {
       cwd: unrelated,

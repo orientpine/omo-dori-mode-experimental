@@ -14,7 +14,8 @@ export const USAGE_END = `                                       --text-file pos
   type <pane> --text TEXT | --text-file FILE
                                        type text into an agent pane and confirm it was submitted: Enter, an empty input
                                        box (one more Enter if not), a running turn. Prints SUBMITTED, or NOT_SUBMITTED
-                                       <reason> (also in the watch log) and exits 1. Use it for every [LEAD] relay
+                                       <reason> (also in the watch log) and exits 1. A saved lead [REPORT] may print
+                                       QUEUED (exit 0); do not resend. Use it for every [LEAD] relay
   presence <slack|discord>             keep the account shown as online until stopped
   transcribe <audio-file>              run hooks.transcribe and print the text
   image <out.png> --text PROMPT | --text-file FILE [--size WxH|auto] [--file REF_IMAGE ...] [--model M]

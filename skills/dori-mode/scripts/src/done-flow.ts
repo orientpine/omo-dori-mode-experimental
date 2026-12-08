@@ -16,6 +16,7 @@ import { unpushedWork } from "./done-flow-worktrees.ts";
 import { closeLane } from "./done-flow-close.ts";
 import { withLaneLifecycle } from "./lane-lifecycle.ts";
 import { CLOSE_QUIET_MS, laneRest } from "./close-wait.ts";
+import { flushLeadReports } from "./lead-reports.ts";
 
 export * from "./done-flow-state.ts";
 export * from "./done-flow-worktrees.ts";
@@ -75,6 +76,7 @@ const withLeadNow = (deps: FlowDeps): FlowDeps => {
 export const watchTick = async (given: FlowDeps): Promise<string[]> => {
   const deps = withLeadNow(given);
   const out: string[] = [];
+  out.push(...(await flushLeadReports(deps).catch((e: unknown) => [`LANE_WATCH_WARN lead report check: ${String(e).slice(0, 200)}`])));
   for (const listed of await deps.registry.list()) {
     if (statusOf(listed) === "paused" && listed.claim && !listed.claim.emitted) {
       out.push(`LANE_DONE_CLAIMED_PAUSED ${listed.key} ${listed.pane ?? "-"} ${listed.claim.evidence}`);

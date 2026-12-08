@@ -194,7 +194,7 @@ export const hcStaleBlock = async (run: Runner, pane: string, now = Date.now()):
 // What dori type gets into an hc pane: hc send pastes the text and presses Enter in one call, so Enter is nothing here;
 // typed under "any" like a herdr pane (a running turn takes it as steering), never into a shell, an unreported program,
 // a blocked agent or an open omo question. A string is why nothing was sent.
-export const hcType = async (run: Runner, pane: string, text: string): Promise<string | undefined> => {
+export const hcType = async (run: Runner, pane: string, text: string, beforeType?: () => Promise<string | undefined>): Promise<string | undefined> => {
   const life = await hcLife(run, pane);
   if (life.live) {
     // the fork's shell rule (herdr.ts shellInFrontName, reviews 1-3 of #347): any shell in front holds the text, a sh -c
@@ -208,6 +208,8 @@ export const hcType = async (run: Runner, pane: string, text: string): Promise<s
   const screen = await hc(run).read(hcRef(pane), 0).catch(() => undefined);
   if (screen === undefined) return `the screen of ${pane} could not be read, so an open question cannot be ruled out; nothing was typed`;
   if (questionOpen(screen)) return `PANE_BLOCKED: a question is open in ${pane} (Ask user); the text would answer it, so nothing was typed`;
+  const held = await beforeType?.();
+  if (held) return held;
   const out = await hc(run).deliver(hcRef(pane), text, { when: "any" });
   if (out.kind === "delivered") return undefined;
   if (out.kind === "no-agent") return `PANE_DEAD: hc says no agent reads ${pane}; nothing was typed`;

@@ -24,8 +24,8 @@ const typeCommand: Command = async (context) => {
   const r = await typeIntoPane(deps, pane, text);
   for (const note of r.notes) console.error(note);
   if (r.pane !== pane) console.error(`FORWARDED ${pane} -> ${r.pane}: ${pane} was frozen by a handover, so the text went to the session that replaced it`);
-  console.log(r.status === "SUBMITTED" ? `SUBMITTED ${r.pane}` : `NOT_SUBMITTED ${r.pane} ${r.reason}`);
-  process.exitCode = r.status === "SUBMITTED" ? 0 : 1;
+  console.log(r.status === "SUBMITTED" ? `SUBMITTED ${r.pane}` : `${r.status} ${r.pane} ${r.reason}`);
+  process.exitCode = r.status === "NOT_SUBMITTED" ? 1 : 0;
   return;
 };
 

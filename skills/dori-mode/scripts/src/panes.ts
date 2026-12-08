@@ -162,9 +162,9 @@ const heldAgent = async (run: Runner, pane: string): Promise<string | undefined>
   return behind ? `the agent in the pane is a background job of its shell (pid ${behind}): its shell, not omo, would read the text, so it was not typed` : undefined;
 };
 
-const paneKeys = (run: Runner, clock: Clock, config: DoriConfig, pane: string, text: string): PaneKeys => {
+const paneKeys = (run: Runner, clock: Clock, config: DoriConfig, pane: string, text: string, beforeType?: () => Promise<string | undefined>): PaneKeys => {
   // an hc terminal: hc send types the text and its Enter at once (hc-pane.ts hcType), so the Enter here is nothing
-  if (isHcPane(pane)) return { type: async (t) => (await heldAgent(run, pane)) ?? hcType(run, pane, t), enter: async () => {}, read: () => hcRead(run, pane), delivered: transcriptCheck(run, clock, config.sessionsDir, pane, text), runsOmoCommands: true };
+  if (isHcPane(pane)) return { type: async (t) => (await heldAgent(run, pane)) ?? hcType(run, pane, t, beforeType), enter: async () => {}, read: () => hcRead(run, pane), delivered: transcriptCheck(run, clock, config.sessionsDir, pane, text), runsOmoCommands: true };
   const herdr = isHerdrPane(pane);
   if (!omoPane(config, pane))
     return {
@@ -183,6 +183,8 @@ const paneKeys = (run: Runner, clock: Clock, config: DoriConfig, pane: string, t
         const shell = shellInFrontName(info["process_info"]);
         if (shell === "") return `herdr pane process-info shows nothing readable in front of ${pane}, so a shell in front cannot be ruled out; nothing was typed`;
         if (shell !== undefined) return `the agent in ${pane} is not in front: a shell (${shell}) is, after the agent exited or was suspended with Ctrl+Z, or as its child, and it could run the text; nothing was typed`;
+        const held = await beforeType?.();
+        if (held) return held;
         return (await herdrOk(run, ["pane", "send-text", pane, text])) ? undefined : "herdr send-text failed";
       },
       enter: () => herdrRuntime(run).keys(herdrRef(pane), ["enter"]).catch(() => undefined),
@@ -204,6 +206,8 @@ const paneKeys = (run: Runner, clock: Clock, config: DoriConfig, pane: string, t
       // upstream #70: an omo question open in a herdr pane would take the text as its answer
       if (herdr && questionOpen(await captureTmux(run, pane))) return `PANE_BLOCKED: a question is open in ${pane} (Ask user); the text would answer it, so nothing was typed`;
       if (!(await waitForPrompt(run, clock, pane, 10, 1_000))) return "no ❯ prompt in the pane";
+      const held = await beforeType?.();
+      if (held) return held;
       for (const part of sendChunks(text)) if ((await send(part)).code !== 0) return herdr ? "herdr send-text failed" : "tmux send-keys failed";
       return undefined;
     },
@@ -230,11 +234,11 @@ export const typeLine = async (run: Runner, clock: Clock, config: DoriConfig, pa
 // Every text the scripts type into a pane goes through here; NOT_SUBMITTED lands in the watch log for the lead. A pane a
 // handover froze reads nothing, so the text goes to the session that replaced it (pane: where it went; FORWARDED in the
 // watch log).
-export const submitToPane = async (run: Runner, clock: Clock, config: DoriConfig, pane: string, text: string): Promise<Submitted & { readonly pane: string }> => {
+export const submitToPane = async (run: Runner, clock: Clock, config: DoriConfig, pane: string, text: string, beforeType?: (pane: string) => Promise<string | undefined>): Promise<Submitted & { readonly pane: string }> => {
   if (/`|\$\(/.test(text)) throw new UnsafeTextError("refusing to send text containing a backtick or $(");
   const to = replacementOf(config.stateDir, pane) ?? pane;
   if (to !== pane) watchLog(config.watchLog, clock, { source: "submit", line: `FORWARDED ${pane} -> ${to}: ${pane} was frozen by a handover; the text goes to the session that replaced it` });
-  const result = await submitText(paneKeys(run, clock, config, to, text), clock, text);
+  const result = await submitText(paneKeys(run, clock, config, to, text, beforeType && (() => beforeType(to))), clock, text);
   if (result.status === "NOT_SUBMITTED") watchLog(config.watchLog, clock, { source: "submit", line: `NOT_SUBMITTED ${to} ${result.reason}` });
   return { ...result, pane: to };
 };

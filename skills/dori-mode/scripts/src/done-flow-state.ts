@@ -15,6 +15,7 @@ import { reopenedText, windowMs } from "./done-flow-common.ts";
 import { appendRollover, outcomeLine, outcomeMissing, pendingStuck, readRollovers } from "./rollover-outcomes.ts";
 import { Reports } from "./reports.ts";
 import { withLaneLifecycle } from "./lane-lifecycle.ts";
+import { leadReportTarget, submitLeadReport, type LeadReportResult } from "./lead-reports.ts";
 
 export type FlowDeps = {
   readonly run: Runner;
@@ -57,6 +58,7 @@ export type FlowDeps = {
   // the lead pane the config names now (cli: DORI_LEAD_PANE, else config.json leadPane, read again on each watch pass);
   // "" when unreadable keeps config.leadPane
   readonly leadPaneNow?: () => string;
+  readonly ownerInbox?: { readonly path: string; readonly discordId: string };
 };
 
 export class LaneStateError extends Error {}
@@ -156,7 +158,9 @@ export const closerOf = (lane: Lane): string => {
 // same way by the screen check (PANE_GONE / PANE_DEAD). hc gives a closed lane's number to a later session, so the lead's
 // pane or one whose recorded session is not the lane's is never refused (ZzangDori 2026-11-26: the new lead got hc:t34 of
 // rv-private-word-fix, closed 11/12, and every lane report to it was LANE_IS_CLOSED).
-export const typeIntoPane = async (deps: FlowDeps, pane: string, text: string): Promise<Submitted & { readonly pane: string; readonly notes: readonly string[] }> => {
+export const typeIntoPane = async (deps: FlowDeps, pane: string, text: string): Promise<(Submitted | LeadReportResult) & { readonly pane: string; readonly notes: readonly string[] }> => {
+  const lead = leadReportTarget(deps, pane, text);
+  if (lead) return { ...(await submitLeadReport(deps, lead, text)), pane: replacementOf(deps.config.stateDir, lead) ?? lead, notes: [] };
   const log = (line: string) => watchLog(deps.config.watchLog, deps.clock, { source: "type", line });
   const notes: string[] = [];
   // a pane a handover froze forwards its text to the session that replaced it (submitToPane): no lane check here
