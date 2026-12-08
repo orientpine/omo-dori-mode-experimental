@@ -40,9 +40,9 @@ dori-agy -f "$f" --data public [--model gemini-4-neon-high] [--timeout 1200]; ec
 | 3 | DORI_AGY_NOT_INSTALLED: no agy on this account | go on without agy; setting it up is the owner's call (setups/agy/README.md) |
 | 4 | HALTED: suspension-style refusal | stop all agy use, tell the lead; a person must check the account |
 | 5 | timeout | split the task smaller; do not just resend it |
-| 6 | agy error | read the one line; one retry at most if it is clearly transient |
+| 6 | agy error, by kind only | `kind=auth`: tell the lead agy needs a new login; `kind=network`: one retry at most; `kind=other`: tell the lead |
 | 7 | empty answer | rephrase once as a text-only ask |
-| 8 | DORI_AGY_QUOTA: Google says the quota is used up | **no retry**. Send the lead one line with the stderr line and carry on without agy. Later calls stay refused until `agy usage` shows the quota back. |
+| 8 | DORI_AGY_QUOTA: Google says the quota is used up | **no retry**. Send the lead one line with the stderr line and carry on without agy. Later calls stay refused until `agy usage` shows the quota back (every group when no `--model` is given). |
 | 9 | DORI_AGY_PRIVATE | do not send that material; tell the lead if the task needs it |
 | 75 | busy (only with DORI_AGY_LOCK_WAIT=0) | wait or go on without agy |
 

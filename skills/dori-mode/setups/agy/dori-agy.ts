@@ -11,9 +11,9 @@
 // With no agy installed it prints DORI_AGY_NOT_INSTALLED and how to set it up, sends nothing and exits 3.
 // First used on ZzangDori's account (2026-11-26 to 2026-12-08), moved into the fork unchanged apart from finding agy.
 import { parseArgs } from "node:util";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 const env = process.env;
 // where agy is: DORI_AGY_BIN, else the official installer's place (curl -fsSL https://antigravity.google/cli | bash puts it
@@ -62,7 +62,9 @@ if (existsSync(HALTED)) fail(EXIT.halted, `DORI_AGY_HALTED an earlier call got a
 const prompt = readFileSync(opts.file!, "utf8");
 if (!prompt.trim()) fail(EXIT.usage, "DORI_AGY_USAGE the prompt file is empty");
 if (!existsSync(PRIVATE_OK)) {
-  const why = opts.data !== "public" ? `--data ${opts.data}` : PRIVATE_PATH.test(opts.file!) ? "the prompt file is under private/ or named *.private.*" : PRIVATE_TEXT.test(prompt) ? "the prompt holds a resident or mobile number" : "";
+  // the path as given, from the working folder, and through any link: a prompt inside private/ is refused however it is named
+  const inPrivate = [opts.file!, resolve(opts.file!), realpathSync(opts.file!)].some((p) => PRIVATE_PATH.test(p));
+  const why = opts.data !== "public" ? `--data ${opts.data}` : inPrivate ? "the prompt file is under private/ or named *.private.*" : PRIVATE_TEXT.test(prompt) ? "the prompt holds a resident or mobile number" : "";
   if (why) fail(EXIT.private, `DORI_AGY_PRIVATE ${why}: personal and company material does not go to agy until the owner decides the training-use setting (terms 5); nothing was sent`);
 }
 const timeoutS = Math.min(opts.timeout ? Number(opts.timeout) : TIMEOUT_MAX, TIMEOUT_MAX);
@@ -76,11 +78,13 @@ mkdirSync(cwd, { recursive: true, mode: 0o700 });
 const childEnv: Record<string, string> = { HOME: homedir(), PATH: "/usr/local/bin:/usr/bin:/bin", LANG: env["LANG"] ?? "C.UTF-8", TERM: "dumb", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" };
 
 // after a quota answer, ask `agy usage` (not a model call) before sending anything; the stop lifts by itself once the group's quota is back
+// with no --model agy uses its saved model preference, which may be any group, so then every group must have quota back
 if (existsSync(QUOTA_STOP)) {
-  const group = /claude|gpt/i.test(opts.model ?? "") ? "Claude and GPT models" : "Gemini Models";
+  const groups = opts.model ? [/claude|gpt/i.test(opts.model) ? "Claude and GPT models" : "Gemini Models"] : ["Gemini Models", "Claude and GPT models"];
+  const group = groups.join(" / ");
   const u = Bun.spawnSync([BIN, "usage", "--json"], { cwd, env: childEnv, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
   let rows: string[][] = [];
-  try { rows = String((JSON.parse(u.stdout.toString()) as { response?: string }).response ?? "").split("\n").map((l) => l.split("\t")).filter((r) => r[0] === group); } catch { /* unreadable usage keeps the stop */ }
+  try { rows = String((JSON.parse(u.stdout.toString()) as { response?: string }).response ?? "").split("\n").map((l) => l.split("\t")).filter((r) => groups.includes(r[0] ?? "")); } catch { /* unreadable usage keeps the stop */ }
   const empty = rows.filter((r) => Number.parseFloat(r[2] ?? "") <= 0);
   if (rows.length === 0 || empty.length > 0) {
     const reset = empty.map((r) => r[3]).sort().at(-1) ?? "unknown";
@@ -94,10 +98,15 @@ const argv = [BIN, "--input-format", "stream-json", "--output-format", "stream-j
 const started = Date.now();
 // setsid makes agy the leader of its own process group, so a timeout kills everything it started
 const proc = Bun.spawn(["setsid", ...argv], { cwd, env: childEnv, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+const killAgy = (): void => {
+  try { process.kill(-proc.pid, "SIGKILL"); } catch { /* the group already ended */ }
+};
+// agy is in its own session, out of reach of a signal to this one: a supervisor that is stopped takes agy's group with it
+for (const [sig, n] of [["SIGINT", 2], ["SIGTERM", 15], ["SIGHUP", 1]] as const) process.on(sig, () => { killAgy(); process.exit(128 + n); });
 let timedOut = false;
 const timer = setTimeout(() => {
   timedOut = true;
-  try { process.kill(-proc.pid, "SIGKILL"); } catch { /* the group already ended */ }
+  killAgy();
 }, timeoutS * 1000);
 proc.stdin.write(JSON.stringify({ event: "user", message: { content: opts.raw ? prompt : GUARD + prompt } }) + "\n");
 await proc.stdin.end();
@@ -132,7 +141,10 @@ if (quota) {
   writeFileSync(QUOTA_STOP, `${record.at} status=${status} agy_exit=${code}\n`, { mode: 0o600 });
   fail(EXIT.quota, `DORI_AGY_QUOTA Google answered that the quota is used up; do not retry, tell the lead in one line; later calls are refused until agy usage shows the quota back; ${tail}`);
 }
-if (status !== "SUCCESS") fail(EXIT.agy, `DORI_AGY_ERROR status=${status} agy_exit=${code}: ${(result?.error ?? err).trim().split("\n")[0]?.slice(0, 300) ?? ""}; ${tail}`);
+// agy's error text may quote the prompt or the answer, so only its kind is printed
+const agyError = `${result?.error ?? ""}\n${err}`;
+const kind = /not logged in|authenticat|\b401\b/i.test(agyError) ? "auth" : /network|ECONN|unavailable|\b503\b|deadline/i.test(agyError) ? "network" : "other";
+if (status !== "SUCCESS") fail(EXIT.agy, `DORI_AGY_ERROR status=${status} agy_exit=${code} kind=${kind}${kind === "auth" ? " (log in again: AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy, setups/agy/README.md)" : ""}; ${tail}`);
 // a SUCCESS with no text is not an answer
 if (!(result?.response ?? "").trim()) fail(EXIT.empty, `DORI_AGY_EMPTY ${tail}`);
 process.stdout.write(result!.response ?? "");
