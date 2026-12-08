@@ -19,10 +19,49 @@ For `write-outside`, the last two CLI words must be `--card <proof>`. The
 configured absolute `card_checker` command gets one JSON object on stdin with
 `account`, `caller_uid`, `name`, validated `args`, and `proof`. Only exit 0
 authorizes execution. Its output is always discarded and its time is limited
-to 10 seconds. The checker must validate approval for exactly that account,
-caller and operation, including arguments, expiration and replay policy. The
-wrapper does not implement an approval service. Use a proof reference safe
-for command-line visibility and sudo logging, not a reusable credential.
+to 10 seconds. The wrapper does not post or approve cards. Use a proof
+reference safe for command-line visibility and sudo logging, not a credential.
+
+## Discord approval for outside writes
+
+Generate the machine-readable line from the same positional arguments that
+will be passed to the wrapper:
+
+```sh
+/usr/local/libexec/dori-vault/check-card-discord --line vault-portal portal.publish report-1
+```
+
+Have the configured card bot post the line verbatim (not in a quote or code
+block), with a human-readable description of the exact recipient, content
+or other effects the owner is approving. End the card with
+`✅ 실행 · ⛔ 취소` (run / cancel). The line is `vault: <account> <name> <hash>`.
+The hash is lowercase SHA-256 of the UTF-8 JSON array of argument strings,
+in order, without separator whitespace or ASCII escaping. Post one operation
+per card and never edit the card. The card producer is trusted to make the
+description agree with the arguments: a hash does not let the owner spot a
+misleading description. Its posting path must not let lanes replace the
+description independently of the operation. Helpers must use immutable
+arguments or verify the contents of any objects those arguments reference.
+
+The lead passes the Discord **Copy Message Link** URL as `--card`, in the
+form `https://discord.com/channels/<guild>/<channel>/<message>` with no query
+or fragment. The checker confirms the channel and guild, allowed channel,
+card author, exact line and a maximum age of 24 hours. Only the owner's
+non-bot ✅ counts. Normal and Super reactions both count; the owner's ⛔
+wins in either form. It refuses edited cards, ambiguous
+cards, unavailable checks and errors, and has a 7-second wall-clock deadline.
+It checks current Discord state; a reaction changed after the check cannot
+recall a write. `caller_uid` is still audited by the wrapper, but the card
+authorizes the account, name and arguments, not a caller UID. Keep sudo
+access restricted to the intended lead.
+
+Before returning success, the checker locks and appends the message ID and
+SHA-256 of the full card line to the replay ledger, and syncs it to disk.
+The proof is single-use even if the downstream helper fails or the result
+is uncertain. Confirm the outside effect before retrying with a fresh card.
+Keep one persistent ledger per vault account shared by every invocation;
+do not truncate, replace or restore it from a stale copy while proofs could
+still be valid.
 
 The wrapper captures combined stdout/stderr (at most 1 MiB and 30 seconds)
 and filters it before writing to stdout. `redact_from` lists absolute paths
@@ -54,8 +93,8 @@ A checker timeout stops its process group and refuses the request.
 - Install `vault-request` at `/usr/local/bin/vault-request` as `root:root`
   mode `0755`. Provision `/etc/dori-vault` as `root:root` mode `0755` and the
   account JSON as `root:root` mode `0644`. Configure only audited helpers and
-  checkers kept in root-controlled paths. The example uses placeholders;
-  those helpers are not shipped by this setup.
+  checkers kept in root-controlled paths. The example operation helpers are
+  placeholders and are not shipped by this setup.
 - Create `/var/log/dori-vault` and its `<vault-account>` subdirectory as
   `root:root` mode `0755`. Pre-create `requests.jsonl` owned by the vault account
   with mode `0600`. Use the same ownership and mode when rotating it.
@@ -67,6 +106,35 @@ A checker timeout stops its process group and refuses the request.
 ```sudoers
 <lead-account> ALL=(<vault-account>) NOPASSWD: NOSETENV: /usr/local/bin/vault-request
 ```
+
+For the Discord checker, run these lines as root from `setups/vault-request`,
+after provisioning the vault account and wrapper as above:
+
+```sh
+account=vault-portal
+group=$(id -gn "$account")
+state=/var/lib/dori-vault/$account
+install -d -o root -g root -m 0755 /usr/local/libexec/dori-vault /var/lib/dori-vault
+install -o root -g root -m 0755 check-card-discord /usr/local/libexec/dori-vault/
+install -d -o root -g "$group" -m 0750 "$state"
+for file in discord.env discord-replay.log; do
+    # Do not reset an existing ledger when reinstalling.
+    if [ ! -e "$state/$file" ]; then
+        install -o "$account" -g "$group" -m 0600 /dev/null "$state/$file"
+    fi
+done
+```
+
+Use a private group for the vault account. Populate `discord.env` through
+your secret-provisioning process (one `DISCORD_BOT_TOKEN=value` assignment,
+comments and literal quotes allowed; do not source the file). Give the
+reader bot access to view the channel and read its message history, including
+message content; it needs no posting permissions for this checker. Set
+`card_checker` and the `discord_card` section in the root-owned account
+JSON as in `config.example.json` and replace the sample IDs. The reader
+bot token need not be the card bot token. Keep secret files on `redact_from`
+and never make the config, executables, credential or ledger paths writable
+by the lead or lanes.
 
 **Trust boundary:** The wrapper runs reviewed operation-specific helpers; it
 does not sandbox them. Do not allow general-purpose executables, interpreters,
@@ -80,8 +148,9 @@ not substitutes for that review.
 
 ```sh
 cd setups/vault-request
-python3 -B -m unittest -v test_vault_request
+python3 -B -m unittest discover -v
 ```
 
-The tests use synthetic keys, isolated directories and local helpers; no
-sudo, installation, or real credentials are needed.
+The tests use synthetic keys, isolated directories, local helpers and
+a loopback fake Discord server; no sudo, installation, external network
+or real credentials are needed.
