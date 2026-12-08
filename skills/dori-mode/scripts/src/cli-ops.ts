@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { reviveTarget } from "./lane-revive.ts";
 import { fileLog, installTaskRefusal, serve, serveLoops, spawnLoop, TASK_NAME, taskArgv } from "./serve.ts";
 import { findLead } from "./lead.ts";
+import { wakeCheck } from "./lead-down.ts";
 import { configPath } from "./config.ts";
 import { sendVerified } from "./panes.ts";
 import { applyUpdate } from "./update.ts";
@@ -123,6 +124,24 @@ const leadCommand: Command = async (context) => {
   return;
 };
 
+const wakeCheckCommand: Command = async ({ deps, onlyOptions, opt }) => {
+  onlyOptions("wake-check", ["account", "via"], 0);
+  const account = opt("account");
+  const via = opt("via");
+  if (account === undefined && via === undefined) {
+    for (const line of await wakeCheck(deps)) console.log(line);
+    return;
+  }
+  if (!account || !/^[a-zA-Z_][a-zA-Z0-9_.-]*[$]?$/.test(account) || !via) return die("wake-check needs a valid --account and --via 'PREFIX {account} TARGET-DORI'", 2);
+  const argv = via.split(/\s+/);
+  if (!argv.includes("{account}") || argv[0] === "{account}" || argv.at(-1) === "{account}") die("--via must contain {account} as an argument and end with the target Dori executable", 2);
+  // Pass argv, not shell source. The target process resolves its own config, runtime and marks.
+  const result = await deps.run([...argv.map((arg) => arg === "{account}" ? account : arg), "wake-check"]);
+  if (result.out) console.log(result.out);
+  if (result.err) console.error(result.err);
+  process.exitCode = result.code;
+};
+
 const serveCommand: Command = async (context) => {
   const { flags, opt, config, cliUrl } = context;
   const cli = fileURLToPath(cliUrl);
@@ -168,6 +187,7 @@ export const opsCommands: Readonly<Record<string, Command>> = {
   "guard": guardCommand,
   "can-launch": canLaunchCommand,
   "lead": leadCommand,
+  "wake-check": wakeCheckCommand,
   "serve": serveCommand,
   "revive": reviveCommand,
   "transcribe": transcribeCommand,

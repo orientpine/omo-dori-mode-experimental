@@ -532,6 +532,35 @@ Every path that changes a lane record takes the lane's lock (`<stateDir>/revive/
 | Card answers of a revived lane | lane-revive.ts (`retargetCards` inside the revive), missed-answers.ts (read only) | the revive's; reconciliation reads only | the moves and the lane | `provenRoute` (the lead's rule) | the card store's own lock | lane-revive-cards-rule |
 | Field patches of sweeps (freshness, autoturn, explore, compaction, intent check, pending goal, died marks, budget, thread, done, gpu, ...) | `Registry.patch` callers | `patch`'s lock | yes, by `patch` | their own fields only (never pane or status) | merge | Registry.patch (lane-revive-review11) |
 
+### `dori wake-check`
+
+Runs one non-interactive lead liveness check. Run it as the lead account, or
+delegate the entire check with `--account USER --via 'PREFIX {account} TARGET-DORI'`.
+`--via` is whitespace-separated argv, not shell syntax: `{account}` is replaced
+as one argument and `wake-check` is appended. Use a fixed wrapper if paths need
+spaces or the target requires a particular environment. The target owns the
+config, runtime, lock, and marks.
+
+- `WAKE_OK`: the lead is up; no restart.
+- `WAKE_STARTED`: one existing revive was dispatched (AoE) or succeeded
+  (herdr/hc). The checker does not send a prompt.
+- `WAKE_WARN`: the existing revive could not be started or did not succeed.
+- `WAKE_GAVE_UP`: emitted once per outage after three unsuccessful fallback
+  attempts, including starts that never brought the lead back. The caller can
+  post this line; the checker does not post it.
+
+The fallback is silent while waiting. It gives `dori watch` the normal
+`leadReviveMin + 30 minutes` window from the recorded outage (or the checker's
+first down observation if watch has not recorded one), and always gives a late
+watch attempt at least ten minutes to settle. Then it takes over for that outage
+and tries once per check, at least ten minutes apart. The watch and checker share
+a lock; `<stateDir>/wake-check.json` records the fallback attempts. A live
+observation resets the budget. An unset or frozen lead is skipped, and
+`leadReviveMin: 0` disables automatic starts.
+
+See the [systemd user timer setup](../setups/wake-check/README.md) to run the
+check every ten minutes from a different account.
+
 ### `dori lead`
 Prints `<aoe-id> <tmux-session>` for the lead, followed by ` stopped` when its tmux session is not running (at boot it is not yet; `dori-lead.service` and `dori.sh` start it from the id). The tmux name comes from `DORI_LEAD_TMUX`, else `leadPane` (`DORI_LEAD_PANE` overrides the config). `DORI_LEAD_AOE_ID` is accepted only when its first eight characters match the tmux name's final eight characters; otherwise the id is found with `aoe list --json`. No configured lead, or no matching aoe session (`aoe list` includes stopped ones), exits 1 with a reason. `src/lead.ts` exports `findLead` for other callers.
 
