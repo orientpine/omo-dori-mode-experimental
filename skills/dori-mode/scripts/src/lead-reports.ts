@@ -15,6 +15,9 @@ import type { Submitted } from "./submit.ts";
 
 const inboxPath = (deps: FlowDeps) => deps.ownerInbox?.path || join(deps.config.stateDir, "discord", "inbox.jsonl");
 const spool = (deps: FlowDeps) => join(deps.config.stateDir, "lead-reports");
+const ownerBoundary = (dir: string) => join(dir, "owner-since");
+const queueLock = <T>(dir: string, lead: string, body: () => Promise<T>): Promise<T> =>
+  holdLock(join(dir, "enqueue.lock"), "lead report queue", lead, body);
 const missing = (e: unknown) => e instanceof Error && "code" in e && e.code === "ENOENT";
 const queued = (dir: string): string[] => {
   try {
@@ -70,24 +73,25 @@ const received = (entries: readonly unknown[]): Set<string> => {
   return keys;
 };
 
-// Read the transcript before the final inbox snapshot. A row that arrives while we resolve the lead or probe the
-// prompt can therefore delay this attempt, and a row already handed to omo by the monitor isn't sent a second time.
-const ownerWaiting = async (deps: FlowDeps, pane: string): Promise<boolean> => {
-  const file = inboxPath(deps);
-  const rows = () => inboxRows(file, () => {}).flatMap((r) => ownerInput(r, deps.ownerInbox?.discordId));
-  if (!rows().length) return false;
+const ownerRows = (deps: FlowDeps) => inboxRows(inboxPath(deps), () => {}).flatMap((r) => ownerInput(r, deps.ownerInbox?.discordId));
+const leadTranscript = async (deps: FlowDeps, pane: string) => {
   const session = sessionFor(await liveSessions(deps.run), pane);
   const transcript = session?.path && await sessionFile(deps.run, deps.config.sessionsDir, pane, session.path, undefined, deps.config.stateDir);
-  if (!transcript) return true;
+  if (!transcript) return undefined;
   const entries = currentTranscript(transcript, session.title).split("\n").filter(Boolean);
   const head = parse(entries[0] ?? "");
   const since = head && typeof head === "object" && "timestamp" in head && typeof head.timestamp === "string" ? Date.parse(head.timestamp) : NaN;
-  if (!Number.isFinite(since)) return true;
-  // Old tail -n 0 history isn't this session's queue. Persist the earliest starting point while reports are held:
-  // /clear and a lead replacement must not release a report by making an already-pending owner row look historical.
-  const baseline = join(spool(deps), "owner-since");
+  return Number.isFinite(since) ? { entries, since } : undefined;
+};
+
+// Read the transcript before the final inbox snapshot so an arrival during pane preflight still gets priority.
+const ownerWaiting = async (deps: FlowDeps, pane: string): Promise<boolean> => {
+  if (!ownerRows(deps).length) return false;
+  const transcript = await leadTranscript(deps, pane);
+  if (!transcript) return true;
+  const { entries, since } = transcript;
   let cutoff = since;
-  try { cutoff = Math.min(cutoff, Number(readFileSync(baseline, "utf8"))); }
+  try { cutoff = Math.min(cutoff, Number(readFileSync(ownerBoundary(spool(deps)), "utf8"))); }
   catch (e) { if (!missing(e)) throw e; }
   const receiptFile = join(spool(deps), "owner-received.json");
   let previous: string[] = [];
@@ -98,7 +102,7 @@ const ownerWaiting = async (deps: FlowDeps, pane: string): Promise<boolean> => {
   } catch (e) { if (!missing(e)) throw e; }
   const saved = new Set(previous);
   const heard = received(entries.map(parse));
-  const snapshot = rows();
+  const snapshot = ownerRows(deps);
   if (snapshot.some(({ key, card }) => card && !saved.has(key) && !heard.has(key))) {
     const history = deps.answerHistory?.() ?? [];
     for (const { key, card } of snapshot) {
@@ -115,9 +119,7 @@ const ownerWaiting = async (deps: FlowDeps, pane: string): Promise<boolean> => {
     renameSync(temp, receiptFile);
   }
   const settled = new Set(acknowledged);
-  const waiting = snapshot.some(({ at, key }) => !(at < cutoff) && !settled.has(key));
-  if (waiting) writeFileSync(baseline, `${cutoff}\n`, { mode: 0o600 });
-  return waiting;
+  return snapshot.some(({ at, key }) => !(at < cutoff) && !settled.has(key));
 };
 
 export type LeadReportResult = { readonly status: "QUEUED"; readonly reason: string };
@@ -142,7 +144,9 @@ const flush = async (deps: FlowDeps, lead: string): Promise<Attempt | undefined>
       return undefined;
     });
     if (started && result.status === "SUBMITTED") rmSync(held);
-    if (!queued(dir).length) rmSync(join(dir, "owner-since"), { force: true });
+    if (!queued(dir).length) await queueLock(dir, lead, async () => {
+      if (!queued(dir).length) rmSync(ownerBoundary(dir), { force: true });
+    });
     if (started && result.status !== "SUBMITTED") {
       return { id, result: { status: "QUEUED", reason: `delivery uncertain; check the pane and ${held} before resending` } };
     }
@@ -164,8 +168,21 @@ export const submitLeadReport = async (deps: FlowDeps, lead: string, text: strin
   if (/`|\$\(/.test(text)) throw new UnsafeTextError("refusing to send text containing a backtick or $(");
   const dir = spool(deps);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const id = await holdLock(join(dir, "enqueue.lock"), "lead report queue", lead, async () => {
+  const id = await queueLock(dir, lead, async () => {
     const prior = Number(queued(dir).at(-1)?.split(".")[0] ?? 0);
+    const boundary = ownerBoundary(dir);
+    // Publish the cutoff before the report can be drained. If no lead transcript is readable, no existing owner row
+    // can safely be classified as history. The drain clears this cutoff only when the queue is still empty under this lock.
+    try { readFileSync(boundary, "utf8"); }
+    catch (e) {
+      if (!missing(e)) throw e;
+      const pane = replacementOf(deps.config.stateDir, lead) ?? lead;
+      const transcript = await leadTranscript(deps, pane).catch(() => undefined);
+      const cutoff = transcript?.since ?? (ownerRows(deps).length ? Number.NEGATIVE_INFINITY : deps.clock.now());
+      const temp = `${boundary}.tmp`;
+      writeFileSync(temp, `${cutoff}\n`, { mode: 0o600 });
+      renameSync(temp, boundary);
+    }
     const name = `${Math.max(Date.now(), prior + 1)}.report`;
     // The drain ignores this file until the full report has been written.
     const temp = join(dir, `${randomUUID()}.tmp`);

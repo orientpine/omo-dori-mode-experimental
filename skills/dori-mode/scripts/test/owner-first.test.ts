@@ -93,6 +93,34 @@ test("a replacement lead session drains the rest after a partial drain acknowled
   expect(sent(world)).toEqual([FIRST, SECOND]);
 });
 
+test.each(["no prompt", "gone"] as const)("a report queued with the lead %s waits for the owner receipt after replacement", async (unavailable) => {
+  if (unavailable === "gone") {
+    world.tmux = [];
+    world.tmuxGone = [LEAD];
+    world.ps = "";
+  } else {
+    world.screen = "starting";
+  }
+  const queued = await typeIntoPane(deps(), LEAD, FIRST);
+  expect(queued.status).toBe("QUEUED");
+  expect(queued.reason).toContain(unavailable === "gone" ? "PANE_GONE" : "no ❯ prompt");
+  expect(sent(world)).toEqual([]);
+
+  const next = "51ddcf24-44e5-4d2d-8eaf-1234567890ab";
+  transcript = join(dirname(transcript), `2026-01-01T12-00-00-000Z_${next}.jsonl`);
+  writeFileSync(transcript, jsonl({ type: "session", id: next, timestamp: new Date(NOW).toISOString() }));
+  world.ps = `10 1 /bin/bash /tmp/aoe-pane-env\n11 10 /x/senpi/dist/bundle/cli.js --session-id ${next}\n`;
+  world.tmux = [LEAD];
+  world.tmuxGone = [];
+  world.screen = "❯ ";
+  await watchTick(deps());
+  expect(sent(world)).toEqual([]);
+  deliverOwner();
+  await watchTick(deps());
+  await watchTick(deps());
+  expect(sent(world)).toEqual([FIRST]);
+});
+
 test("a late Discord append with a pre-session send time still waits for its receipt", async () => {
   writeFileSync(inbox, "");
   const target = { ...deps(), ownerInbox: { path: inbox, discordId: "900" } };
