@@ -11,9 +11,9 @@
 // With no agy installed it prints DORI_AGY_NOT_INSTALLED and how to set it up, sends nothing and exits 3.
 // First used on ZzangDori's account (2026-11-26 to 2026-12-08), moved into the fork unchanged apart from finding agy.
 import { parseArgs } from "node:util";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 const env = process.env;
 // where agy is: DORI_AGY_BIN, else the official installer's place (curl -fsSL https://antigravity.google/cli | bash puts it
@@ -24,7 +24,7 @@ const findAgy = (): string | undefined => {
 };
 const STATE = env["DORI_AGY_STATE"] ?? join(homedir(), ".local/state/dori-agy");
 const TIMEOUT_MAX = Number(env["DORI_AGY_TIMEOUT_MAX"] ?? 1200);
-const EXIT = { ok: 0, usage: 2, missing: 3, halted: 4, timeout: 5, agy: 6, empty: 7, quota: 8, private: 9, permissions: 10 } as const;
+const EXIT = { ok: 0, usage: 2, missing: 3, halted: 4, timeout: 5, agy: 6, empty: 7, quota: 8, private: 9, permissions: 10, context: 11 } as const;
 // headless plan mode soft-denies any tool the model asks for and ends the turn with no text (2026-11-26, 82af13ee),
 // so by default the prompt opens with this line; --raw sends the prompt file as it is
 const GUARD = "도구·파일·명령을 쓰지 말고 계획도 세우지 말고, 아래 부탁에 글로만 바로 답해 줘.\n\n";
@@ -86,20 +86,39 @@ const childEnv: Record<string, string> = { HOME: homedir(), PATH: "/usr/local/bi
 
 // after a quota answer, ask `agy usage` (not a model call) before sending anything; the stop lifts by itself once the group's quota is back
 // agy's saved settings (~/.gemini/antigravity-cli/settings.json) outrank plan mode: an allow rule, outside-workspace access
-// or always-proceed would let a forwarded text make agy read or run what the guards above never saw. So agy runs here
-// only on its default permissions (deny rules are fine), and a settings file that does not parse counts as widening
+// or a preset that runs tools unasked (always-proceed, proceed-in-sandbox) would let a forwarded text make agy read, run
+// or write what the guards above never saw. So agy runs here only on its default permissions: no allow rule, and the
+// preset unset, request-review or strict (deny rules are fine); a settings file that does not parse counts as widening
 const SETTINGS = join(homedir(), ".gemini/antigravity-cli/settings.json");
 if (existsSync(SETTINGS)) {
   const widening = (() => {
     try {
       const saved = JSON.parse(readFileSync(SETTINGS, "utf8")) as { permissions?: { allow?: unknown[] }; allowNonWorkspaceAccess?: unknown; toolPermission?: unknown };
-      return [...((saved.permissions?.allow ?? []).length ? ["permissions.allow"] : []), ...(saved.allowNonWorkspaceAccess === true ? ["allowNonWorkspaceAccess"] : []), ...(saved.toolPermission === "always-proceed" ? ["toolPermission always-proceed"] : [])];
+      return [...((saved.permissions?.allow ?? []).length ? ["permissions.allow"] : []), ...(saved.allowNonWorkspaceAccess === true ? ["allowNonWorkspaceAccess"] : []), ...(saved.toolPermission === undefined || saved.toolPermission === "request-review" || saved.toolPermission === "strict" ? [] : [`toolPermission ${String(saved.toolPermission)}`])];
     } catch {
       return ["it does not parse"];
     }
   })();
   if (widening.length) fail(EXIT.permissions, `DORI_AGY_PERMISSIONS ${SETTINGS} widens what agy may read or run (${widening.join(", ")}): nothing was sent; dori-agy runs agy only on its default permissions (deny rules are fine), so take these out in agy's /permissions or /config`);
 }
+
+// agy puts its rule files into the prompt of every call (https://antigravity.google/docs/rules): the global ones and those
+// in the work folder and its parents, and a rule may inline other files. They would go out beside a public prompt without
+// the checks above, so any rule file agy would load refuses the call
+const RULE_NAMES = ["AGENTS.md", "GEMINI.md", ".agents", ".agent"];
+const ruleFiles = (): string[] => {
+  const gemini = join(homedir(), ".gemini");
+  const found = ["AGENTS.md", "GEMINI.md", "config/AGENTS.md", "config/GEMINI.md"].map((f) => join(gemini, f)).filter((p) => existsSync(p));
+  const modular = join(gemini, "config/rules");
+  if (existsSync(modular)) found.push(...readdirSync(modular).filter((f) => f.endsWith(".md")).map((f) => join(modular, f)));
+  for (let d = cwd; ; d = dirname(d)) {
+    found.push(...RULE_NAMES.map((f) => join(d, f)).filter((p) => existsSync(p)));
+    if (dirname(d) === d) break;
+  }
+  return found;
+};
+const rules = ruleFiles();
+if (rules.length) fail(EXIT.context, `DORI_AGY_CONTEXT ${rules.join(" ")}: agy would put these rule files into the prompt beside it, unchecked; nothing was sent; move them away for dori-agy's calls`);
 
 // QUOTA_STOP names the groups Google said were used up (an older stop with no groups= line: every group). A call asks
 // `agy usage` (not a model call) only for its own groups that are stopped: the model's group, or every group with no

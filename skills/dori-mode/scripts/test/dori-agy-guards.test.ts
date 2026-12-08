@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { alive, ask, calls, fake, finish, run, t, TOOL, useAgyDirs, waitFor } from "./fixtures/dori-agy-fake.ts";
@@ -88,7 +88,7 @@ test("saved agy settings that widen what it may read or run refuse the call befo
   const bin = fake();
   const settings = join(t.dir, ".gemini/antigravity-cli/settings.json");
   mkdirSync(dirname(settings), { recursive: true });
-  for (const widening of [{ permissions: { allow: ["read_file(/home)"] } }, { allowNonWorkspaceAccess: true }, { toolPermission: "always-proceed" }]) {
+  for (const widening of [{ permissions: { allow: ["read_file(/home)"] } }, { allowNonWorkspaceAccess: true }, { toolPermission: "always-proceed" }, { toolPermission: "proceed-in-sandbox" }, { toolPermission: "some-new-preset" }]) {
     writeFileSync(settings, JSON.stringify(widening));
     const r = await finish(run(bin, ask()));
     expect(r.code).toBe(10);
@@ -97,6 +97,21 @@ test("saved agy settings that widen what it may read or run refuse the call befo
   writeFileSync(settings, "{ not json");
   expect((await finish(run(bin, ask()))).code).toBe(10);
   expect(calls()).toBe(0);
-  writeFileSync(settings, JSON.stringify({ altScreenMode: "never", permissions: { deny: ["read_file(*)"] } }));
+  writeFileSync(settings, JSON.stringify({ altScreenMode: "never", toolPermission: "strict", permissions: { deny: ["read_file(*)"] } }));
+  expect((await finish(run(bin, ask()))).code).toBe(0);
+});
+
+test("rule files agy would put into the prompt (global, or in the work folder and its parents) refuse the call before anything is sent", async () => {
+  const bin = fake();
+  for (const rule of [".gemini/GEMINI.md", ".gemini/config/AGENTS.md", ".gemini/config/rules/private.md", "AGENTS.md"]) {
+    const path = join(t.dir, rule);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "@[notes](/home/someone/private/notes.md)");
+    const r = await finish(run(bin, ask()));
+    expect(r.code).toBe(11);
+    expect(r.err).toContain(`DORI_AGY_CONTEXT ${path}`);
+    rmSync(path);
+  }
+  expect(calls()).toBe(0);
   expect((await finish(run(bin, ask()))).code).toBe(0);
 });

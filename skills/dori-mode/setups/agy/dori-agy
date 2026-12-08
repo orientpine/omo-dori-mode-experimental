@@ -5,7 +5,7 @@
 # a text-only guard line goes before the prompt unless --raw
 # exit: 0 answer on stdout, 2 usage, 3 no agy installed (DORI_AGY_NOT_INSTALLED), 4 halted (suspension-style refusal), 5 timeout, 6 agy error, 7 empty answer (DORI_AGY_EMPTY),
 #       8 quota used up (DORI_AGY_QUOTA, do not retry), 9 personal/company material refused (DORI_AGY_PRIVATE),
-#       10 agy's saved settings widen its permissions (DORI_AGY_PERMISSIONS), 75 busy
+#       10 agy's saved settings widen its permissions (DORI_AGY_PERMISSIONS), 11 agy would load rule files (DORI_AGY_CONTEXT), 75 busy
 set -euo pipefail
 STATE="${DORI_AGY_STATE:-$HOME/.local/state/dori-agy}"
 mkdir -p "$STATE"
