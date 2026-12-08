@@ -28,14 +28,27 @@ const parse = (line: string): unknown => {
 };
 
 const rowKey = (row: unknown): string | undefined => {
-  if (!row || typeof row !== "object" || !("id" in row) || !("channel_id" in row) || typeof row.id !== "string" || typeof row.channel_id !== "string") return undefined;
+  if (!row || typeof row !== "object" || !("id" in row) || typeof row.id !== "string" || !row.id) return undefined;
+  if ("kind" in row && row.kind === "answer") {
+    return "qid" in row && typeof row.qid === "string" && /^Q\d+$/.test(row.qid) &&
+      "answer" in row && typeof row.answer === "string" && "answer_kind" in row && (row.answer_kind === "button" || row.answer_kind === "text")
+      ? JSON.stringify(["answer", row.id, row.qid]) : undefined;
+  }
+  if (!("channel_id" in row) || typeof row.channel_id !== "string") return undefined;
   return JSON.stringify(["scope" in row ? row.scope : "", row.channel_id, row.id]);
 };
-const ownerRow = (row: unknown, owner: string | undefined): row is { readonly ts: string } =>
-  !!row && typeof row === "object" && "ts" in row && typeof row.ts === "string" &&
-  ("author_kind" in row ? row.author_kind === "owner" :
-    !!owner && "author_id" in row && row.author_id === owner &&
-    "scope" in row && ["channel", "dm", "thread", "mention", "pair"].includes(String(row.scope)));
+const ownerInput = (row: unknown, owner: string | undefined): { readonly key: string; readonly at: number }[] => {
+  if (!row || typeof row !== "object" || !("ts" in row) || typeof row.ts !== "string") return [];
+  const key = rowKey(row);
+  if (key === undefined) return [];
+  // Only the Discord listener writes answer rows, after QuestionCards authenticates the interaction.
+  const mine = ("kind" in row && row.kind === "answer") ||
+    ("author_kind" in row ? row.author_kind === "owner" :
+      !!owner && "author_id" in row && row.author_id === owner &&
+      "scope" in row && ["channel", "dm", "thread", "mention", "pair"].includes(String(row.scope)));
+  const arrival = "arrived_at" in row && typeof row.arrived_at === "string" ? row.arrived_at : row.ts;
+  return mine ? [{ key, at: Date.parse(arrival) }] : [];
+};
 
 const received = (entries: readonly unknown[]): Set<string> => {
   const keys = new Set<string>();
@@ -55,7 +68,7 @@ const received = (entries: readonly unknown[]): Set<string> => {
 // prompt can therefore delay this attempt, and a row already handed to omo by the monitor isn't sent a second time.
 const ownerWaiting = async (deps: FlowDeps, pane: string): Promise<boolean> => {
   const file = inboxPath(deps);
-  const rows = () => inboxRows(file, () => {}).filter((r): r is { readonly ts: string } => ownerRow(r, deps.ownerInbox?.discordId) && rowKey(r) !== undefined);
+  const rows = () => inboxRows(file, () => {}).flatMap((r) => ownerInput(r, deps.ownerInbox?.discordId));
   if (!rows().length) return false;
   const session = sessionFor(await liveSessions(deps.run), pane);
   const transcript = session?.path && await sessionFile(deps.run, deps.config.sessionsDir, pane, session.path, undefined, deps.config.stateDir);
@@ -70,8 +83,25 @@ const ownerWaiting = async (deps: FlowDeps, pane: string): Promise<boolean> => {
   let cutoff = since;
   try { cutoff = Math.min(cutoff, Number(readFileSync(baseline, "utf8"))); }
   catch (e) { if (!missing(e)) throw e; }
+  const receiptFile = join(spool(deps), "owner-received.json");
+  let previous: string[] = [];
+  try {
+    const saved: unknown = JSON.parse(readFileSync(receiptFile, "utf8"));
+    if (!Array.isArray(saved) || !saved.every((key) => typeof key === "string")) throw new Error("invalid lead owner receipt file");
+    previous = saved;
+  } catch (e) { if (!missing(e)) throw e; }
+  const saved = new Set(previous);
   const heard = received(entries.map(parse));
-  const waiting = rows().some((row) => !(Date.parse(row.ts) < cutoff) && !heard.has(rowKey(row) ?? ""));
+  const snapshot = rows();
+  const acknowledged = [...new Set(snapshot.filter(({ key }) => saved.has(key) || heard.has(key)).map(({ key }) => key))];
+  if (acknowledged.length !== saved.size || acknowledged.some((key) => !saved.has(key))) {
+    // Save before sending even the first report; a new lead transcript need not contain any of these events.
+    const temp = `${receiptFile}.tmp`;
+    writeFileSync(temp, JSON.stringify(acknowledged), { mode: 0o600 });
+    renameSync(temp, receiptFile);
+  }
+  const settled = new Set(acknowledged);
+  const waiting = snapshot.some(({ at, key }) => !(at < cutoff) && !settled.has(key));
   if (waiting) writeFileSync(baseline, `${cutoff}\n`, { mode: 0o600 });
   return waiting;
 };

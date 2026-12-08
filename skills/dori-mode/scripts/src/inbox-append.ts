@@ -14,11 +14,12 @@ import { CheckpointError, takeLock } from "./checkpoint-lock.ts";
 //   readers go through inboxRows.
 // - No row is turned away: the append waits for the lock as long as another writer holds it, since every caller has
 //   marked its message seen by then and a row it gave up on would be lost (review 8 of #509).
-export const appendInboxRow = (inbox: string, row: unknown): void => {
+export const appendInboxRow = (inbox: string, row: object, arrivalClock?: () => number): void => {
   mkdirSync(dirname(inbox), { recursive: true, mode: 0o700 });
-  const bytes = Buffer.from(`${JSON.stringify(row)}\n`);
   const release = lockInbox(inbox);
   try {
+    // Stamp under the append lock, not when the source sent the message or before a transcription/lock wait.
+    const bytes = Buffer.from(`${JSON.stringify(arrivalClock ? { ...row, arrived_at: new Date(arrivalClock()).toISOString() } : row)}\n`);
     const fd = openSync(inbox, "a", 0o600);
     try {
       const before = fstatSync(fd).size;

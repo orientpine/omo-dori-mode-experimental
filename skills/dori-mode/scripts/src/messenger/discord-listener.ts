@@ -365,7 +365,7 @@ export class DiscordListener {
       ...(scope === "watch" ? { note: WATCH_NOTE, link: `https://discord.com/channels/${this.d.guild}/${m.channel_id}/${m.id}` } : {}),
       ...(scope === "pair" && !called ? { note: pairNote(m.id) } : {}),
       ...(called !== undefined ? { called } : {}),
-    } satisfies InboxMessage);
+    } satisfies InboxMessage, this.d.now);
     if (scope === "pair-bot") {
       const ids = answeredIds(m.channel_id, m.message_reference?.message_id, m.content);
       for (const id of ids) this.answered.set(id, { by: m.id, bot: m.author.id });

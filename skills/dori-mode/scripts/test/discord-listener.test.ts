@@ -190,7 +190,7 @@ test("an owner message in the channel gets the eyes reaction and an inbox row; o
   gw.push({ op: 0, s: 5, t: "MESSAGE_CREATE", d: msg("1001") });
   await listener.settled();
   expect(calls()).toEqual([`PUT /channels/${CHANNEL}/messages/1001/reactions/%F0%9F%91%80/@me`]);
-  expect(inbox()).toEqual([{ ts: "2026-01-02T03:00:00Z", id: "1001", channel_id: CHANNEL, scope: "channel", author_id: OWNER, content: "hello 1001", transcript: null, attachments: [], reply_to: null }]);
+  expect(inbox()).toEqual([{ ts: "2026-01-02T03:00:00Z", arrived_at: "2026-01-02T03:04:00.000Z", id: "1001", channel_id: CHANNEL, scope: "channel", author_id: OWNER, content: "hello 1001", transcript: null, attachments: [], reply_to: null }]);
   expect(logs).toContain(`INBOUND discord-channel ${CHANNEL} 1001 ${OWNER} "hello 1001"`);
 });
 
@@ -884,8 +884,8 @@ test("a shadow listener writes the same inbox row but never writes to Discord: n
   await listener.onMessage(fromBot("1003", { message_reference: { message_id: "1001" } }));
   await listener.onInteraction({ id: "5001", token: "tok", type: 3, channel_id: CHANNEL, member: { user: { id: OWNER } }, data: { custom_id: "q:Q1:0" } });
   expect(inbox()).toEqual([
-    { ts: "2026-01-02T03:00:00Z", id: "1001", channel_id: CHANNEL, scope: "channel", author_id: OWNER, content: "hello 1001", transcript: null, attachments: [], reply_to: null },
-    { ts: "2026-01-02T03:00:00Z", id: "1002", channel_id: THREAD, scope: "thread", author_id: OWNER, content: "hello 1002", transcript: null, attachments: [], reply_to: null },
+    { ts: "2026-01-02T03:00:00Z", arrived_at: "2026-01-02T03:04:00.000Z", id: "1001", channel_id: CHANNEL, scope: "channel", author_id: OWNER, content: "hello 1001", transcript: null, attachments: [], reply_to: null },
+    { ts: "2026-01-02T03:00:00Z", arrived_at: "2026-01-02T03:04:00.000Z", id: "1002", channel_id: THREAD, scope: "thread", author_id: OWNER, content: "hello 1002", transcript: null, attachments: [], reply_to: null },
   ]);
   expect(seen.filter((r) => r.method !== "GET")).toEqual([]);
   expect(existsSync(`${state.dir}/discord/eyes.json`)).toBe(false);

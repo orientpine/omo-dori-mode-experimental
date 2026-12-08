@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { typeIntoPane, watchTick } from "../src/done-flow.ts";
+import type { InboxAnswer } from "../src/messenger/discord-listener.ts";
 import { depsFor, fakeClock, newWorld, sent, withState } from "./fakes.ts";
 
 const LEAD = "aoe_Dori_0a1b2c3d";
@@ -36,8 +37,8 @@ beforeEach(() => {
 });
 afterEach(() => state.done());
 
-const deliverOwner = () => appendFileSync(transcript, jsonl({
-  type: "custom_message", customType: "senpi-monitor:notification", content: `<system-reminder>Monitor event(Dori inbox): ${JSON.stringify(owner)}</system-reminder>`,
+const deliverOwner = (row: object = owner) => appendFileSync(transcript, jsonl({
+  type: "custom_message", customType: "senpi-monitor:notification", content: `<system-reminder>Monitor event(Dori inbox): ${JSON.stringify(row)}</system-reminder>`,
 }));
 
 test("waiting owner input keeps a burst of lead reports out of the pane", async () => {
@@ -74,4 +75,45 @@ test("an owner row appended during prompt checks still precedes the report", asy
   }, LEAD, FIRST);
   expect(sent(world)).toEqual([]);
   expect(result.status).toBe("QUEUED");
+});
+
+test("a replacement lead session drains the rest after a partial drain acknowledged the owner row", async () => {
+  await typeIntoPane(deps(), LEAD, FIRST);
+  await typeIntoPane(deps(), LEAD, SECOND);
+  deliverOwner();
+  await watchTick(deps());
+  expect(sent(world)).toEqual([FIRST]);
+
+  const next = "51ddcf24-44e5-4d2d-8eaf-1234567890ab";
+  world.ps = world.ps.replace(SID, next);
+  writeFileSync(join(dirname(transcript), `2026-01-01T12-00-00-000Z_${next}.jsonl`), jsonl({ type: "session", id: next, timestamp: new Date(NOW).toISOString() }));
+  await watchTick(deps());
+  expect(sent(world)).toEqual([FIRST, SECOND]);
+});
+
+test("a late Discord append with a pre-session send time still waits for its receipt", async () => {
+  writeFileSync(inbox, "");
+  const target = { ...deps(), ownerInbox: { path: inbox, discordId: "900" } };
+  expect((await typeIntoPane(target, LEAD, FIRST)).status).toBe("SUBMITTED");
+  const late = { id: "102", channel_id: "channel", scope: "dm", author_id: "900", ts: "2025-12-31T00:00:00Z", arrived_at: new Date(NOW).toISOString(), content: "Delayed transcription" };
+  appendFileSync(inbox, jsonl(late));
+  const result = await typeIntoPane(target, LEAD, SECOND);
+  expect(sent(world)).toEqual([FIRST]);
+  expect(result.status).toBe("QUEUED");
+  deliverOwner(late);
+  await watchTick(target);
+  expect(sent(world)).toEqual([FIRST, SECOND]);
+});
+
+test("a card answer keeps a report queued until the matching interaction and question arrive", async () => {
+  const answer = { ts: new Date(NOW).toISOString(), id: "5002", kind: "answer", qid: "Q1", answer: "Yes", answer_kind: "button", question: "Ship?", thread: "123", session: SID, tmux: LEAD } satisfies InboxAnswer;
+  writeFileSync(inbox, jsonl(answer));
+  deliverOwner({ ...answer, id: "5001" });
+  deliverOwner({ ...answer, qid: "Q2" });
+  const result = await typeIntoPane(deps(), LEAD, FIRST);
+  expect(sent(world)).toEqual([]);
+  expect(result.status).toBe("QUEUED");
+  deliverOwner(answer);
+  await watchTick(deps());
+  expect(sent(world)).toEqual([FIRST]);
 });
