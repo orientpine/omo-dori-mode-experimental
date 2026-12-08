@@ -88,7 +88,7 @@ dori-agy -f <prompt file> --data public|personal|company [--model <slug>] [--con
 
 - The prompt comes from a file and goes to agy on stdin, never on the command line or in a log. The answer is on
   stdout, one status line (`DORI_AGY_OK conversation=... seconds=... tokens=...`) on stderr.
-- agy runs with a home of its own, `~/.gemini/dori-agy-home` (beside your login file), so it never reads your agy settings, rules, skills, custom agents,
+- agy runs with a home of its own, `~/.gemini/dori-agy-home/<one per state folder>` (beside your login file), so it never reads your agy settings, rules, skills, custom agents,
   hooks, plugins or MCP servers in `~/.gemini` (saved settings would outrank plan mode, and rules and skill descriptions
   would go into every prompt). That home holds only a link to your login file
   (`~/.gemini/antigravity-cli/antigravity-oauth-token`), never a copy; when agy refreshes the login it saves a new file

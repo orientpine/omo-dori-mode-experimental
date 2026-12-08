@@ -1,11 +1,18 @@
 import { expect, test } from "bun:test";
-import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { alive, ask, calls, fake, finish, run, t, TOOL, useAgyDirs, waitFor } from "./fixtures/dori-agy-fake.ts";
 
 // the guards review 1 of #582 found open: the private-path check, the quota group, a killed supervisor, raw agy errors
 useAgyDirs();
+
+// agy's home for one state folder: the only folder under ~/.gemini/dori-agy-home after calls with that state
+const agyHome = (): string => {
+  const base = join(t.dir, ".gemini/dori-agy-home");
+  const [only] = readdirSync(base);
+  return join(base, only!);
+};
 
 test("a prompt in private/ is refused however it is named: relative from inside private/, or through a link from outside", async () => {
   const bin = fake();
@@ -94,7 +101,7 @@ test("agy runs with its own empty home, so it never reads the user's agy setting
   const r = await finish(run(bin, ask()));
   expect(r.code).toBe(0);
   const [envFile] = readdirSync(t.fakeDir).filter((f) => f.startsWith("env."));
-  const home = join(t.dir, ".gemini/dori-agy-home");
+  const home = agyHome();
   expect(readFileSync(join(t.fakeDir, envFile!), "utf8")).toContain(`\nHOME=${home}\n`);
   expect(readdirSync(join(home, ".gemini"))).toEqual(["antigravity-cli"]);
   expect(readdirSync(join(home, ".gemini/antigravity-cli"))).toEqual(["antigravity-oauth-token"]);
@@ -104,8 +111,8 @@ test("the login stays the user's own: agy's home holds only a link to the token 
   const real = join(t.dir, ".gemini/antigravity-cli/antigravity-oauth-token");
   mkdirSync(dirname(real), { recursive: true });
   writeFileSync(real, "OLD-TOKEN");
-  const link = join(t.dir, ".gemini/dori-agy-home/.gemini/antigravity-cli/antigravity-oauth-token");
   expect((await finish(run(fake(), ask()))).code).toBe(0);
+  const link = join(agyHome(), ".gemini/antigravity-cli/antigravity-oauth-token");
   expect(readlinkSync(link)).toBe(real);
   // agy refreshing its login the way a CLI saves a file: a new file renamed over the link
   expect((await finish(run(fake({ rewriteToken: "NEW-TOKEN" }), ask()))).code).toBe(0);
@@ -154,4 +161,33 @@ test("folders above the work folder count only inside a repository, as in agy: t
   const inRepo = await finish(run(bin, ask()));
   expect(inRepo.code).toBe(11);
   expect(inRepo.err).toContain(join(t.dir, "AGENTS.md"));
+});
+test("two state folders of one account get homes of their own, so their locks never share a login link, and the login stays a file", async () => {
+  const real = join(t.dir, ".gemini/antigravity-cli/antigravity-oauth-token");
+  mkdirSync(dirname(real), { recursive: true });
+  writeFileSync(real, "OLD-TOKEN");
+  const [a, b] = await Promise.all([finish(run(fake({ rewriteToken: "NEW-A" }), ask())), finish(run(fake({ rewriteToken: "NEW-B" }), ask(), { DORI_AGY_STATE: join(t.dir, "state-b") }))]);
+  expect([a.code, b.code]).toEqual([0, 0]);
+  const homes = readdirSync(join(t.dir, ".gemini/dori-agy-home"));
+  expect(homes).toHaveLength(2);
+  for (const h of homes) expect(readlinkSync(join(t.dir, ".gemini/dori-agy-home", h, ".gemini/antigravity-cli/antigravity-oauth-token"))).toBe(real);
+  expect(lstatSync(real).isFile()).toBe(true);
+  expect(["NEW-A", "NEW-B"]).toContain(readFileSync(real, "utf8"));
+});
+
+test("a quota or suspension answer is kept as a stop even when the refreshed login cannot go back", async () => {
+  const real = join(t.dir, ".gemini/antigravity-cli/antigravity-oauth-token");
+  mkdirSync(dirname(real), { recursive: true });
+  writeFileSync(real, "OLD-TOKEN");
+  for (const [mode, marker] of [["quota", "QUOTA_STOP"], ["ban", "HALTED"]] as const) {
+    chmodSync(dirname(real), 0o500);
+    try {
+      expect((await finish(run(fake({ mode, rewriteToken: "NEW-TOKEN" }), ask()))).code).toBe(6);
+    } finally {
+      chmodSync(dirname(real), 0o700);
+    }
+    expect(existsSync(join(t.state, marker))).toBe(true);
+    rmSync(join(t.state, marker));
+    rmSync(join(agyHome(), ".gemini/antigravity-cli/antigravity-oauth-token"));
+  }
 });

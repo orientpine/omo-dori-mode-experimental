@@ -12,6 +12,7 @@
 // First used on ZzangDori's account (2026-11-26 to 2026-12-08), moved into the fork unchanged apart from finding agy.
 import { parseArgs } from "node:util";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -83,11 +84,12 @@ mkdirSync(join(STATE, "work"), { recursive: true, mode: 0o700 });
 const cwd = realpathSync(join(STATE, "work"));
 // agy reads its settings, rules, skills, custom agents, hooks, plugins and MCP servers from ~/.gemini
 // (https://antigravity.google/docs/customization-discovery), and saved settings outrank plan mode. So it runs with a home of
-// its own, ~/.gemini/dori-agy-home, where nothing of the user's is but a link to the login token file: agy keeps its own
-// built-ins there and finds none of the user's customizations. The token is never read or copied here; one agy rewrites
-// (a new file renamed over the link) is renamed back over the user's file, and the link is set again. That home sits
-// beside the login file, so the rename never crosses filesystems; if it fails anyway, calls stop with kind=login
-const AGY_HOME = join(homedir(), ".gemini/dori-agy-home");
+// its own, where nothing of the user's is but a link to the login token file: agy keeps its own built-ins there and finds
+// none of the user's customizations. The token is never read or copied here; one agy rewrites (a new file renamed over
+// the link) is renamed back over the user's file, and the link is set again. The home sits beside the login file, so the
+// rename never crosses filesystems (if it fails anyway, calls stop with kind=login), and there is one home per state
+// folder, ~/.gemini/dori-agy-home/<its hash>, so the state folder's lock guards every touch of that home's link
+const AGY_HOME = join(homedir(), ".gemini/dori-agy-home", createHash("sha256").update(realpathSync(STATE)).digest("hex").slice(0, 16));
 const TOKEN = ".gemini/antigravity-cli/antigravity-oauth-token";
 const userToken = join(homedir(), TOKEN);
 const homeToken = join(AGY_HOME, TOKEN);
@@ -205,19 +207,15 @@ const quota = !timedOut && !banned && status !== "SUCCESS" && QUOTA.test(`${resu
 const record = { at: new Date().toISOString(), day, conversation_id: result?.conversation_id ?? "", status, banned, quota, agy_exit: code, seconds, data: opts.data,
   prompt_bytes: Buffer.byteLength(prompt), raw: !!opts.raw, response_bytes: Buffer.byteLength(result?.response ?? ""), total_tokens: result?.usage?.total_tokens ?? null };
 appendFileSync(join(STATE, "calls.jsonl"), JSON.stringify(record) + "\n", { mode: 0o600 });
+// the stops are written before the login is put back, so a failure there never loses one
+if (banned) writeFileSync(HALTED, `${record.at} status=${status} agy_exit=${code}\n`, { mode: 0o600 });
+if (quota) writeFileSync(QUOTA_STOP, `${record.at} status=${status} agy_exit=${code}\ngroups=${[...new Set([...stopped, ...groupsOf(opts.model)])].join("|")}\n`, { mode: 0o600 });
 linkToken();
 const tail = `conversation=${record.conversation_id || "-"} seconds=${seconds} tokens=${record.total_tokens ?? "-"}`;
 
 if (timedOut) fail(EXIT.timeout, `DORI_AGY_TIMEOUT killed after ${timeoutS}s; ${tail}`);
-if (banned) {
-  writeFileSync(HALTED, `${record.at} status=${status} agy_exit=${code}\n`, { mode: 0o600 });
-  fail(EXIT.halted, `DORI_AGY_HALTED agy answered with a suspension-style refusal; every later call is refused until a person removes ${HALTED}; ${tail}`);
-}
-if (quota) {
-  const used = [...new Set([...stopped, ...groupsOf(opts.model)])];
-  writeFileSync(QUOTA_STOP, `${record.at} status=${status} agy_exit=${code}\ngroups=${used.join("|")}\n`, { mode: 0o600 });
-  fail(EXIT.quota, `DORI_AGY_QUOTA Google answered that the quota is used up; do not retry, tell the lead in one line; later calls are refused until agy usage shows the quota back; ${tail}`);
-}
+if (banned) fail(EXIT.halted, `DORI_AGY_HALTED agy answered with a suspension-style refusal; every later call is refused until a person removes ${HALTED}; ${tail}`);
+if (quota) fail(EXIT.quota, `DORI_AGY_QUOTA Google answered that the quota is used up; do not retry, tell the lead in one line; later calls are refused until agy usage shows the quota back; ${tail}`);
 // agy's error text may quote the prompt or the answer, so only its kind is printed
 const agyError = `${result?.error ?? ""}\n${err}`;
 const kind = /not logged in|authenticat|\b401\b/i.test(agyError) ? "auth" : /network|ECONN|unavailable|\b503\b|deadline/i.test(agyError) ? "network" : "other";
