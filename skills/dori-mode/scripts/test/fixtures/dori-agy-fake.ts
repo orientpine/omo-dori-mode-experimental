@@ -18,7 +18,7 @@ export const useAgyDirs = (): void => {
 };
 
 // The tool hands agy a fixed environment, so the fake's behaviour is written into the script itself.
-export const fake = (opts: { sleep?: number; mode?: "ok" | "ban" | "error" | "empty" | "quota"; child?: boolean; geminiLeft?: string; claudeLeft?: string; errorText?: string } = {}): string => {
+export const fake = (opts: { sleep?: number; mode?: "ok" | "ban" | "error" | "empty" | "quota"; child?: boolean; geminiLeft?: string; claudeLeft?: string; errorText?: string; usageFail?: boolean } = {}): string => {
   const path = join(t.dir, "agy");
   const answer = `printf '%s\\n' '{"event":"init","conversation_id":"c-1","init":{}}' '{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"ANSWER-SECRET-42\\n","usage":{"total_tokens":42}}}'`;
   const ban = `printf '%s\\n' '{"event":"result","result":{"conversation_id":"","status":"ERROR","error":"403 This service has been disabled in this account for violation of Terms of Service."}}'; exit 1`;
@@ -29,7 +29,7 @@ export const fake = (opts: { sleep?: number; mode?: "ok" | "ban" | "error" | "em
   const empty = `printf '%s\\n' '{"event":"result","result":{"conversation_id":"c-2","status":"SUCCESS","response":"","usage":{"total_tokens":13761}}}'`;
   writeFileSync(path, `#!/bin/bash
 D=${t.fakeDir}
-if [ "$1" = usage ]; then ${usage}; fi
+if [ "$1" = usage ]; then ${opts.usageFail ? `echo usage down >&2; touch "$D/usage.$$"; exit 1` : usage}; fi
 printf '%s\\n' "$@" > "$D/argv.$$"
 pwd > "$D/cwd.$$"
 env > "$D/env.$$"
@@ -55,7 +55,7 @@ export const promptFile = (text = "PROMPT-SECRET-7 please answer"): string => {
 export const ask = (file = promptFile(), data = "public"): string[] => ["-f", file, "--data", data];
 
 export const run = (bin: string, args: string[], extra: Record<string, string> = {}) =>
-  Bun.spawn([TOOL, ...args], { env: { ...process.env, DORI_AGY_BIN: bin, DORI_AGY_STATE: t.state, ANTHROPIC_API_KEY: "LEAK-CANARY", ...extra }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  Bun.spawn([TOOL, ...args], { env: { ...process.env, DORI_AGY_BIN: bin, DORI_AGY_STATE: t.state, HOME: t.dir, ANTHROPIC_API_KEY: "LEAK-CANARY", ...extra }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
 
 export const finish = async (p: ReturnType<typeof run>) => ({ code: await p.exited, out: await new Response(p.stdout).text(), err: await new Response(p.stderr).text() });
 

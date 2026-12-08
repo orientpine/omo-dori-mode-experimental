@@ -24,7 +24,7 @@ const findAgy = (): string | undefined => {
 };
 const STATE = env["DORI_AGY_STATE"] ?? join(homedir(), ".local/state/dori-agy");
 const TIMEOUT_MAX = Number(env["DORI_AGY_TIMEOUT_MAX"] ?? 1200);
-const EXIT = { ok: 0, usage: 2, missing: 3, halted: 4, timeout: 5, agy: 6, empty: 7, quota: 8, private: 9 } as const;
+const EXIT = { ok: 0, usage: 2, missing: 3, halted: 4, timeout: 5, agy: 6, empty: 7, quota: 8, private: 9, permissions: 10 } as const;
 // headless plan mode soft-denies any tool the model asks for and ends the turn with no text (2026-11-26, 82af13ee),
 // so by default the prompt opens with this line; --raw sends the prompt file as it is
 const GUARD = "도구·파일·명령을 쓰지 말고 계획도 세우지 말고, 아래 부탁에 글로만 바로 답해 줘.\n\n";
@@ -85,6 +85,22 @@ mkdirSync(cwd, { recursive: true, mode: 0o700 });
 const childEnv: Record<string, string> = { HOME: homedir(), PATH: "/usr/local/bin:/usr/bin:/bin", LANG: env["LANG"] ?? "C.UTF-8", TERM: "dumb", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" };
 
 // after a quota answer, ask `agy usage` (not a model call) before sending anything; the stop lifts by itself once the group's quota is back
+// agy's saved settings (~/.gemini/antigravity-cli/settings.json) outrank plan mode: an allow rule, outside-workspace access
+// or always-proceed would let a forwarded text make agy read or run what the guards above never saw. So agy runs here
+// only on its default permissions (deny rules are fine), and a settings file that does not parse counts as widening
+const SETTINGS = join(homedir(), ".gemini/antigravity-cli/settings.json");
+if (existsSync(SETTINGS)) {
+  const widening = (() => {
+    try {
+      const saved = JSON.parse(readFileSync(SETTINGS, "utf8")) as { permissions?: { allow?: unknown[] }; allowNonWorkspaceAccess?: unknown; toolPermission?: unknown };
+      return [...((saved.permissions?.allow ?? []).length ? ["permissions.allow"] : []), ...(saved.allowNonWorkspaceAccess === true ? ["allowNonWorkspaceAccess"] : []), ...(saved.toolPermission === "always-proceed" ? ["toolPermission always-proceed"] : [])];
+    } catch {
+      return ["it does not parse"];
+    }
+  })();
+  if (widening.length) fail(EXIT.permissions, `DORI_AGY_PERMISSIONS ${SETTINGS} widens what agy may read or run (${widening.join(", ")}): nothing was sent; dori-agy runs agy only on its default permissions (deny rules are fine), so take these out in agy's /permissions or /config`);
+}
+
 // QUOTA_STOP names the groups Google said were used up (an older stop with no groups= line: every group). A call asks
 // `agy usage` (not a model call) only for its own groups that are stopped: the model's group, or every group with no
 // --model, since agy then uses its saved model preference. A group whose quota is back leaves the stop; the others stay
@@ -96,15 +112,22 @@ if (asked.length) {
   const group = asked.join(" / ");
   const u = Bun.spawnSync([BIN, "usage", "--json"], { cwd, env: childEnv, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
   let rows: string[][] = [];
-  try { rows = String((JSON.parse(u.stdout.toString()) as { response?: string }).response ?? "").split("\n").map((l) => l.split("\t")).filter((r) => asked.includes(r[0] ?? "")); } catch { /* unreadable usage keeps the stop */ }
-  const empty = rows.filter((r) => Number.parseFloat(r[2] ?? "") <= 0);
-  const unread = asked.filter((g) => !rows.some((r) => r[0] === g));
-  if (unread.length || empty.length) {
+  let answered = false;
+  try {
+    const usage = JSON.parse(u.stdout.toString()) as { status?: string; response?: string };
+    answered = u.exitCode === 0 && usage.status === "SUCCESS";
+    rows = String(usage.response ?? "").split("\n").map((l) => l.split("\t")).filter((r) => asked.includes(r[0] ?? ""));
+  } catch { /* unreadable usage keeps the stop */ }
+  // the stop lifts only on an answer that reads: agy usage succeeded and every asked group has rows of finite percentages
+  const left = (r: string[]): number => Number.parseFloat(r[2] ?? "");
+  const empty = rows.filter((r) => left(r) <= 0);
+  const unread = !answered || asked.some((g) => !rows.some((r) => r[0] === g)) || rows.some((r) => !Number.isFinite(left(r)));
+  if (unread || empty.length) {
     const reset = empty.map((r) => r[3]).sort().at(-1) ?? "unknown";
     fail(EXIT.quota, `DORI_AGY_QUOTA stopped since a quota answer (${readFileSync(QUOTA_STOP, "utf8").split("\n")[0]?.trim()}); ${group} quota ${empty.length ? `is used up until ${reset}` : "could not be read"}; nothing was sent, do not retry`);
   }
-  const left = stopped.filter((g) => !asked.includes(g));
-  if (left.length) writeFileSync(QUOTA_STOP, `${readFileSync(QUOTA_STOP, "utf8").split("\n")[0]}\ngroups=${left.join("|")}\n`, { mode: 0o600 });
+  const still = stopped.filter((g) => !asked.includes(g));
+  if (still.length) writeFileSync(QUOTA_STOP, `${readFileSync(QUOTA_STOP, "utf8").split("\n")[0]}\ngroups=${still.join("|")}\n`, { mode: 0o600 });
   else rmSync(QUOTA_STOP);
 }
 

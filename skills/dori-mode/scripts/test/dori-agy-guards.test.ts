@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { alive, ask, calls, fake, finish, run, t, TOOL, useAgyDirs, waitFor } from "./fixtures/dori-agy-fake.ts";
 
@@ -74,4 +74,29 @@ test("an agy error is reported by kind, never with agy's own text, which may quo
   const auth = await finish(run(fake({ mode: "error", errorText: "You are not logged into Antigravity" }), ask()));
   expect(auth.code).toBe(6);
   expect(auth.err).toContain("kind=auth");
+});
+
+test("a quota stop lifts only on a usage answer that reads: a failed agy usage or an unreadable value keeps it", async () => {
+  expect((await finish(run(fake({ mode: "quota" }), ask()))).code).toBe(8);
+  expect((await finish(run(fake({ usageFail: true }), ask()))).code).toBe(8);
+  expect((await finish(run(fake({ geminiLeft: "n/a" }), ask()))).code).toBe(8);
+  expect(calls()).toBe(1);
+  expect((await finish(run(fake({ geminiLeft: "40%" }), ask()))).code).toBe(0);
+});
+
+test("saved agy settings that widen what it may read or run refuse the call before anything is sent; harmless ones do not", async () => {
+  const bin = fake();
+  const settings = join(t.dir, ".gemini/antigravity-cli/settings.json");
+  mkdirSync(dirname(settings), { recursive: true });
+  for (const widening of [{ permissions: { allow: ["read_file(/home)"] } }, { allowNonWorkspaceAccess: true }, { toolPermission: "always-proceed" }]) {
+    writeFileSync(settings, JSON.stringify(widening));
+    const r = await finish(run(bin, ask()));
+    expect(r.code).toBe(10);
+    expect(r.err).toContain("DORI_AGY_PERMISSIONS");
+  }
+  writeFileSync(settings, "{ not json");
+  expect((await finish(run(bin, ask()))).code).toBe(10);
+  expect(calls()).toBe(0);
+  writeFileSync(settings, JSON.stringify({ altScreenMode: "never", permissions: { deny: ["read_file(*)"] } }));
+  expect((await finish(run(bin, ask()))).code).toBe(0);
 });

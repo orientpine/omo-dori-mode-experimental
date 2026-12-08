@@ -113,6 +113,7 @@ mobile number is refused, also when it is reached through a link or a relative p
 | 7 | `DORI_AGY_EMPTY` | agy ended with no text; ask once more as a text-only ask |
 | 8 | `DORI_AGY_QUOTA` | Google says the quota is used up: no retry, tell the lead in one line; the stop names that model group (every group without `--model`, since agy then uses its saved model); a later call to a stopped group asks `agy usage` first and stays refused until it shows the quota back, while calls to other groups go on |
 | 9 | `DORI_AGY_PRIVATE` | that material does not go to agy; tell the lead if the job needs it |
+| 10 | `DORI_AGY_PERMISSIONS` | agy's saved settings (`~/.gemini/antigravity-cli/settings.json`) allow more than its defaults (`permissions.allow`, `allowNonWorkspaceAccess`, `toolPermission: always-proceed`), which would outrank plan mode: take them out in agy's `/permissions` or `/config` |
 | 75 | (busy) | only with `DORI_AGY_LOCK_WAIT=0`: wait, or go on without agy |
 
 ## Remove
