@@ -128,6 +128,7 @@ export type ListenerDeps = {
   readonly shadow?: boolean;
   readonly words: DiscordWords;
   readonly inboxFile: string;
+  readonly openLaneThreads?: () => Promise<ReadonlySet<string>>;
   readonly timers: ListenerTimers;
   readonly now: () => number;
   readonly log: (line: string) => void;
@@ -149,7 +150,6 @@ const unknownHookNote = (id: string): string => `an unregistered webhook posted 
 const MENTION_NOTE = "the owner called this Dori in a channel it does not own: answer in your own channel or work thread and include this link (that takes the eyes off); do not post there";
 // a Discord message link in the bot's own post: the eyes come off the message it points to
 const MESSAGE_LINK = /discord(?:app)?\.com\/channels\/\d+\/(\d+)\/(\d+)/g;
-// the owner's message in the pair channel that did not call this Dori: it may be another Dori's (owner 2026-11-03 09:58 KST)
 // the owner messages a pair post answers: the one it replies to and those in the same channel it links to
 const answeredIds = (channel: string, replyTo: string | null | undefined, content: string | undefined): string[] =>
   [...new Set([replyTo ?? "", ...[...(content ?? "").matchAll(MESSAGE_LINK)].filter(([, ch]) => ch === channel).map(([, , id]) => id ?? "")])].filter(Boolean);
@@ -320,15 +320,14 @@ export class DiscordListener {
     else if (m.channel_id === this.d.channel) scope = "channel";
     else if (pair && m.channel_id === pair) scope = fromPairBot ? "pair-bot" : "pair";
     else if (fromWatch) scope = "watch";
-    // a channel it cannot look up is not one of its threads, but the owner may still have called it there
-    else if ((await this.parentOf(m.channel_id).catch((e: unknown) => (this.d.log(`DISCORD_PARENT_FAIL ${m.channel_id} ${errText(e)}`), ""))) === this.d.channel) scope = "thread";
+    else if ((await this.parentOf(m.channel_id).catch((e: unknown) => (this.d.log(`DISCORD_PARENT_FAIL ${m.channel_id} ${errText(e)}`), ""))) === this.d.channel
+      || (await this.d.openLaneThreads?.())?.has(m.channel_id)) scope = "thread";
     else {
       await this.readRoles();
       if (!this.addressed(m)) return;
       scope = "mention";
     }
     this.seen.add(m.id);
-    // the other Dori's posts are information the Dori rarely answers, so eyes there would never come off
     if (!this.d.shadow && scope !== "pair-bot" && scope !== "watch")
       await this.d.dc.react(m.channel_id, m.id, EYES).then(
       () => {
@@ -378,7 +377,6 @@ export class DiscordListener {
     if (scope === "thread" && !this.d.shadow) await this.recheckThread(m.channel_id, open).catch((e: unknown) => this.d.log(`DISCORD_REOPEN_FAIL ${m.channel_id} ${errText(e)}`));
   }
 
-  // the owner mentioned this Dori's bot or one of its roles (another Dori's bot or role is not this one)
   // the owner called this Dori in the pair channel: one of discord.callNames in his words, its bot or role mentioned, or a
   // reply to its own post
   private calledHere(m: DiscordMessage, said: string): boolean {
@@ -392,7 +390,6 @@ export class DiscordListener {
     return (m.mention_roles ?? []).some((r) => this.roles.has(r));
   }
 
-  // the roles the bot member has in the guild (a bot's managed role is what the owner picks when typing @<Dori>)
   // A mention that comes while they are being read waits for them; a failed read is tried again by the next mention.
   private readRoles(): Promise<void> {
     if (!this.rolesStale || !this.self) return Promise.resolve();
@@ -468,10 +465,11 @@ export class DiscordListener {
     const dm = this.d.shadow ? this.dmChannel : (await this.d.dc.call<{ id: string }>("POST", "/users/@me/channels", { recipient_id: this.d.owner })).id;
     const active = await this.d.dc.call<{ threads?: { id: string; parent_id: string }[] }>("GET", `/guilds/${this.d.guild}/threads/active`);
     const watched = this.d.watchBots?.length ? (this.d.watchChannels ?? []) : [];
-    const channels = [this.d.channel, ...(this.d.pairChannel ? [this.d.pairChannel] : []), ...watched, ...(active.threads ?? []).filter((t) => t.parent_id === this.d.channel).map((t) => t.id), ...(dm ? [dm] : [])];
+    const laneThreads = await this.d.openLaneThreads?.();
+    const channels = new Set([this.d.channel, ...(this.d.pairChannel ? [this.d.pairChannel] : []), ...watched, ...(active.threads ?? []).filter((t) => t.parent_id === this.d.channel).map((t) => t.id), ...(dm ? [dm] : [])]);
     for (const t of active.threads ?? []) this.parents.set(t.id, t.parent_id);
     let added = 0;
-    for (const ch of new Set(channels)) {
+    for (const ch of new Set([...channels, ...(laneThreads ?? [])])) {
       if (this.goneChannels.has(ch)) continue;
       let after = this.scanCursors[ch] ?? "0";
       const start = after;
@@ -481,8 +479,10 @@ export class DiscordListener {
       for (;;) {
         let msgs: DiscordMessage[];
         try {
+          if (!scanned && !channels.has(ch) && (await this.d.dc.call<{ guild_id?: string }>("GET", `/channels/${ch}`)).guild_id !== this.d.guild) { gone = true; break; } // REST messages omit guild_id.
           msgs = await this.d.dc.call<DiscordMessage[]>("GET", `/channels/${ch}/messages?after=${after}&limit=100`);
         } catch (e) {
+          if (!channels.has(ch) && e instanceof MessengerError && e.status === 403) { this.d.log(`DISCORD_BACKFILL_FORBIDDEN channel=${ch}`); gone = true; break; }
           if (!unknownChannel(e)) throw e;
           this.goneChannels.add(ch);
           if (ch in this.scanCursors) {
