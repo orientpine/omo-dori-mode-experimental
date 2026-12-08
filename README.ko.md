@@ -230,6 +230,10 @@ dori resolve Q1
 
 디스코드 iOS 앱은 단축어로 조작할 수 없어서, 버튼 하나로 음성 지시를 보내려면 우회합니다. iOS 단축어가 녹음한 파일을 Dori 채널의 디스코드 웹후크로 올리고, `DORI_DISCORD_OWNER_WEBHOOK`에 그 웹후크 ID를 넣으면 `dori inbound discord`가 그 글을 소유자의 음성 메시지로 받습니다. 눈 반응을 달고 받아쓴 뒤 `"via":"owner-webhook"`가 붙은 행으로 inbox에 남깁니다. ID를 넣기 전에는 웹후크 글을 로그(`DISCORD_WEBHOOK_UNKNOWN id=...`)에만 남깁니다. 웹후크 만들기, 단축어 동작 설정, 동작 버튼·뒷면 탭·시리 호출, 보안 주의는 [iOS 단축어 음성 지시 안내](skills/dori-mode/setups/discord-aoe/ios-shortcut-voice.md)를 따라 하세요.
 
+### 안티그래비티 연결
+
+Dori가 다 정리된 일 하나(한글 윤문, 다른 계열 모델의 의견, 검토, 긴 공개 문서 읽기)를 구글 안티그래비티 CLI(`agy`)에 맡기고 글로 답을 받습니다. `agy`를 설치하고(`curl -fsSL https://antigravity.google/cli | bash`), `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy`로 한 번 로그인한 뒤, `setups/agy/dori-agy`를 `~/.local/bin`에, `agy-subagent` 스킬을 스킬 폴더(`~/.agents/skills`)에 링크하세요. 자세한 순서는 [안티그래비티 연결](skills/dori-mode/setups/agy/README.md)에 있습니다. 고치지 않은 agy를 헤드리스 모드에서 도구로 부르는 방식이라 [안티그래비티 약관](https://antigravity.google/terms) 6항과 [FAQ](https://antigravity.google/docs/faq)가 허용합니다. agy 토큰은 건드리지 않고, agy를 다른 에이전트 루프의 모델로 쓰지 않습니다. agy가 없는 Dori는 바뀌는 것이 없습니다. `dori-agy`는 설치 방법만 알려 주고 아무것도 보내지 않습니다.
+
 ## 테스트
 
 CI는 없습니다. 테스트는 로컬에서 돌립니다.
