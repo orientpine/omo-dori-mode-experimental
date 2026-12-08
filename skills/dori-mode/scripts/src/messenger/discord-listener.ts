@@ -1,10 +1,10 @@
 import { appendInboxRow, inboxRows } from "../inbox-append.ts";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-
 import type { DiscordWords } from "../config.ts";
 import type { Discord } from "./discord.ts";
 import { type Interaction, modalValue, openCardIds, type QuestionCards } from "./discord-cards.ts";
+import { laneHistoryStart } from "./discord-lane-threads.ts";
 import { isDoneName, isOwnerTurnName, type ThreadInfo } from "./discord-thread.ts";
 import { MessengerError } from "./http.ts";
 import type { Timers } from "./typing.ts";
@@ -128,7 +128,7 @@ export type ListenerDeps = {
   readonly shadow?: boolean;
   readonly words: DiscordWords;
   readonly inboxFile: string;
-  readonly openLaneThreads?: () => Promise<ReadonlySet<string>>;
+  readonly openLaneThreads?: () => Promise<ReadonlyMap<string, number>>;
   readonly timers: ListenerTimers;
   readonly now: () => number;
   readonly log: (line: string) => void;
@@ -315,17 +315,18 @@ export class DiscordListener {
     if (!m.guild_id) {
       scope = "dm";
       this.dmChannel = m.channel_id;
-    }
-    else if (m.guild_id !== this.d.guild) return;
+    } else if (m.guild_id !== this.d.guild) return;
     else if (m.channel_id === this.d.channel) scope = "channel";
     else if (pair && m.channel_id === pair) scope = fromPairBot ? "pair-bot" : "pair";
     else if (fromWatch) scope = "watch";
-    else if ((await this.parentOf(m.channel_id).catch((e: unknown) => (this.d.log(`DISCORD_PARENT_FAIL ${m.channel_id} ${errText(e)}`), ""))) === this.d.channel
-      || (await this.d.openLaneThreads?.())?.has(m.channel_id)) scope = "thread";
+    else if ((await this.parentOf(m.channel_id).catch((e: unknown) => (this.d.log(`DISCORD_PARENT_FAIL ${m.channel_id} ${errText(e)}`), ""))) === this.d.channel) scope = "thread";
     else {
-      await this.readRoles();
-      if (!this.addressed(m)) return;
-      scope = "mention";
+      const openedAt = (await this.d.openLaneThreads?.())?.get(m.channel_id);
+      if (openedAt === undefined) {
+        await this.readRoles();
+        if (!this.addressed(m)) return;
+      } else if (!(Date.parse(m.timestamp) >= openedAt)) return;
+      scope = openedAt === undefined ? "mention" : "thread";
     }
     this.seen.add(m.id);
     if (!this.d.shadow && scope !== "pair-bot" && scope !== "watch")
@@ -459,7 +460,6 @@ export class DiscordListener {
     this.backfilling ??= this.scanHistory().finally(() => { this.backfilling = null; });
     return this.backfilling;
   }
-
   private async scanHistory(): Promise<number> {
     const since = this.cursor;
     const dm = this.d.shadow ? this.dmChannel : (await this.d.dc.call<{ id: string }>("POST", "/users/@me/channels", { recipient_id: this.d.owner })).id;
@@ -469,9 +469,9 @@ export class DiscordListener {
     const channels = new Set([this.d.channel, ...(this.d.pairChannel ? [this.d.pairChannel] : []), ...watched, ...(active.threads ?? []).filter((t) => t.parent_id === this.d.channel).map((t) => t.id), ...(dm ? [dm] : [])]);
     for (const t of active.threads ?? []) this.parents.set(t.id, t.parent_id);
     let added = 0;
-    for (const ch of new Set([...channels, ...(laneThreads ?? [])])) {
+    for (const ch of new Set([...channels, ...(laneThreads?.keys() ?? [])])) {
       if (this.goneChannels.has(ch)) continue;
-      let after = this.scanCursors[ch] ?? "0";
+      let after = this.scanCursors[ch] ?? laneHistoryStart(channels.has(ch) ? undefined : laneThreads?.get(ch));
       const start = after;
       let scanned = 0;
       let accepted = 0;

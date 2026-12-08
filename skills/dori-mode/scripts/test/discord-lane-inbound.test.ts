@@ -17,38 +17,48 @@ const FOREIGN_PARENT = "10004";
 const THREAD = "10005";
 const ROLE = "10006";
 const FORBIDDEN_THREAD = "10009";
+const OPENED_AT = "2026-01-02T03:00:00.000Z";
+const OPENED_SNOWFLAKE = "1456482130329600000";
+const oldMessage = () => msg("1456482130329599999", { timestamp: "2026-01-02T02:59:59.999Z" });
+const newMessage = () => msg("1456482130333794305", { timestamp: "2026-01-02T03:00:00.001Z" });
 const msg = (id: string, patch: Partial<DiscordMessage> = {}): DiscordMessage =>
   ({ id, channel_id: THREAD, guild_id: GUILD, author: { id: OWNER }, content: "keep going", timestamp: "2026-01-02T03:00:00Z", ...patch });
 
-const setup = (dir: string, threadGuild = GUILD) => {
+const setup = (dir: string, threadGuild = GUILD, parent = FOREIGN_PARENT) => {
   const registry = new Registry(dir);
   let time = 0;
   const now = () => time;
   const history: DiscordMessage[] = [];
+  const afterValues: string[] = [];
   const http: Http = async ({ url, method }) => {
-    const path = new URL(url).pathname;
+    const { pathname: path, searchParams } = new URL(url);
+    const after = searchParams.get("after") ?? "0";
+    if (path.endsWith(`/channels/${THREAD}/messages`)) afterValues.push(after);
     if (path.endsWith(`/channels/${FORBIDDEN_THREAD}/messages`)) return { status: 403, headers: {}, body: '{"code":50001}' };
-    const data = path.endsWith(`/channels/${THREAD}/messages`) ? history
+    const data = path.endsWith(`/channels/${THREAD}/messages`) ? history.filter((m) => BigInt(m.id) > BigInt(after))
       : path.endsWith("/messages") ? []
       : path.endsWith("/users/@me/channels") ? { id: "10007" }
-      : { parent_id: FOREIGN_PARENT, guild_id: threadGuild };
+      : path.endsWith("/threads/active") && parent === CHANNEL ? { threads: [{ id: THREAD, parent_id: CHANNEL }] }
+      : { parent_id: parent, guild_id: threadGuild };
     return { status: method === "PUT" ? 204 : 200, headers: {}, body: method === "PUT" ? "" : JSON.stringify(data) };
   };
   const dc = new Discord(http, fakeClock(0), "test");
   const words = { ...defaultDiscordWords, mentionRoleIds: [ROLE] };
   const cards = new QuestionCards(dc, new QuestionStore(dir), { channel: CHANNEL, owner: OWNER, words }, now);
   const inboxFile = join(dir, "discord", "inbox.jsonl");
-  const listener = new DiscordListener({
+  let receive: (raw: string) => void = () => { throw new Error("test gateway not started"); };
+  const restart = () => new DiscordListener({
     dc, cards, token: "test", guild: GUILD, channel: CHANNEL, owner: OWNER, ownerWebhook: "10008",
     words, inboxFile, now, log: () => {}, fatal: () => {},
-    open: () => { throw new Error("unexpected gateway connection"); },
+    open: () => ({ send: () => {}, close: () => {}, onMessage: (cb) => { receive = cb; }, onClose: () => {} }),
     timers: { setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0 },
     openLaneThreads: cacheOpenDiscordLaneThreads(registry, now, () => {}),
   });
   const openLane = (thread = `discord:${THREAD}`, key = "moved") =>
-    registry.write({ key, title: "Moved lane", thread, status: "working", brief: "", done: "", openedAt: msg("0").timestamp });
+    registry.write({ key, title: "Moved lane", thread, status: "working", brief: "", done: "", openedAt: OPENED_AT });
   return {
-    listener, registry, history, openLane,
+    listener: restart(), restart, registry, history, openLane, afterValues,
+    gatewayMessage: (d: DiscordMessage) => receive(JSON.stringify({ op: 0, t: "MESSAGE_CREATE", d })),
     advance: () => { time += 10_000; },
     rows: () => inboxRows(inboxFile, () => {}),
   };
@@ -110,11 +120,59 @@ test("legacy done and other messenger lanes do not grant foreign Discord thread 
 test("Discord history backfills an open lane's foreign thread even when it is absent from active threads", async () => {
   const state = withState();
   try {
-    const { listener, history, openLane, rows } = setup(state.dir);
+    const { listener, history, openLane, rows, afterValues } = setup(state.dir);
     await openLane();
-    history.push(msg("101", { guild_id: undefined }));
+    history.push(oldMessage(), newMessage());
+    const added = await listener.backfill();
+    expect(afterValues).toEqual([OPENED_SNOWFLAKE]);
+    expect(added).toBe(1);
+    expect(rows()).toEqual([expect.objectContaining({ id: newMessage().id, channel_id: THREAD, scope: "thread" })]);
+  } finally {
+    state.done();
+  }
+});
+
+test("a pre-existing cursor cannot let backfill add owner messages older than the lane", async () => {
+  const state = withState();
+  try {
+    const { history, openLane, rows, restart } = setup(state.dir);
+    await openLane();
+    await Bun.write(join(state.dir, "discord", "backfill.json"), JSON.stringify({ [THREAD]: "1" }));
+    history.push(oldMessage(), newMessage());
+    expect(await restart().backfill()).toBe(1);
+    expect(rows()).toEqual([expect.objectContaining({ id: newMessage().id, scope: "thread" })]);
+  } finally {
+    state.done();
+  }
+});
+
+test("a gateway replay cannot add a pre-lane message or add a seen message after restart", async () => {
+  const state = withState();
+  try {
+    const { listener, restart, gatewayMessage, openLane, rows } = setup(state.dir);
+    await openLane();
+    listener.start();
+    gatewayMessage(newMessage());
+    await listener.settled();
+    const restarted = restart();
+    restarted.start();
+    gatewayMessage(oldMessage());
+    gatewayMessage(newMessage());
+    await restarted.settled();
+    expect(rows()).toEqual([expect.objectContaining({ id: newMessage().id, scope: "thread" })]);
+  } finally {
+    state.done();
+  }
+});
+
+test("an ordinary active thread under Dori's channel still backfills messages preceding a lane", async () => {
+  const state = withState();
+  try {
+    const { listener, history, openLane, rows } = setup(state.dir, GUILD, CHANNEL);
+    await openLane();
+    history.push(oldMessage());
     expect(await listener.backfill()).toBe(1);
-    expect(rows()).toEqual([expect.objectContaining({ id: "101", channel_id: THREAD, scope: "thread" })]);
+    expect(rows()).toEqual([expect.objectContaining({ id: oldMessage().id, scope: "thread" })]);
   } finally {
     state.done();
   }
@@ -126,9 +184,9 @@ test("an inaccessible open lane thread does not break history backfill", async (
     const { listener, history, openLane, rows } = setup(state.dir);
     await openLane(`discord:${FORBIDDEN_THREAD}`, "inaccessible");
     await openLane();
-    history.push(msg("101", { guild_id: undefined }));
+    history.push(newMessage());
     expect(await listener.backfill()).toBe(1);
-    expect(rows()).toEqual([expect.objectContaining({ id: "101", channel_id: THREAD, scope: "thread" })]);
+    expect(rows()).toEqual([expect.objectContaining({ id: newMessage().id, channel_id: THREAD, scope: "thread" })]);
   } finally {
     state.done();
   }
@@ -139,7 +197,7 @@ test("backfill does not admit history from a registered thread in another guild"
   try {
     const { listener, history, openLane, rows } = setup(state.dir, "another-guild");
     await openLane();
-    history.push(msg("101", { guild_id: undefined }));
+    history.push(newMessage());
     expect(await listener.backfill()).toBe(0);
     expect(rows()).toEqual([]);
   } finally {
