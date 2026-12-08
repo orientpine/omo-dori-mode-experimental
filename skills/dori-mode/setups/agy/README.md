@@ -9,7 +9,8 @@ ZzangDori has used this since 2026-11-26 for polishing (polish-desk) and audits,
 (`gemini-4-neon-high`, "네온"); `agy models` lists the other models your plan has (Hydrogen, Claude, GPT).
 
 Nothing changes for a Dori that does not set it up: without agy, `dori-agy` prints `DORI_AGY_NOT_INSTALLED` with these
-steps, sends nothing and exits 3, and the lane goes on without agy.
+steps, sends nothing and exits 3, and the lane goes on without agy (the wrapper has already made the empty folder
+`~/.gemini/dori-agy` for its lock).
 
 ## Terms: what is allowed
 
