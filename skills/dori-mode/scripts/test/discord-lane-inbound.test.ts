@@ -24,7 +24,7 @@ const newMessage = () => msg("1456482130333794305", { timestamp: "2026-01-02T03:
 const msg = (id: string, patch: Partial<DiscordMessage> = {}): DiscordMessage =>
   ({ id, channel_id: THREAD, guild_id: GUILD, author: { id: OWNER }, content: "keep going", timestamp: "2026-01-02T03:00:00Z", ...patch });
 
-const setup = (dir: string, threadGuild = GUILD, parent = FOREIGN_PARENT) => {
+const setup = (dir: string, threadGuild = GUILD, parent = FOREIGN_PARENT, archived = false) => {
   const registry = new Registry(dir);
   let time = 0;
   const now = () => time;
@@ -38,7 +38,7 @@ const setup = (dir: string, threadGuild = GUILD, parent = FOREIGN_PARENT) => {
     const data = path.endsWith(`/channels/${THREAD}/messages`) ? history.filter((m) => BigInt(m.id) > BigInt(after))
       : path.endsWith("/messages") ? []
       : path.endsWith("/users/@me/channels") ? { id: "10007" }
-      : path.endsWith("/threads/active") && parent === CHANNEL ? { threads: [{ id: THREAD, parent_id: CHANNEL }] }
+      : path.endsWith("/threads/active") ? { threads: parent === CHANNEL && !archived ? [{ id: THREAD, parent_id: CHANNEL }] : [] }
       : { parent_id: parent, guild_id: threadGuild };
     return { status: method === "PUT" ? 204 : 200, headers: {}, body: method === "PUT" ? "" : JSON.stringify(data) };
   };
@@ -165,13 +165,14 @@ test("a gateway replay cannot add a pre-lane message or add a seen message after
   }
 });
 
-test("an ordinary active thread under Dori's channel still backfills messages preceding a lane", async () => {
+test.each([false, true])("an own-channel thread still backfills pre-lane messages (archived: %s)", async (archived) => {
   const state = withState();
   try {
-    const { listener, history, openLane, rows } = setup(state.dir, GUILD, CHANNEL);
+    const { listener, history, openLane, rows, afterValues } = setup(state.dir, GUILD, CHANNEL, archived);
     await openLane();
     history.push(oldMessage());
     expect(await listener.backfill()).toBe(1);
+    expect(afterValues).toEqual(["0"]);
     expect(rows()).toEqual([expect.objectContaining({ id: oldMessage().id, scope: "thread" })]);
   } finally {
     state.done();

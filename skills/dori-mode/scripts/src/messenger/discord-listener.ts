@@ -237,7 +237,6 @@ export class DiscordListener {
     this.parents.set(channelId, c.parent_id ?? "");
     return c.parent_id ?? "";
   }
-
   private saveEyes(): void {
     if (this.d.shadow) return;
     writeFileSync(this.eyesFile, JSON.stringify(this.eyes), { mode: 0o600 });
@@ -454,7 +453,6 @@ export class DiscordListener {
     appendInboxRow(this.d.inboxFile, { ts: new Date(this.d.now()).toISOString(), id: i.id, kind: "answer", qid: q.id, answer: value, answer_kind: option ? "button" : "text", question: q.text, thread: q.thread, session: q.session, tmux: q.tmux } satisfies InboxAnswer);
     this.d.log(`SHADOW_ANSWER ${q.id} ${JSON.stringify(value)}`);
   }
-
   // A live event must not jump a history scan past another channel's reconnect gap.
   backfill(): Promise<number> {
     this.backfilling ??= this.scanHistory().finally(() => { this.backfilling = null; });
@@ -471,15 +469,20 @@ export class DiscordListener {
     let added = 0;
     for (const ch of new Set([...channels, ...(laneThreads?.keys() ?? [])])) {
       if (this.goneChannels.has(ch)) continue;
-      let after = this.scanCursors[ch] ?? laneHistoryStart(channels.has(ch) ? undefined : laneThreads?.get(ch));
-      const start = after;
+      const saved = this.scanCursors[ch];
+      let after = saved ?? "0", start = after;
       let scanned = 0;
       let accepted = 0;
       let gone = false;
       for (;;) {
         let msgs: DiscordMessage[];
         try {
-          if (!scanned && !channels.has(ch) && (await this.d.dc.call<{ guild_id?: string }>("GET", `/channels/${ch}`)).guild_id !== this.d.guild) { gone = true; break; } // REST messages omit guild_id.
+          if (!scanned && !channels.has(ch)) {
+            const thread = await this.d.dc.call<{ guild_id?: string; parent_id?: string | null }>("GET", `/channels/${ch}`);
+            if (thread.guild_id !== this.d.guild) { gone = true; break; } // REST messages omit guild_id.
+            this.parents.set(ch, thread.parent_id ?? "");
+            if (saved === undefined && thread.parent_id !== this.d.channel) start = after = laneHistoryStart(laneThreads?.get(ch));
+          }
           msgs = await this.d.dc.call<DiscordMessage[]>("GET", `/channels/${ch}/messages?after=${after}&limit=100`);
         } catch (e) {
           if (!channels.has(ch) && e instanceof MessengerError && e.status === 403) { this.d.log(`DISCORD_BACKFILL_FORBIDDEN channel=${ch}`); gone = true; break; }
@@ -511,12 +514,10 @@ export class DiscordListener {
     this.d.log(`DISCORD_BACKFILL since=${since} added=${added}`);
     return added;
   }
-
   private saveScanCursors(): void {
     writeFileSync(`${this.backfillFile}.tmp`, JSON.stringify(this.scanCursors), { mode: 0o600 });
     renameSync(`${this.backfillFile}.tmp`, this.backfillFile);
   }
-
   private dispatch(type: string | null, data: Record<string, unknown>): void {
     if (type === "READY") {
       this.backoff = 1_000;
@@ -531,7 +532,6 @@ export class DiscordListener {
     else if (type === "MESSAGE_CREATE") this.track(this.onMessage(data as unknown as DiscordMessage), "message");
     else if (type === "INTERACTION_CREATE") this.track(this.onInteraction(data as unknown as Interaction), "interaction");
   }
-
   start(): void {
     // eyes left on a message that was already both uncalled and answered when the listener stopped (its removal had not
     // finished) come off now: both rows are seen, so no incoming message would take them off
