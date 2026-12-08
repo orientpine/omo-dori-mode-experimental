@@ -3,7 +3,9 @@ import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { typeIntoPane, watchTick } from "../src/done-flow.ts";
+import type { Question } from "../src/messenger/discord-cards.ts";
 import type { InboxAnswer } from "../src/messenger/discord-listener.ts";
+import { MISSED_ANSWER_GRACE_MS } from "../src/missed-answers.ts";
 import { depsFor, fakeClock, newWorld, sent, withState } from "./fakes.ts";
 
 const LEAD = "aoe_Dori_0a1b2c3d";
@@ -115,5 +117,48 @@ test("a card answer keeps a report queued until the matching interaction and que
   expect(result.status).toBe("QUEUED");
   deliverOwner(answer);
   await watchTick(deps());
+  expect(sent(world)).toEqual([FIRST]);
+});
+
+test("watch drains a report after redelivering the lost card answer, but not for a later answer to the same card", async () => {
+  const answeredAt = new Date(NOW - 1000).toISOString();
+  const card: Question = { id: "Q1", text: "Ship?", options: ["Yes"], status: "answered", channel: "123", message: "4001", thread: "123", session: SID, tmux: LEAD, answer: "Yes", answerKind: "button", answeredAt, created: "2026-01-01T11:55:00Z" };
+  const row = { ts: new Date(NOW).toISOString(), id: "5002", kind: "answer", qid: card.id, answer: "Yes", answer_kind: "button", question: card.text, thread: card.thread, session: SID, tmux: LEAD } satisfies InboxAnswer;
+  writeFileSync(inbox, jsonl(row));
+  const base = deps();
+  const target = {
+    ...base,
+    answeredCards: () => [card],
+    answerHistory: () => [card],
+    run: async (...args: Parameters<typeof base.run>) => {
+      const result = await base.run(...args);
+      const [argv] = args;
+      const text = sent(world).at(-1);
+      if (argv[0] === "tmux" && argv[1] === "send-keys" && argv.at(-1) === "Enter" && text?.startsWith("[DORI] ANSWER ")) {
+        appendFileSync(transcript, jsonl({ type: "message", message: { role: "user", content: [{ type: "text", text }] } }));
+      }
+      return result;
+    },
+  };
+  expect((await typeIntoPane(target, LEAD, FIRST)).status).toBe("QUEUED");
+  clock.at += MISSED_ANSWER_GRACE_MS;
+  expect(await watchTick(target)).toContainEqual(expect.stringContaining("CARD_ANSWER_REDELIVERED Q1"));
+  const redelivery = expect.stringContaining(`[DORI] ANSWER Q1 (button, ${answeredAt}): Yes`);
+  expect(sent(world)).toEqual([redelivery]);
+  await watchTick(target);
+  expect(sent(world)).toEqual([redelivery, FIRST]);
+
+  const later = new Date(clock.at + 1000).toISOString();
+  appendFileSync(inbox, jsonl({ ...row, id: "5003", ts: later }));
+  const reopened = { ...card, answeredAt: later };
+  expect((await typeIntoPane({ ...target, answeredCards: () => [reopened], answerHistory: () => [card, reopened] }, LEAD, SECOND)).status).toBe("QUEUED");
+  expect(sent(world)).toEqual([redelivery, FIRST]);
+});
+
+test("a non-omo herdr lead submits a report normally despite existing owner inbox rows", async () => {
+  const lead = "w1:p1";
+  world.herdrFront = { [lead]: [{ name: "claude", argv: ["claude"] }] };
+  const target = depsFor(world, clock, state.dir, { backend: "herdr", leadPane: lead, agentCommand: ["claude", "{prompt}"] });
+  expect((await typeIntoPane(target, lead, FIRST)).status).toBe("SUBMITTED");
   expect(sent(world)).toEqual([FIRST]);
 });

@@ -9,7 +9,8 @@ import { currentTranscript } from "./current-transcript.ts";
 import type { FlowDeps } from "./done-flow-state.ts";
 import { replacementOf } from "./frozen.ts";
 import { inboxRows } from "./inbox-append.ts";
-import { submitToPane, UnsafeTextError } from "./panes.ts";
+import { answerVersionAt, sawAnswerRedelivery } from "./missed-answers.ts";
+import { omoPane, submitToPane, UnsafeTextError } from "./panes.ts";
 import type { Submitted } from "./submit.ts";
 
 const inboxPath = (deps: FlowDeps) => deps.ownerInbox?.path || join(deps.config.stateDir, "discord", "inbox.jsonl");
@@ -37,15 +38,20 @@ const rowKey = (row: unknown): string | undefined => {
   if (!("channel_id" in row) || typeof row.channel_id !== "string") return undefined;
   return JSON.stringify(["scope" in row ? row.scope : "", row.channel_id, row.id]);
 };
-const ownerInput = (row: unknown, owner: string | undefined): { readonly key: string; readonly at: number }[] => {
+type OwnerInput = { readonly key: string; readonly at: number; readonly card?: { readonly qid: string; readonly ts: number; readonly value: string; readonly kind: string } };
+const ownerInput = (row: unknown, owner: string | undefined): OwnerInput[] => {
   if (!row || typeof row !== "object" || !("ts" in row) || typeof row.ts !== "string") return [];
   const key = rowKey(row);
   if (key === undefined) return [];
   // Only the Discord listener writes answer rows, after QuestionCards authenticates the interaction.
-  const mine = ("kind" in row && row.kind === "answer") ||
-    ("author_kind" in row ? row.author_kind === "owner" :
+  if ("kind" in row && row.kind === "answer" && "qid" in row && typeof row.qid === "string" &&
+    "answer" in row && typeof row.answer === "string" && "answer_kind" in row && typeof row.answer_kind === "string") {
+    const ts = Date.parse(row.ts);
+    return [{ key, at: ts, card: { qid: row.qid, ts, value: row.answer, kind: row.answer_kind } }];
+  }
+  const mine = "author_kind" in row ? row.author_kind === "owner" :
       !!owner && "author_id" in row && row.author_id === owner &&
-      "scope" in row && ["channel", "dm", "thread", "mention", "pair"].includes(String(row.scope)));
+      "scope" in row && ["channel", "dm", "thread", "mention", "pair"].includes(String(row.scope));
   const arrival = "arrived_at" in row && typeof row.arrived_at === "string" ? row.arrived_at : row.ts;
   return mine ? [{ key, at: Date.parse(arrival) }] : [];
 };
@@ -93,6 +99,14 @@ const ownerWaiting = async (deps: FlowDeps, pane: string): Promise<boolean> => {
   const saved = new Set(previous);
   const heard = received(entries.map(parse));
   const snapshot = rows();
+  if (snapshot.some(({ key, card }) => card && !saved.has(key) && !heard.has(key))) {
+    const history = deps.answerHistory?.() ?? [];
+    for (const { key, card } of snapshot) {
+      if (!card || saved.has(key) || heard.has(key)) continue;
+      const version = answerVersionAt(history, card.qid, card.ts);
+      if (version && version.answer === card.value && version.answerKind === card.kind && sawAnswerRedelivery(entries, version)) heard.add(key);
+    }
+  }
   const acknowledged = [...new Set(snapshot.filter(({ key }) => saved.has(key) || heard.has(key)).map(({ key }) => key))];
   if (acknowledged.length !== saved.size || acknowledged.some((key) => !saved.has(key))) {
     // Save before sending even the first report; a new lead transcript need not contain any of these events.
@@ -120,7 +134,7 @@ const flush = async (deps: FlowDeps, lead: string): Promise<Attempt | undefined>
     const held = `${path}.held`;
     let started = false;
     const result = await submitToPane(deps.run, deps.clock, deps.config, lead, readFileSync(path, "utf8"), async (to) => {
-      if (await ownerWaiting(deps, to)) return "owner input has not reached the lead";
+      if (omoPane(deps.config, to) && await ownerWaiting(deps, to)) return "owner input has not reached the lead";
       // Journal the attempt before the first byte. If the process dies or delivery is ambiguous, keep the file
       // for reconciliation rather than replaying text that might already be in omo's steering queue.
       renameSync(path, held);
@@ -141,7 +155,8 @@ const flush = async (deps: FlowDeps, lead: string): Promise<Attempt | undefined>
 
 export const leadReportTarget = (deps: FlowDeps, pane: string, text: string): string | undefined => {
   const lead = deps.leadPaneNow?.() || deps.config.leadPane;
-  return lead && (replacementOf(deps.config.stateDir, pane) ?? pane) === (replacementOf(deps.config.stateDir, lead) ?? lead) &&
+  const to = replacementOf(deps.config.stateDir, pane) ?? pane;
+  return lead && omoPane(deps.config, to) && to === (replacementOf(deps.config.stateDir, lead) ?? lead) &&
     /^\[REPORT\]\s/.test(text) ? lead : undefined;
 };
 

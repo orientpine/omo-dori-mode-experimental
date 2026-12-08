@@ -46,6 +46,30 @@ const readMarks = (deps: FlowDeps): Marks => {
 export const answerLine = (q: Question): string =>
   `[DORI] ANSWER ${q.id} (${q.answerKind ?? "button"}, ${q.answeredAt}): ${q.answer ?? ""}\nquestion: ${q.text}\n(the inbox monitor's event for this answer never reached this session, e.g. it came during a context compaction; this is that answer)`;
 
+// Inbox ts is written after QuestionStore.answer. Pick the last version at that instant, never today's live card.
+export const answerVersionAt = (history: readonly Question[], qid: string, at: number): Question | undefined =>
+  history.filter((q) => q.id === qid && Date.parse(q.answeredAt ?? "") <= at)
+    .sort((a, b) => Date.parse(b.answeredAt ?? "") - Date.parse(a.answeredAt ?? ""))[0];
+
+// The same transcript reader serves missed-answer reconciliation and the stricter report gate. For the gate,
+// only the whole, versioned user message counts here; monitor rows still need their exact interaction ID.
+type AnswerEntry = { type?: string; customType?: string; content?: unknown; message?: { role?: string; content?: unknown } };
+const answerEntry = (line: string): AnswerEntry | undefined => {
+  try { return JSON.parse(line) as AnswerEntry; } catch { return undefined; }
+};
+export const sawAnswerRedelivery = (entries: readonly string[], version: Question): boolean => {
+  const expected = answerLine(version);
+  return entries.some((line) => {
+    if (!line.includes(`[DORI] ANSWER ${version.id} (`)) return false;
+    const entry = answerEntry(line);
+    if (entry?.type !== "message" || entry.message?.role !== "user") return false;
+    const content = entry.message.content;
+    if (typeof content === "string") return content === expected;
+    return Array.isArray(content) && content.some((part: unknown) =>
+      !!part && typeof part === "object" && "type" in part && part.type === "text" && "text" in part && part.text === expected);
+  });
+};
+
 // The transcript holds this answer: its inbox row (raw or escaped inside an event or a tool result) or this sweep's line.
 // A reopened qid needs the row's own id or a timestamp at/after that row, never an earlier answer with the same qid.
 const embeddedObjects = (text: string): { kind?: string; qid?: string; id?: string; ts?: string; answeredAt?: string }[] => {
@@ -67,7 +91,7 @@ const answerRecords = (value: unknown): { kind?: string; qid?: string; id?: stri
 export const sawAnswer = (transcript: string, qid: string, row?: AnswerRow, answeredAt?: string): boolean => {
   return transcript.split("\n").some((line) => {
     if (!line.includes(qid)) return false; try {
-      const entry = JSON.parse(line) as { type?: string; customType?: string; content?: unknown; message?: { role?: string; content?: unknown } }, content = entry.type === "message" && ["user", "toolResult"].includes(entry.message?.role ?? "") ? entry.message?.content : entry.type === "custom_message" && ["senpi-monitor:notification", "senpi-codemode:notification"].includes(entry.customType ?? "") ? entry.content : undefined;
+      const entry = answerEntry(line), content = entry?.type === "message" && ["user", "toolResult"].includes(entry.message?.role ?? "") ? entry.message?.content : entry?.type === "custom_message" && ["senpi-monitor:notification", "senpi-codemode:notification"].includes(entry.customType ?? "") ? entry.content : undefined;
       if (content === undefined) return false;
       for (const marker of (typeof content === "string" ? content : JSON.stringify(content)).matchAll(new RegExp(`\\[DORI\\] ANSWER ${qid} \\([^,]+, ([^)]+)\\)`, "g"))) {
         if (!row || answeredAt !== undefined && Date.parse(marker[1] ?? "") === Date.parse(answeredAt)) return true;
@@ -94,8 +118,7 @@ export const unansweredRows = async <T extends AnswerRow>(input: UnansweredInput
   let archived: readonly Lane[] | undefined;
   const predecessors = new Map<string, readonly string[]>();
   for (const row of rows) {
-    // Inbox ts is written after QuestionStore.answer. Pick the last version at that instant, never today's live card.
-    const version = row.qid ? history.filter((q) => q.id === row.qid && Date.parse(q.answeredAt ?? "") <= row.at).sort((a, b) => Date.parse(b.answeredAt ?? "") - Date.parse(a.answeredAt ?? ""))[0] : undefined;
+    const version = row.qid ? answerVersionAt(history, row.qid, row.at) : undefined;
     const asked = row.qid ? version?.tmux || cardById.get(row.qid)?.tmux || row.tmux || lead.pane : lead.pane;
     // a pane a lane was revived away from: asked through that lane's live pane only on the lead's rule (provenRoute), the
     // card on the lane's session and that pane's live agent still on it (no /clear); any doubt leaves the answer waiting,

@@ -417,6 +417,8 @@ Prints `SUBMITTED <pane>` (exit 0) or `NOT_SUBMITTED <pane> <reason>` (exit 1); 
 
 `[REPORT]` text addressed to the configured lead is saved before typing. Just before each attempt, Dori checks the owner rows in `DORI_DISCORD_INBOX` (default `<stateDir>/discord/inbox.jsonl`) against the lead's omo monitor events. Discord messages are matched to `DORI_DISCORD_OWNER`, authenticated card answers by interaction and question ID, and other inbox writers can mark messages `author_kind: "owner"`. For new Discord messages, `arrived_at` is stamped when the row is appended, so a backfill or delayed voice transcript is not mistaken for pre-session history. Legacy rows without `arrived_at` use their existing `ts`. Confirmed receipt identities persist across lead session changes. An owner row waiting at this check goes first; typing already started is not interrupted. The inbox monitor is unchanged.
 
+If a card answer's monitor event is lost, the exact answer version redelivered into the lead's transcript also counts as receipt. Non-omo herdr leads use ordinary `dori type` submission without the owner-receipt gate.
+
 `QUEUED <pane> <reason>` (exit 0) means the report is saved, not delivered; do not resend it. `dori watch` tries one saved report per pass, in order, after the owner's receipt. Missing receipt evidence does not expire the report. Use the files in `<stateDir>/lead-reports/` to recover held reports. A `.held` file means typing may have started before an interruption or uncertain delivery; check the pane before resending it. The watch never automatically resends a `.held` file.
 
 ### `dori send <slack|telegram|discord> --to TARGET --text TEXT | --text-file FILE [--thread ID] [--edit ID] [--reply ID] [--again]`
