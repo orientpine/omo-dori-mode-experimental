@@ -88,7 +88,7 @@ dori-agy -f <prompt file> --data public|personal|company [--model <slug>] [--con
 
 - The prompt comes from a file and goes to agy on stdin, never on the command line or in a log. The answer is on
   stdout, one status line (`DORI_AGY_OK conversation=... seconds=... tokens=...`) on stderr.
-- agy runs with a home of its own, `<state>/home`, so it never reads your agy settings, rules, skills, custom agents,
+- agy runs with a home of its own, `~/.gemini/dori-agy-home` (beside your login file), so it never reads your agy settings, rules, skills, custom agents,
   hooks, plugins or MCP servers in `~/.gemini` (saved settings would outrank plan mode, and rules and skill descriptions
   would go into every prompt). That home holds only a link to your login file
   (`~/.gemini/antigravity-cli/antigravity-oauth-token`), never a copy; when agy refreshes the login it saves a new file
@@ -117,7 +117,7 @@ mobile number is refused, also when it is reached through a link or a relative p
 | 3 | `DORI_AGY_NOT_INSTALLED` | no agy here: set it up as above, or go on without agy |
 | 4 | `DORI_AGY_HALTED` | a suspension-style refusal: every later call stops until a person checks the account and removes `<state>/HALTED` |
 | 5 | `DORI_AGY_TIMEOUT` | split the job smaller; do not just resend it |
-| 6 | `DORI_AGY_ERROR` | only the kind is printed (agy's own text may quote the prompt): `kind=auth` log in again as above, `kind=network` retry once, `kind=other` tell the lead |
+| 6 | `DORI_AGY_ERROR` | only the kind is printed (agy's own text may quote the prompt): `kind=auth` log in again as above, `kind=network` retry once, `kind=login` agy's refreshed login could not go back over yours (the line says where it is; a person moves it), `kind=other` tell the lead |
 | 7 | `DORI_AGY_EMPTY` | agy ended with no text; ask once more as a text-only ask |
 | 8 | `DORI_AGY_QUOTA` | Google says the quota is used up: no retry, tell the lead in one line; the stop names that model group (every group without `--model`, since agy then uses its saved model); a later call to a stopped group asks `agy usage` first and stays refused until it shows the quota back, while calls to other groups go on |
 | 9 | `DORI_AGY_PRIVATE` | that material does not go to agy; tell the lead if the job needs it |

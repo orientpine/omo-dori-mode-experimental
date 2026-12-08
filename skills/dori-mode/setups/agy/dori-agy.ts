@@ -78,14 +78,16 @@ if (!(timeoutS > 0)) fail(EXIT.usage, `DORI_AGY_USAGE --timeout must be a positi
 
 const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul" }).format(new Date());
 // agy reads files in its workspace even in plan mode, so it always works in this empty folder of the tool's own
-const cwd = join(STATE, "work");
-mkdirSync(cwd, { recursive: true, mode: 0o700 });
+// where it really is: through a linked state folder agy would find the rules of the repository it sits in
+mkdirSync(join(STATE, "work"), { recursive: true, mode: 0o700 });
+const cwd = realpathSync(join(STATE, "work"));
 // agy reads its settings, rules, skills, custom agents, hooks, plugins and MCP servers from ~/.gemini
 // (https://antigravity.google/docs/customization-discovery), and saved settings outrank plan mode. So it runs with a home of
-// its own, <state>/home, where nothing of the user's is but a link to the login token file: agy keeps its own built-ins
-// there and finds none of the user's customizations. The token is never read or copied here; one agy rewrites (a new file
-// renamed over the link) is renamed back over the user's file, and the link is set again
-const AGY_HOME = join(STATE, "home");
+// its own, ~/.gemini/dori-agy-home, where nothing of the user's is but a link to the login token file: agy keeps its own
+// built-ins there and finds none of the user's customizations. The token is never read or copied here; one agy rewrites
+// (a new file renamed over the link) is renamed back over the user's file, and the link is set again. That home sits
+// beside the login file, so the rename never crosses filesystems; if it fails anyway, calls stop with kind=login
+const AGY_HOME = join(homedir(), ".gemini/dori-agy-home");
 const TOKEN = ".gemini/antigravity-cli/antigravity-oauth-token";
 const userToken = join(homedir(), TOKEN);
 const homeToken = join(AGY_HOME, TOKEN);
@@ -100,8 +102,12 @@ const linkToken = (): void => {
   })();
   if (st?.isSymbolicLink() && readlinkSync(homeToken) === userToken) return;
   if (st?.isFile()) {
-    mkdirSync(dirname(userToken), { recursive: true, mode: 0o700 });
-    renameSync(homeToken, userToken);
+    try {
+      mkdirSync(dirname(userToken), { recursive: true, mode: 0o700 });
+      renameSync(homeToken, userToken);
+    } catch (e) {
+      fail(EXIT.agy, `DORI_AGY_ERROR kind=login: agy saved a refreshed login at ${homeToken} that could not go back over ${userToken} (${(e as NodeJS.ErrnoException).code ?? "error"}); a person must move it there; nothing more is sent until then`);
+    }
   } else if (st) rmSync(homeToken, { recursive: true, force: true });
   symlinkSync(userToken, homeToken);
 };
@@ -171,7 +177,7 @@ const killAgy = (): void => {
   try { process.kill(-proc.pid, "SIGKILL"); } catch { /* the group already ended */ }
 };
 // agy is in its own session, out of reach of a signal to this one: a supervisor that is stopped takes agy's group with it
-for (const [sig, n] of [["SIGINT", 2], ["SIGTERM", 15], ["SIGHUP", 1]] as const) process.on(sig, () => { killAgy(); process.exit(128 + n); });
+for (const [sig, n] of [["SIGINT", 2], ["SIGTERM", 15], ["SIGHUP", 1]] as const) process.on(sig, () => { killAgy(); void proc.exited.then(() => process.exit(128 + n)); });
 let timedOut = false;
 const timer = setTimeout(() => {
   timedOut = true;
@@ -181,7 +187,6 @@ proc.stdin.write(JSON.stringify({ event: "user", message: { content: opts.raw ? 
 await proc.stdin.end();
 const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
 clearTimeout(timer);
-linkToken();
 
 type Result = { conversation_id?: string; status?: string; response?: string; error?: string; usage?: { total_tokens?: number } };
 let result: Result | undefined;
@@ -200,6 +205,7 @@ const quota = !timedOut && !banned && status !== "SUCCESS" && QUOTA.test(`${resu
 const record = { at: new Date().toISOString(), day, conversation_id: result?.conversation_id ?? "", status, banned, quota, agy_exit: code, seconds, data: opts.data,
   prompt_bytes: Buffer.byteLength(prompt), raw: !!opts.raw, response_bytes: Buffer.byteLength(result?.response ?? ""), total_tokens: result?.usage?.total_tokens ?? null };
 appendFileSync(join(STATE, "calls.jsonl"), JSON.stringify(record) + "\n", { mode: 0o600 });
+linkToken();
 const tail = `conversation=${record.conversation_id || "-"} seconds=${seconds} tokens=${record.total_tokens ?? "-"}`;
 
 if (timedOut) fail(EXIT.timeout, `DORI_AGY_TIMEOUT killed after ${timeoutS}s; ${tail}`);

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { alive, ask, calls, fake, finish, run, t, TOOL, useAgyDirs, waitFor } from "./fixtures/dori-agy-fake.ts";
@@ -94,7 +94,7 @@ test("agy runs with its own empty home, so it never reads the user's agy setting
   const r = await finish(run(bin, ask()));
   expect(r.code).toBe(0);
   const [envFile] = readdirSync(t.fakeDir).filter((f) => f.startsWith("env."));
-  const home = join(t.state, "home");
+  const home = join(t.dir, ".gemini/dori-agy-home");
   expect(readFileSync(join(t.fakeDir, envFile!), "utf8")).toContain(`\nHOME=${home}\n`);
   expect(readdirSync(join(home, ".gemini"))).toEqual(["antigravity-cli"]);
   expect(readdirSync(join(home, ".gemini/antigravity-cli"))).toEqual(["antigravity-oauth-token"]);
@@ -104,7 +104,7 @@ test("the login stays the user's own: agy's home holds only a link to the token 
   const real = join(t.dir, ".gemini/antigravity-cli/antigravity-oauth-token");
   mkdirSync(dirname(real), { recursive: true });
   writeFileSync(real, "OLD-TOKEN");
-  const link = join(t.state, "home/.gemini/antigravity-cli/antigravity-oauth-token");
+  const link = join(t.dir, ".gemini/dori-agy-home/.gemini/antigravity-cli/antigravity-oauth-token");
   expect((await finish(run(fake(), ask()))).code).toBe(0);
   expect(readlinkSync(link)).toBe(real);
   // agy refreshing its login the way a CLI saves a file: a new file renamed over the link
@@ -112,6 +112,37 @@ test("the login stays the user's own: agy's home holds only a link to the token 
   expect(lstatSync(link).isSymbolicLink()).toBe(true);
   expect(readlinkSync(link)).toBe(real);
   expect(readFileSync(real, "utf8")).toBe("NEW-TOKEN");
+});
+
+test("a refreshed login that cannot be put back ends the call as a login error and keeps refusing, never a crash", async () => {
+  const real = join(t.dir, ".gemini/antigravity-cli/antigravity-oauth-token");
+  mkdirSync(dirname(real), { recursive: true });
+  writeFileSync(real, "OLD-TOKEN");
+  chmodSync(dirname(real), 0o500);
+  try {
+    const r = await finish(run(fake({ rewriteToken: "NEW-TOKEN" }), ask()));
+    expect(r.code).toBe(6);
+    expect(r.err).toContain("DORI_AGY_ERROR kind=login");
+    expect(r.err).not.toContain("TOKEN");
+    const again = await finish(run(fake(), ask()));
+    expect(again.code).toBe(6);
+    expect(again.err).toContain("kind=login");
+    expect(calls()).toBe(1);
+  } finally {
+    chmodSync(dirname(real), 0o700);
+  }
+});
+
+test("a state folder reached through a link is checked where it really is: rules of the repository it sits in refuse the call", async () => {
+  const repo = join(t.dir, "repo");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  writeFileSync(join(repo, "AGENTS.md"), "company rules");
+  mkdirSync(join(repo, "cache/state"), { recursive: true });
+  symlinkSync(join(repo, "cache/state"), join(t.dir, "outside"));
+  const r = await finish(run(fake(), ask(), { DORI_AGY_STATE: join(t.dir, "outside") }));
+  expect(r.code).toBe(11);
+  expect(r.err).toContain(join(repo, "AGENTS.md"));
+  expect(calls()).toBe(0);
 });
 test("folders above the work folder count only inside a repository, as in agy: the installer's ~/.agents is no obstacle", async () => {
   const bin = fake();
