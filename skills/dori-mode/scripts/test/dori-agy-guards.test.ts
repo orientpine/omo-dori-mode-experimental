@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { alive, ask, calls, fake, finish, run, t, TOOL, useAgyDirs, waitFor } from "./fixtures/dori-agy-fake.ts";
@@ -27,18 +27,43 @@ test("after a quota answer with no --model, a used-up group of any model keeps t
   expect(calls()).toBe(1);
   expect((await finish(run(fake({ geminiLeft: "50%", claudeLeft: "0%" }), [...ask(), "--model", "gemini-4-neon-high"]))).code).toBe(0);
   expect(calls()).toBe(2);
+  // that Gemini call lifted only Gemini's stop: the used-up Claude group stays stopped
+  expect((await finish(run(fake({ geminiLeft: "50%", claudeLeft: "0%" }), [...ask(), "--model", "claude-opus-5-5"]))).code).toBe(8);
+  expect(calls()).toBe(2);
 });
 
-test("killing the supervising bun ends agy and everything it started", async () => {
-  const p = run(fake({ sleep: 300, child: true }), ask());
-  await waitFor(join(t.fakeDir, "started"));
-  // the wrapper execs flock, whose child is the bun process that supervises agy
-  const bun = Number(Bun.spawnSync(["pgrep", "-P", String(p.pid)]).stdout.toString().trim().split("\n")[0]);
-  expect(bun > 0).toBe(true);
-  process.kill(bun, "SIGTERM");
-  await finish(p);
+test("a stop from one group never holds back another, and is still there when its own group is asked again", async () => {
+  expect((await finish(run(fake({ mode: "quota" }), [...ask(), "--model", "claude-opus-5-5"]))).code).toBe(8);
+  expect((await finish(run(fake({ claudeLeft: "0%" }), [...ask(), "--model", "gemini-4-neon-high"]))).code).toBe(0);
+  expect((await finish(run(fake({ claudeLeft: "0%" }), [...ask(), "--model", "claude-opus-5-5"]))).code).toBe(8);
+  expect(calls()).toBe(2);
+});
+
+test("stopping dori-agy by the pid it was started with ends agy and everything it started, and frees the lock", async () => {
+  const bin = fake({ sleep: 300, child: true });
+  const p = run(bin, ask());
+  await waitFor(join(t.fakeDir, "childpid"));
+  process.kill(p.pid, "SIGTERM");
+  expect((await finish(p)).code).toBe(143);
   expect(alive(Number(readFileSync(join(t.fakeDir, "pid"), "utf8")))).toBe(false);
   expect(alive(Number(readFileSync(join(t.fakeDir, "childpid"), "utf8")))).toBe(false);
+  expect((await finish(run(fake(), ask(), { DORI_AGY_LOCK_WAIT: "0" }))).code).toBe(0);
+});
+
+test("agy always works in the tool's own empty folder: there is no --cwd to point it at other files", async () => {
+  const bin = fake();
+  expect((await finish(run(bin, [...ask(), "--cwd", t.dir]))).code).toBe(2);
+  expect(calls()).toBe(0);
+  expect((await finish(run(bin, ask()))).code).toBe(0);
+  const [cwdFile] = readdirSync(t.fakeDir).filter((f) => f.startsWith("cwd."));
+  expect(readFileSync(join(t.fakeDir, cwdFile!), "utf8").trim()).toBe(join(t.state, "work"));
+});
+
+test("a prompt file that does not exist is a usage error, not a crash", async () => {
+  const r = await finish(run(fake(), ask(join(t.dir, "no-such-prompt.txt"))));
+  expect(r.code).toBe(2);
+  expect(r.err).toContain("DORI_AGY_USAGE");
+  expect(calls()).toBe(0);
 });
 
 test("an agy error is reported by kind, never with agy's own text, which may quote the prompt or the answer", async () => {

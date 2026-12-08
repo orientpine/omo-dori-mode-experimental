@@ -45,10 +45,10 @@ const fail = (code: number, line: string): never => {
   process.exit(code);
 };
 
-const USAGE = "usage: dori-agy -f <prompt file> --data public|personal|company [--conversation <id>] [--model <slug>] [--cwd <dir>] [--timeout <s>] [--raw]";
+const USAGE = "usage: dori-agy -f <prompt file> --data public|personal|company [--conversation <id>] [--model <slug>] [--timeout <s>] [--raw]";
 const opts = (() => {
   try {
-    return parseArgs({ options: { file: { type: "string", short: "f" }, data: { type: "string" }, conversation: { type: "string" }, model: { type: "string" }, cwd: { type: "string" }, timeout: { type: "string" }, raw: { type: "boolean" } }, strict: true }).values;
+    return parseArgs({ options: { file: { type: "string", short: "f" }, data: { type: "string" }, conversation: { type: "string" }, model: { type: "string" }, timeout: { type: "string" }, raw: { type: "boolean" } }, strict: true }).values;
   } catch (e) {
     return fail(EXIT.usage, `DORI_AGY_USAGE ${(e as Error).message}\n${USAGE}`);
   }
@@ -59,7 +59,13 @@ const BIN = findAgy() ?? fail(EXIT.missing, `DORI_AGY_NOT_INSTALLED no agy here 
 mkdirSync(STATE, { recursive: true, mode: 0o700 });
 if (existsSync(HALTED)) fail(EXIT.halted, `DORI_AGY_HALTED an earlier call got a suspension-style refusal (${readFileSync(HALTED, "utf8").trim()}); a person must check the account and remove ${HALTED}`);
 
-const prompt = readFileSync(opts.file!, "utf8");
+const prompt = (() => {
+  try {
+    return readFileSync(opts.file!, "utf8");
+  } catch (e) {
+    return fail(EXIT.usage, `DORI_AGY_USAGE cannot read the prompt file ${opts.file} (${(e as NodeJS.ErrnoException).code ?? "unreadable"})\n${USAGE}`);
+  }
+})();
 if (!prompt.trim()) fail(EXIT.usage, "DORI_AGY_USAGE the prompt file is empty");
 if (!existsSync(PRIVATE_OK)) {
   // the path as given, from the working folder, and through any link: a prompt inside private/ is refused however it is named
@@ -71,26 +77,35 @@ const timeoutS = Math.min(opts.timeout ? Number(opts.timeout) : TIMEOUT_MAX, TIM
 if (!(timeoutS > 0)) fail(EXIT.usage, `DORI_AGY_USAGE --timeout must be a positive number of seconds (at most ${TIMEOUT_MAX})`);
 
 const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul" }).format(new Date());
-const cwd = opts.cwd ?? join(STATE, "work");
+// agy reads files in its workspace even in plan mode, so it always works in this empty folder of the tool's own
+const cwd = join(STATE, "work");
 mkdirSync(cwd, { recursive: true, mode: 0o700 });
 // only what agy needs from the environment: no tokens or dori settings of this account leak into it
 // agy keeps its login in its own file store (~/.gemini/antigravity-cli), not the GNOME keyring, which is locked after every reboot (owner Q729, 2026-12-03)
 const childEnv: Record<string, string> = { HOME: homedir(), PATH: "/usr/local/bin:/usr/bin:/bin", LANG: env["LANG"] ?? "C.UTF-8", TERM: "dumb", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" };
 
 // after a quota answer, ask `agy usage` (not a model call) before sending anything; the stop lifts by itself once the group's quota is back
-// with no --model agy uses its saved model preference, which may be any group, so then every group must have quota back
-if (existsSync(QUOTA_STOP)) {
-  const groups = opts.model ? [/claude|gpt/i.test(opts.model) ? "Claude and GPT models" : "Gemini Models"] : ["Gemini Models", "Claude and GPT models"];
-  const group = groups.join(" / ");
+// QUOTA_STOP names the groups Google said were used up (an older stop with no groups= line: every group). A call asks
+// `agy usage` (not a model call) only for its own groups that are stopped: the model's group, or every group with no
+// --model, since agy then uses its saved model preference. A group whose quota is back leaves the stop; the others stay
+const GROUPS = ["Gemini Models", "Claude and GPT models"];
+const groupsOf = (model: string | undefined): string[] => (model ? [/claude|gpt/i.test(model) ? GROUPS[1]! : GROUPS[0]!] : GROUPS);
+const stopped = existsSync(QUOTA_STOP) ? (/^groups=(.*)$/m.exec(readFileSync(QUOTA_STOP, "utf8"))?.[1]?.split("|").filter(Boolean) ?? GROUPS) : [];
+const asked = groupsOf(opts.model).filter((g) => stopped.includes(g));
+if (asked.length) {
+  const group = asked.join(" / ");
   const u = Bun.spawnSync([BIN, "usage", "--json"], { cwd, env: childEnv, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
   let rows: string[][] = [];
-  try { rows = String((JSON.parse(u.stdout.toString()) as { response?: string }).response ?? "").split("\n").map((l) => l.split("\t")).filter((r) => groups.includes(r[0] ?? "")); } catch { /* unreadable usage keeps the stop */ }
+  try { rows = String((JSON.parse(u.stdout.toString()) as { response?: string }).response ?? "").split("\n").map((l) => l.split("\t")).filter((r) => asked.includes(r[0] ?? "")); } catch { /* unreadable usage keeps the stop */ }
   const empty = rows.filter((r) => Number.parseFloat(r[2] ?? "") <= 0);
-  if (rows.length === 0 || empty.length > 0) {
+  const unread = asked.filter((g) => !rows.some((r) => r[0] === g));
+  if (unread.length || empty.length) {
     const reset = empty.map((r) => r[3]).sort().at(-1) ?? "unknown";
-    fail(EXIT.quota, `DORI_AGY_QUOTA stopped since a quota answer (${readFileSync(QUOTA_STOP, "utf8").trim()}); ${group} quota ${rows.length ? `is used up until ${reset}` : "could not be read"}; nothing was sent, do not retry`);
+    fail(EXIT.quota, `DORI_AGY_QUOTA stopped since a quota answer (${readFileSync(QUOTA_STOP, "utf8").split("\n")[0]?.trim()}); ${group} quota ${empty.length ? `is used up until ${reset}` : "could not be read"}; nothing was sent, do not retry`);
   }
-  rmSync(QUOTA_STOP);
+  const left = stopped.filter((g) => !asked.includes(g));
+  if (left.length) writeFileSync(QUOTA_STOP, `${readFileSync(QUOTA_STOP, "utf8").split("\n")[0]}\ngroups=${left.join("|")}\n`, { mode: 0o600 });
+  else rmSync(QUOTA_STOP);
 }
 
 const argv = [BIN, "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan", "--sandbox",
@@ -138,7 +153,8 @@ if (banned) {
   fail(EXIT.halted, `DORI_AGY_HALTED agy answered with a suspension-style refusal; every later call is refused until a person removes ${HALTED}; ${tail}`);
 }
 if (quota) {
-  writeFileSync(QUOTA_STOP, `${record.at} status=${status} agy_exit=${code}\n`, { mode: 0o600 });
+  const used = [...new Set([...stopped, ...groupsOf(opts.model)])];
+  writeFileSync(QUOTA_STOP, `${record.at} status=${status} agy_exit=${code}\ngroups=${used.join("|")}\n`, { mode: 0o600 });
   fail(EXIT.quota, `DORI_AGY_QUOTA Google answered that the quota is used up; do not retry, tell the lead in one line; later calls are refused until agy usage shows the quota back; ${tail}`);
 }
 // agy's error text may quote the prompt or the answer, so only its kind is printed

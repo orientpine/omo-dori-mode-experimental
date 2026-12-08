@@ -81,13 +81,14 @@ settings; that is why `dori-agy` refuses personal and company material until a p
 ## Call
 
 ```sh
-dori-agy -f <prompt file> --data public|personal|company [--model <slug>] [--conversation <id>] [--cwd <dir>] [--timeout <s>] [--raw]
+dori-agy -f <prompt file> --data public|personal|company [--model <slug>] [--conversation <id>] [--timeout <s>] [--raw]
 ```
 
 - The prompt comes from a file and goes to agy on stdin, never on the command line or in a log. The answer is on
   stdout, one status line (`DORI_AGY_OK conversation=... seconds=... tokens=...`) on stderr.
 - agy runs in plan mode in its sandbox, without `--dangerously-skip-permissions`, so it answers in text and asks for
-  no approvals. A line asking for a text-only answer goes before the prompt; `--raw` leaves it out.
+  no approvals. Plan mode may still read files in its workspace, so agy always works in the tool's own empty folder
+  (`<state>/work`); there is no option to point it at other files. A line asking for a text-only answer goes before the prompt; `--raw` leaves it out.
 - One call at a time (a `flock` in the wrapper; a second caller waits up to `DORI_AGY_LOCK_WAIT`, 900 s, then 75).
   Each call is cut at `--timeout`, at most `DORI_AGY_TIMEOUT_MAX` (1200 s), with everything agy started; so is a call whose
   `dori-agy` is stopped (SIGINT, SIGTERM, SIGHUP).
@@ -110,7 +111,7 @@ mobile number is refused, also when it is reached through a link or a relative p
 | 5 | `DORI_AGY_TIMEOUT` | split the job smaller; do not just resend it |
 | 6 | `DORI_AGY_ERROR` | only the kind is printed (agy's own text may quote the prompt): `kind=auth` log in again as above, `kind=network` retry once, `kind=other` tell the lead |
 | 7 | `DORI_AGY_EMPTY` | agy ended with no text; ask once more as a text-only ask |
-| 8 | `DORI_AGY_QUOTA` | Google says the quota is used up: no retry, tell the lead in one line; later calls stay refused until `agy usage` shows it back (for `--model`'s group, or for every group without `--model`, since agy then uses its saved model) |
+| 8 | `DORI_AGY_QUOTA` | Google says the quota is used up: no retry, tell the lead in one line; the stop names that model group (every group without `--model`, since agy then uses its saved model); a later call to a stopped group asks `agy usage` first and stays refused until it shows the quota back, while calls to other groups go on |
 | 9 | `DORI_AGY_PRIVATE` | that material does not go to agy; tell the lead if the job needs it |
 | 75 | (busy) | only with `DORI_AGY_LOCK_WAIT=0`: wait, or go on without agy |
 

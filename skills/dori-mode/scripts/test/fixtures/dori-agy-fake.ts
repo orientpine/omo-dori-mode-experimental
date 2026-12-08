@@ -24,13 +24,14 @@ export const fake = (opts: { sleep?: number; mode?: "ok" | "ban" | "error" | "em
   const ban = `printf '%s\\n' '{"event":"result","result":{"conversation_id":"","status":"ERROR","error":"403 This service has been disabled in this account for violation of Terms of Service."}}'; exit 1`;
   const error = `printf '%s\\n' '{"event":"result","result":{"conversation_id":"","status":"ERROR","error":"${opts.errorText ?? "internal error"}"}}'; exit 1`;
   const quota = `printf '%s\\n' '{"event":"result","result":{"conversation_id":"","status":"ERROR","error":"429 RESOURCE_EXHAUSTED: You have exhausted your capacity on this model."}}'; exit 1`;
-  const usage = `printf '%s\\n' '{"status":"SUCCESS","response":"Gemini Models\\tWeekly Limit Remaining\\t${opts.geminiLeft ?? "50%"}\\t2026-12-12T22:22:15Z\\nGemini Models\\tFive Hour Limit Remaining\\t90%\\t2026-12-08T02:31:49Z\\n${opts.claudeLeft ? `Claude and GPT models\\tWeekly Limit Remaining\\t${opts.claudeLeft}\\t2026-12-13T01:00:00Z\\n` : ""}"}'; touch "$D/usage.$$"; exit 0`;
+  const usage = `printf '%s\\n' '{"status":"SUCCESS","response":"Gemini Models\\tWeekly Limit Remaining\\t${opts.geminiLeft ?? "50%"}\\t2026-12-12T22:22:15Z\\nGemini Models\\tFive Hour Limit Remaining\\t90%\\t2026-12-08T02:31:49Z\\nClaude and GPT models\\tWeekly Limit Remaining\\t${opts.claudeLeft ?? "100%"}\\t2026-12-13T01:00:00Z\\n"}'; touch "$D/usage.$$"; exit 0`;
   // 2026-11-26 82af13ee: the model asked for a tool, print mode soft-denied it and the turn ended with no text
   const empty = `printf '%s\\n' '{"event":"result","result":{"conversation_id":"c-2","status":"SUCCESS","response":"","usage":{"total_tokens":13761}}}'`;
   writeFileSync(path, `#!/bin/bash
 D=${t.fakeDir}
 if [ "$1" = usage ]; then ${usage}; fi
 printf '%s\\n' "$@" > "$D/argv.$$"
+pwd > "$D/cwd.$$"
 env > "$D/env.$$"
 cat > "$D/stdin.$$"
 echo $$ > "$D/pid"
