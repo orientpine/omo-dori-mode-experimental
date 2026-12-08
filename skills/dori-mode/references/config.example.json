@@ -2,6 +2,8 @@
   "backend": "herdr",
   "leadRuntime": "herdr",
   "stateDir": "~/.dori/state",
+  "bridges": [],
+  "bridgeCommandPrefix": ["sudo", "-n", "-u", "{account}"],
   "laneWorkspace": "lanes",
   "workspaces": [
     "lanes"

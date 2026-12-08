@@ -4,6 +4,7 @@ import type { BackupSettings } from "./state-backup.ts";
 import { defaultSupervision } from "./supervision.ts";
 import type { DoriConfig } from "./config-types.ts";
 import { defaultDiscordWords } from "./config-discord.ts";
+import { DEFAULT_BRIDGE_PREFIX } from "./config-alert-bridge.ts";
 
 // stateGit.backup defaults (src/state-backup.ts); here so loading the config does not load git or the backup code
 export const BACKUP_DEFAULTS: BackupSettings = {
@@ -23,6 +24,8 @@ export const BACKUP_REMOTE = "backup";
 export const defaultConfig = (home = homedir()): DoriConfig => ({
   backend: "herdr",
   stateDir: join(home, ".dori", "state"),
+  bridges: [],
+  bridgeCommandPrefix: DEFAULT_BRIDGE_PREFIX,
   watchLog: join(home, ".dori", "state", "lanes.log"),
   update: { repo: resolve(import.meta.dir, "../../../.."), branch: "main", services: [], readyTimeoutSec: 60, alertPane: "" },
   laneWorkspace: "",

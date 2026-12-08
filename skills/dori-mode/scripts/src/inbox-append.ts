@@ -1,7 +1,14 @@
 import { closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
+
+import type { DoriConfig } from "./config-types.ts";
 
 import { CheckpointError, takeLock } from "./checkpoint-lock.ts";
+
+export const DEFAULT_DISCORD_INBOX = "discord/inbox.jsonl";
+
+export const leadInboxPath = (config: Pick<DoriConfig, "handover" | "stateDir">): string =>
+  config.handover.inbox || process.env["DORI_DISCORD_INBOX"]?.trim() || join(config.stateDir, DEFAULT_DISCORD_INBOX);
 
 // One JSON row appended to an inbox file: the Discord listener's own messages, the lead's notices (backlog, guard), the
 // handover probe, and the Slack and KakaoTalk watchers all go through here; the two
@@ -67,7 +74,7 @@ export const inboxRows = (file: string, note: (line: string) => void): unknown[]
   let skipped = 0;
   for (const line of existsSync(file) ? readFileSync(file, "utf8").split("\n") : []) {
     if (!line.trim()) continue;
-    const row = parsed(line);
+    const row = parseInboxLine(line);
     if (row === undefined || row.at > 0) skipped++;
     if (row !== undefined) rows.push(row.value);
   }
@@ -76,7 +83,7 @@ export const inboxRows = (file: string, note: (line: string) => void): unknown[]
 };
 
 // the line as a row, else the longest whole row it ends with (a torn row's prefix before it), with where that row starts
-const parsed = (line: string): { readonly value: unknown; readonly at: number } | undefined => {
+export const parseInboxLine = (line: string): { readonly value: unknown; readonly at: number } | undefined => {
   for (let at = 0; at >= 0; at = line.indexOf("{", at + 1)) {
     try {
       return { value: JSON.parse(line.slice(at)), at };

@@ -12,6 +12,7 @@ export const configKeys = (value: unknown, prefix = ""): string[] => {
 
 export const knownConfigKeys = (): string[] => configKeys({
   ...defaultConfig(),
+  bridges: [{ name: "", account: "", stateDir: "", files: [] }],
   hooks: { threadReply: [], threadDone: [], transcribe: [] },
   update: { ...defaultConfig().update, services: [{ unit: "", paths: [], log: "", ready: "" }] },
 });

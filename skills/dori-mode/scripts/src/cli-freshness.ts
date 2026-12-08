@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { backlogTick } from "./backlog.ts";
+import { makeAlertBridge } from "./alert-bridge.ts";
 import { paneTranscriptHas } from "./panes.ts";
 import { retryLaneTells } from "./lane-tells.ts";
 import { freshnessTick } from "./freshness.ts";
@@ -21,8 +22,13 @@ const freshnessCommand: Command = async (context) => {
   const freezeDeps = makeFreezeDeps(sendSignal);
   const { cardDir, ownDiscord } = makeDiscordDeps(context);
   const { backlogDeps } = makeBacklogDeps(context);
+  const alertBridge = makeAlertBridge(config, run, (line) => {
+    watchLog(config.watchLog, realClock, { source: "alert-bridge", line });
+    console.log(line);
+  });
   const minutes = loopMinutes();
   await every(minutes, async () => {
+    await alertBridge();
     for (const a of await freshnessTick(deps, homedir())) console.log(`${a.kind.toUpperCase()} ${a.lane} ${a.detail}`);
     // a done thread that a post after its close opened again goes back to the archive once quiet (discord.autoArchiveMin)
     if (discordToken) {

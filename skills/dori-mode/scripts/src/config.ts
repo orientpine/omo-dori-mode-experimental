@@ -9,6 +9,7 @@ import { OWNER_SPEECHES } from "./config-discord.ts";
 import { heavyDynamicProblem, heavyQueueProblem } from "./config-heavy.ts";
 import { ConfigError } from "./config-validation.ts";
 import { configPath, expandHome } from "./config-env.ts";
+import { parseBridges } from "./config-alert-bridge.ts";
 
 export * from "./config-heavy.ts";
 export * from "./config-discord.ts";
@@ -141,6 +142,7 @@ export const loadConfig = async (path = configPath(), home = homedir(), warn: (l
   const repo = raw.update?.repo ? expandHome(raw.update.repo, home) : (await run(["git", "-C", import.meta.dir, "rev-parse", "--show-toplevel"])).out || base.update.repo;
   return {
     ...merged,
+    ...parseBridges(raw),
     stateDir,
     heavyHoldDir,
     watchLog: expandHome(raw.watchLog ?? join(stateDir, "lanes.log"), home),
