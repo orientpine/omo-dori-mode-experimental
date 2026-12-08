@@ -1,0 +1,119 @@
+# Connecting Antigravity (agy)
+
+With this, a Dori hands one finished job to Google Antigravity's CLI (`agy`) and gets the text answer back: polishing
+Korean writing, a second opinion from another model family, a review of a diff or report, reading and summarizing a
+long public document. agy runs as a whole subagent in headless (print) mode on your own Antigravity login; the Dori
+never touches its token.
+
+ZzangDori has used this since 2026-11-26 for polishing (polish-desk) and audits, by default on Gemini Neon
+(`gemini-4-neon-high`, "네온"); `agy models` lists the other models your plan has (Hydrogen, Claude, GPT).
+
+Nothing changes for a Dori that does not set it up: without agy, `dori-agy` prints `DORI_AGY_NOT_INSTALLED` with these
+steps, sends nothing and exits 3, and the lane goes on without agy.
+
+## Terms: what is allowed
+
+Google Antigravity Additional Terms of Service, section 6 (https://antigravity.google/terms):
+
+> However, running the unmodified Antigravity harness through its supported interfaces—such as wrapping it with a
+> third-party user interface (e.g., via agent client protocol), calling it as a tool or subagent from another harness,
+> using the Antigravity CLI in headless mode, or configuring it through supported customization and extension
+> mechanisms (such as custom agents, MCP servers, skills, rules, hooks, plugins, or supported prompt extensions)—is
+> permitted.
+
+FAQ (https://antigravity.google/docs/faq):
+
+> Yes, running the unmodified Antigravity CLI in headless mode (agy -p)—including calling it as a tool or subagent from
+> another harness—is permitted under our Terms of Service.
+
+`dori-agy` stays on the permitted side: it runs the unmodified `agy` binary in headless mode as a tool, one finished
+task per call, and agy works it in its own loop. The same section forbids, and this setup never does:
+
+- (a) taking the OAuth token agy keeps and using it in other software. `dori-agy` never reads it; only agy does.
+- (b) modifying the agy runtime, or using agy as a raw model proxy for another agent loop: never plug agy in as omo's
+  model or provider, and never feed agy's answers straight into the next agy call with no lane judgment between.
+  (For a direct model connection Google points to a Gemini API key instead.)
+- (c) sharing, pooling or reselling one person's plan across several users: each owner logs in with his own account
+  on his own Dori, and only his work goes through it.
+
+A violation suspends Antigravity access only (with an appeal path), not the Google account. Section 5 adds that what
+you send (Interactions) may be used to improve Google's products and read by people unless you turn that off in the
+settings; that is why `dori-agy` refuses personal and company material until a person allows it (below).
+
+## Set up
+
+1. Install agy as the Dori's own account (the official installer puts it in `~/.local/bin/agy`):
+
+   ```sh
+   curl -fsSL https://antigravity.google/cli | bash
+   ```
+
+2. Log in once with the token kept in agy's own file (`~/.gemini/antigravity-cli/`), not the desktop keyring. A GNOME
+   keyring is locked after every reboot, and agy then cannot read its login and calls fail with "not logged in"
+   (ZzangDori, 2026-12-03):
+
+   ```sh
+   AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy                  # opens the browser sign-in
+   AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy acp --login      # on a host with no browser: open the printed link
+                                                           # elsewhere and paste the code back
+   ```
+
+   `dori-agy` always runs agy with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`. Never copy the token file to another account
+   or machine (terms 6a).
+
+3. Put `dori-agy` on the PATH and give the Dori's sessions the skill that says when and how to call it (`~/.dori/src`
+   is the Dori checkout; the links follow `dori update`):
+
+   ```sh
+   ln -sf ~/.dori/src/skills/dori-mode/setups/agy/dori-agy ~/.local/bin/dori-agy
+   ln -sfn ~/.dori/src/skills/dori-mode/setups/agy/agy-subagent ~/.omo/agent/skills/agy-subagent
+   ```
+
+4. Check it with a public ping (one model call):
+
+   ```sh
+   f=$(mktemp); echo "Answer in one word: OK" > "$f"
+   dori-agy -f "$f" --data public; echo "exit=$?"     # OK, then DORI_AGY_OK conversation=... on stderr, exit=0
+   ```
+
+`agy usage --json` shows the quota left (no model call). `bun` and `flock` must be on the PATH.
+
+## Call
+
+```sh
+dori-agy -f <prompt file> --data public|personal|company [--model <slug>] [--conversation <id>] [--cwd <dir>] [--timeout <s>] [--raw]
+```
+
+- The prompt comes from a file and goes to agy on stdin, never on the command line or in a log. The answer is on
+  stdout, one status line (`DORI_AGY_OK conversation=... seconds=... tokens=...`) on stderr.
+- agy runs in plan mode in its sandbox, without `--dangerously-skip-permissions`, so it answers in text and asks for
+  no approvals. A line asking for a text-only answer goes before the prompt; `--raw` leaves it out.
+- One call at a time (a `flock` in the wrapper; a second caller waits up to `DORI_AGY_LOCK_WAIT`, 900 s, then 75).
+  Each call is cut at `--timeout`, at most `DORI_AGY_TIMEOUT_MAX` (1200 s), with everything agy started.
+- No count cap: Google's own 5-hour and weekly quota is the limit.
+- `calls.jsonl` in the state folder (`DORI_AGY_STATE`, default `~/.local/state/dori-agy`) keeps one line of numbers per
+  call (time, status, seconds, tokens, sizes), never the prompt or the answer.
+
+`--data` says whose material the prompt carries: `public` (public documents, your own code, diffs, reports, test text),
+`personal` (the owner's or anyone else's personal material), `company` (company material). `personal` and `company`
+are refused (exit 9, nothing sent) until the owner has decided the training-use setting (terms 5) and a person creates
+`<state>/PRIVATE_OK`. Even as `public`, a prompt file under `private/`, named `*.private.*`, or holding a resident or
+mobile number is refused.
+
+| exit | line | what to do |
+|---|---|---|
+| 0 | `DORI_AGY_OK` | the answer is on stdout; check its claims against the files before relying on them |
+| 2 | `DORI_AGY_USAGE` | fix the call |
+| 3 | `DORI_AGY_NOT_INSTALLED` | no agy here: set it up as above, or go on without agy |
+| 4 | `DORI_AGY_HALTED` | a suspension-style refusal: every later call stops until a person checks the account and removes `<state>/HALTED` |
+| 5 | `DORI_AGY_TIMEOUT` | split the job smaller; do not just resend it |
+| 6 | `DORI_AGY_ERROR` | read the one line; retry once at most if it is clearly passing |
+| 7 | `DORI_AGY_EMPTY` | agy ended with no text; ask once more as a text-only ask |
+| 8 | `DORI_AGY_QUOTA` | Google says the quota is used up: no retry, tell the lead in one line; later calls stay refused until `agy usage` shows it back |
+| 9 | `DORI_AGY_PRIVATE` | that material does not go to agy; tell the lead if the job needs it |
+| 75 | (busy) | only with `DORI_AGY_LOCK_WAIT=0`: wait, or go on without agy |
+
+## Remove
+
+`rm ~/.local/bin/dori-agy ~/.omo/agent/skills/agy-subagent`; agy itself is `~/.local/bin/agy` and its login
+`~/.gemini/antigravity-cli/`.

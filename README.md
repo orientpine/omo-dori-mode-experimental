@@ -233,6 +233,10 @@ With `--thread`, the card is posted inside that work thread and marks it waiting
 
 The Discord iOS app can't be driven by Shortcuts, so a one-button voice request takes a detour: an iOS Shortcut records audio and posts it to a Discord webhook in the Dori's channel. Set `DORI_DISCORD_OWNER_WEBHOOK` to that webhook's id and `dori inbound discord` treats its posts as the owner's own voice notes. They get the eyes reaction, are transcribed, and land in the inbox with `"via":"owner-webhook"`. Until the id is set, webhook posts are only logged (`DISCORD_WEBHOOK_UNKNOWN id=...`). Step-by-step guide covering the webhook, the Shortcut actions, the Action Button, Back Tap and Siri, and security: [iOS Shortcut voice requests](skills/dori-mode/setups/discord-aoe/ios-shortcut-voice.md).
 
+### Connecting Antigravity (agy)
+
+A Dori can hand one finished job (polishing Korean writing, a second opinion from another model family, a review, a long public document) to Google Antigravity's CLI and get the text answer back. Install `agy` (`curl -fsSL https://antigravity.google/cli | bash`), log in once with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy`, link `setups/agy/dori-agy` into `~/.local/bin` and the `agy-subagent` skill into `~/.omo/agent/skills`: [Connecting Antigravity](skills/dori-mode/setups/agy/README.md). It runs the unmodified agy in headless mode as a tool, which section 6 of the [Antigravity terms](https://antigravity.google/terms) and the [FAQ](https://antigravity.google/docs/faq) permit; it never touches agy's token and never uses agy as a model for another agent loop. A Dori without agy is unchanged: `dori-agy` there says how to set it up and sends nothing.
+
 ## Tests
 
 There are no automatic GitHub checks: the fork's review/merge gate requires PRs without CI. Run the full suite locally:

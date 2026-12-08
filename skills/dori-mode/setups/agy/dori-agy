@@ -1,0 +1,16 @@
+#!/bin/bash
+# dori-agy: one bounded agy call at a time. The lock is here; limits and logging are in dori-agy.ts.
+# Setup, login and terms: README.md beside this file.
+# usage: dori-agy -f <prompt file> --data public|personal|company [--conversation <id>] [--model <slug>] [--cwd <dir>] [--timeout <s>] [--raw]
+# a text-only guard line goes before the prompt unless --raw
+# exit: 0 answer on stdout, 2 usage, 3 no agy installed (DORI_AGY_NOT_INSTALLED), 4 halted (suspension-style refusal), 5 timeout, 6 agy error, 7 empty answer (DORI_AGY_EMPTY),
+#       8 quota used up (DORI_AGY_QUOTA, do not retry), 9 personal/company material refused (DORI_AGY_PRIVATE), 75 busy
+set -euo pipefail
+STATE="${DORI_AGY_STATE:-$HOME/.local/state/dori-agy}"
+mkdir -p "$STATE"
+chmod 700 "$STATE"
+HERE="$(dirname "$(readlink -f "$0")")"
+WAIT="${DORI_AGY_LOCK_WAIT:-900}"
+if [ "$WAIT" = "0" ]; then LOCK=(-n); else LOCK=(-w "$WAIT"); fi
+BUN="${DORI_AGY_BUN:-$(command -v bun || echo "$HOME/.bun/bin/bun")}"
+exec flock -E 75 "${LOCK[@]}" "$STATE/lock" "$BUN" "$HERE/dori-agy.ts" "$@"
