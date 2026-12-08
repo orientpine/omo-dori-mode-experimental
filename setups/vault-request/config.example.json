@@ -1,6 +1,13 @@
 {
-  "redact_from": ["/var/lib/dori-vault/portal/credentials.env"],
-  "card_checker": ["/usr/local/libexec/dori-vault/check-card"],
+  "redact_from": ["/var/lib/dori-vault/vault-portal/discord.env"],
+  "card_checker": ["/usr/local/libexec/dori-vault/check-card-discord"],
+  "discord_card": {
+    "owner_id": "111111111111111111",
+    "card_bot_id": "222222222222222222",
+    "allowed_channel_ids": ["333333333333333333"],
+    "token_env": "/var/lib/dori-vault/vault-portal/discord.env",
+    "replay_ledger": "/var/lib/dori-vault/vault-portal/discord-replay.log"
+  },
   "requests": {
     "portal.fetch": {
       "kind": "read",
