@@ -4,45 +4,34 @@ The lead Dori can opt in to collecting alerts from other OS accounts on the
 same host. It runs with `dori freshness` (including the existing `--loop`).
 `bridges: []` is the default: no reads and no bridge state on disk.
 
-Configure only the receiving lead. Example for a host with a `node-dori-do`
-account wrapper:
-
-```json
-{
-  "bridgeCommandPrefix": ["node-dori-do", "{account}"],
-  "bridges": [
-    {
-      "name": "vault-mail",
-      "account": "vaultmail",
-      "stateDir": "/home/vaultmail/.dori/state",
-      "files": ["lead-inbox.json", "reports.jsonl", "lanes/example-lane/reports.jsonl"]
-    }
-  ]
-}
-```
+Configure only the receiving lead. See [the config example](config.alert-bridge.example.json)
+for a host with a `node-dori-do` account wrapper.
 
 The default prefix is `["sudo", "-n", "-u", "{account}"]`. The bridge
 substitutes the account as a separate argument and runs `tail -c +<byte> --
 <absolute file>` without a shell. Use trusted source accounts and a trusted
 prefix. Scope the OS permission to these reads where possible; the bridge
 doesn't grant permissions or read account configs. `stateDir` is the source's
-absolute, normalized path, not a `~` expansion. List only the files that exist
-or are expected on each source. Lane journals must be listed explicitly; they
-are not discovered automatically.
+absolute, normalized path, not a `~` expansion. If `files` is omitted, the
+bridge reads `discord/inbox.jsonl` under that directory. An explicit list
+replaces the default and can also select `lead-inbox.json` (legacy),
+`reports.jsonl`, and `lanes/<lane>/reports.jsonl`. List only the files expected
+on each source; lane journals are not discovered automatically.
 
-Both file formats are newline-delimited JSON, even `lead-inbox.json`.
+Source files are newline-delimited JSON, even `lead-inbox.json`.
 Rows need a `kind`, an opaque `id` or `ref`, and an ISO time (`ts`, `at`, or
 `time`). Native lane reports without an explicit ID use `key@time:kind`;
-activity rows are ignored. The receiving `<stateDir>/lead-inbox.json` gets:
+activity rows and other bridged notices are ignored. Delivery and restart
+recovery use the same watched lead inbox as backlog notices: `handover.inbox`,
+then `DORI_DISCORD_INBOX`, then `<stateDir>/discord/inbox.jsonl`.
 
-```json
-{"source":"vault-mail","kind":"mail","ref":"mail-123","ts":"2026-01-01T12:00:00.000Z"}
-```
-
-`ref` is deliberately not `id`: a bridged dashboard order is informational,
-not an owner order the backlog can execute. Bodies, subjects, and other
-payload fields are not written to the lead inbox or log. The bridge only reads
-the source files; the receiving lead's inbox is the only alert destination.
+Each row has the standard `ts`, `id`, `kind`, and `content` fields, plus
+`source`, `alertKind`, and `ref`. For example, a mail alert from `vault-mail`
+uses `kind: "alert-bridge"`, a stable ID derived from `(source, ref)`, and
+`content: "vault-mail: mail mail-123"`. The distinct kind keeps a bridged
+dashboard order informational, rather than an owner order the backlog can
+execute. The content is generated from routing metadata only; source bodies,
+subjects, and other payload fields are not written to the lead inbox or log.
 
 The first tick takes all complete rows already in the selected files. Each
 subsequent tick tails from a byte cursor, rereading the last complete line to

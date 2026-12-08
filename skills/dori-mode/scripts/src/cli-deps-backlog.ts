@@ -13,17 +13,15 @@ import { canLaunch } from "./routing.ts";
 import { postLaneStart } from "./messenger/discord-thread.ts";
 import type { Cli } from "./cli-context.ts";
 import { makeDiscordDeps } from "./cli-deps-discord.ts";
-import { appendInboxRow } from "./inbox-append.ts";
+import { appendInboxRow, leadInboxPath } from "./inbox-append.ts";
 
 export const makeBacklogDeps = (cli: Pick<Cli, "config" | "deps" | "discordToken">) => {
   const { config, deps, discordToken } = cli;
   // dori backlog: a pass starts an item through the same launch as dori launch and tells the lead in its inbox
   const { ownDiscord, idList } = makeDiscordDeps(cli);
-  // the lead's inbox, where notices for the lead are left
-  const auditInbox = (): string => config.handover.inbox || process.env["DORI_DISCORD_INBOX"]?.trim() || join(config.stateDir, "discord", "inbox.jsonl");
   // one row for the lead in that inbox, its kind telling what it is (backlog-start, backlog-ask, ...)
   const backlogInbox = (kind: string, id: string, content: string): void => {
-    appendInboxRow(auditInbox(), { ts: new Date().toISOString(), id, kind, content });
+    appendInboxRow(leadInboxPath(config), { ts: new Date().toISOString(), id, kind, content });
   };
   // why a Discord message link is not the owner's word (his account or his registered webhook), or undefined when it is
   const ownerLinkProblem = async (url: string, maxAgeMs?: number): Promise<string | undefined> => {
@@ -70,7 +68,7 @@ export const makeBacklogDeps = (cli: Pick<Cli, "config" | "deps" | "discordToken
     intake: async (sweep) => {
       // the #dori-pair posts and the owner's orders every tick, from where the last pass stopped reading the inbox (kept once
       // both took them)
-      const inbox = inboxReader(config.stateDir, auditInbox());
+      const inbox = inboxReader(config.stateDir, leadInboxPath(config));
       const orders = [
         ...pairIntake({ stateDir: config.stateDir, settings: config.backlog, rows: inbox.rows, now: realClock.now, pairBots: idList(process.env["DORI_DISCORD_PAIR_BOT"]), guild: process.env["DORI_DISCORD_GUILD"]?.trim() ?? "" }),
         ...orderIntake({ stateDir: config.stateDir, settings: config.backlog, rows: inbox.rows, now: realClock.now }),

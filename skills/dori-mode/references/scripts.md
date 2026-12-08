@@ -79,7 +79,8 @@ See [Read-only alert bridge](alert-bridge.md) for `bridges` and
 local OS accounts without copying bodies or writing to those accounts.
 Each entry sets `bridges.name` (a stable source label), `bridges.account`
 (the OS account), `bridges.stateDir` (its absolute state directory), and
-`bridges.files` (the inbox and report journals to read).
+`bridges.files` (the inbox and report journals to read; omitted defaults to
+`discord/inbox.jsonl`).
 
 ### Nested configuration keys
 

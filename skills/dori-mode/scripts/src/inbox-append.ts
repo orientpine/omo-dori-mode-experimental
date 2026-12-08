@@ -1,7 +1,14 @@
 import { closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
+
+import type { DoriConfig } from "./config-types.ts";
 
 import { CheckpointError, takeLock } from "./checkpoint-lock.ts";
+
+export const DEFAULT_DISCORD_INBOX = "discord/inbox.jsonl";
+
+export const leadInboxPath = (config: Pick<DoriConfig, "handover" | "stateDir">): string =>
+  config.handover.inbox || process.env["DORI_DISCORD_INBOX"]?.trim() || join(config.stateDir, DEFAULT_DISCORD_INBOX);
 
 // One JSON row appended to an inbox file: the Discord listener's own messages, the lead's notices (backlog, guard), the
 // handover probe, and the Slack and KakaoTalk watchers all go through here; the two

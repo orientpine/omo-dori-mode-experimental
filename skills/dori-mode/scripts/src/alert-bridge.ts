@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { join, posix } from "node:path";
 import { CheckpointError, takeLock } from "./checkpoint-lock.ts";
 import type { BridgeConfig } from "./config-alert-bridge.ts";
-import { appendInboxRow, inboxRows, parseInboxLine } from "./inbox-append.ts";
+import type { DoriConfig } from "./config-types.ts";
+import { appendInboxRow, inboxRows, leadInboxPath, parseInboxLine } from "./inbox-append.ts";
 import type { Ran, Runner } from "./run.ts";
 
 type Notice = { readonly source: string; readonly kind: string; readonly ref: string; readonly ts: string };
@@ -11,6 +12,7 @@ type Cursor = { readonly offset: number; readonly anchorBytes: number; readonly 
 type BridgeState = { readonly cursors: Record<string, Cursor>; readonly seen: Record<string, true> };
 
 const EMPTY: Cursor = { offset: 0, anchorBytes: 0, anchorHash: "" };
+const KIND = "alert-bridge";
 const hash = (text: string): string => createHash("sha256").update(text).digest("hex");
 const key = (...parts: string[]): string => JSON.stringify(parts);
 const token = (v: unknown): string | undefined =>
@@ -19,7 +21,7 @@ const token = (v: unknown): string | undefined =>
 
 const notice = (source: string, row: unknown, report: boolean): Notice | undefined => {
   if (typeof row !== "object" || row === null || !("kind" in row) || typeof row.kind !== "string" ||
-    !/^[a-zA-Z0-9_-]{1,64}$/.test(row.kind) || ("type" in row && row.type === "activity")) return undefined;
+    !/^[a-zA-Z0-9_-]{1,64}$/.test(row.kind) || row.kind === KIND || ("type" in row && row.type === "activity")) return undefined;
   const time = ("ts" in row ? row.ts : undefined) ?? ("at" in row ? row.at : undefined) ?? ("time" in row ? row.time : undefined);
   if (typeof time !== "string" || !/^\d{4}-\d\d-\d\dT/.test(time) || !Number.isFinite(Date.parse(time))) return undefined;
   const ts = new Date(time).toISOString();
@@ -45,9 +47,9 @@ const readFailure = (result: Ran): string => {
   return "read refused or failed";
 };
 
-export const makeAlertBridge = (config: BridgeConfig & { readonly stateDir: string }, run: Runner, log: (line: string) => void): (() => Promise<void>) => {
+export const makeAlertBridge = (config: BridgeConfig & Pick<DoriConfig, "handover" | "stateDir">, run: Runner, log: (line: string) => void): (() => Promise<void>) => {
   const stateFile = join(config.stateDir, "alert-bridge.json");
-  const inbox = join(config.stateDir, "lead-inbox.json");
+  const inbox = leadInboxPath(config);
   const failures = new Map<string, string>();
   const status = (label: string, failure?: string): void => {
     const previous = failures.get(label);
@@ -95,16 +97,23 @@ export const makeAlertBridge = (config: BridgeConfig & { readonly stateDir: stri
           for (const line of lines) {
             const row = notice(source.name, parseInboxLine(line)?.value, file.endsWith("reports.jsonl"));
             if (!row) continue;
-            const id = key(row.source, row.ref);
-            if (state.seen[id]) continue;
+            const dedupeKey = key(row.source, row.ref);
+            if (state.seen[dedupeKey]) continue;
+            const id = `${KIND}-${hash(dedupeKey)}`;
             // A process can die after appending but before saving the checkpoint. Recover those
             // deliveries from our own inbox before retrying; never inspect another account's lock.
             delivered ??= new Set(inboxRows(inbox, () => {}).flatMap((entry) =>
-              entry && typeof entry === "object" && "source" in entry && typeof entry.source === "string" &&
-                "ref" in entry && typeof entry.ref === "string" && !("id" in entry) ? [key(entry.source, entry.ref)] : [],
+              entry && typeof entry === "object" && "kind" in entry && entry.kind === KIND &&
+                "id" in entry && typeof entry.id === "string" ? [entry.id] : [],
             ));
-            if (!delivered.has(id)) appendInboxRow(inbox, row);
-            state.seen[id] = true;
+            if (!delivered.has(id)) appendInboxRow(inbox, {
+              ...row,
+              id,
+              kind: KIND,
+              alertKind: row.kind,
+              content: `${row.source}: ${row.kind} ${row.ref}`,
+            });
+            state.seen[dedupeKey] = true;
           }
           const last = lines.at(-1);
           const anchor = last === undefined ? "" : `${last}\n`;
