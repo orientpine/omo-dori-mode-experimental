@@ -5,6 +5,8 @@ const USAGE_START = `dori <command> [options]
 
   lead                                 print the live lead as "<aoe-id> <tmux-session>" (herdr: "<omo session id> <pane>"),
                                        " stopped" after it when its session or agent is not running
+  wake-check [--account USER --via "PREFIX {account} TARGET-DORI"]
+                                       check the lead once; fall back to its existing revive after watch's recovery window
   serve [--log FILE] [--only TAG ...] [--install-task]
                                        keep this Dori's loops running in one process where there is no systemd (native
                                        Windows): watch, freshness, dead-panes, guard, state-git, inbound discord and the
