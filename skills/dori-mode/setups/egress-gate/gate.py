@@ -89,6 +89,8 @@ KAT_API = "https://api.katcloud.kr"
 GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 WS_CAP = 8 * 1024 * 1024
+ASK_QID = re.compile(r"QG[1-9][0-9]{0,8}")
+ASK_PICK = re.compile(rf"q:({ASK_QID.pattern}):([0-4])")
 TAP_KEEP_SECONDS = 900
 
 
@@ -1288,6 +1290,8 @@ class Gate:
         self.taps = {}  # interaction id -> who tapped which button on which message, from the gate's own gateway session
         self.tap_waits = {}
         self.tap_receipts = {}  # interaction id -> the receipt its callback leaves once Discord took the fold
+        self.ask_ready = False
+        self.ask_busy, self.ask_times, self.ask_tasks = set(), [], set()
         self.gateway_task = None
         for name in ("pending", "batches"):
             (self.state / name).mkdir(exist_ok=True, mode=0o700)
@@ -1682,6 +1686,165 @@ class Gate:
             return False
         return False
 
+    async def ask_card(self, raw):
+        proof = self.config["owner_proof"]
+        if not self.card_answers_on() or not self.ask_ready:
+            raise Refused("ask-observer-unavailable", 503)
+        try:
+            data = strict_json(raw) if len(raw) <= 8192 else None
+        except (ValueError, RecursionError):
+            data = None
+        if not isinstance(data, dict) or set(data) != {"channel_id", "qid", "text", "options"}:
+            raise Refused("invalid-ask", 400)
+        channel, qid, text, options = (data[k] for k in ("channel_id", "qid", "text", "options"))
+        if channel not in proof.get("ask_channels", []):
+            raise Refused("ask-channel-denied")
+        def plain(value, limit):
+            return (isinstance(value, str) and 0 < len(value) <= limit and value == value.strip()
+                    and value.isprintable() and not any(c in value for c in "[]<>@`*|~\\")
+                    and not URL.search(value))
+        if (not isinstance(qid, str) or not ASK_QID.fullmatch(qid) or not plain(text, 300)
+                or not isinstance(options, list) or not 1 <= len(options) <= 5 or not all(plain(o, 100) for o in options)):
+            raise Refused("invalid-ask", 400)
+        path = self.state / ("ask-" + qid + ".json")
+        now = time.monotonic()
+        self.ask_times = [at for at in self.ask_times if at > now - 60]
+        if len(self.ask_times) >= 5:
+            raise Refused("ask-rate-limit", 429)
+        self.ask_times.append(now)  # Failed freshness and delivery checks also consume the probe budget.
+        if path.exists() or qid in self.ask_busy:
+            raise Refused("ask-qid-already-used", 409)
+        self.ask_busy.add(qid)
+        try:
+            # The intake UID owns fork-answers; the gate must not need access to its state.
+            if await self.answer_worker({"check_qid": qid}) == b"USED\n":
+                raise Refused("ask-qid-already-used", 409)
+            receipts = self.state / "card-receipts.jsonl"
+            if receipts.exists():
+                with receipts.open(encoding="utf-8") as stream:
+                    if any(json.loads(line).get("qid") == qid for line in stream):
+                        raise Refused("ask-qid-already-used", 409)
+            authorization = "Bot " + Path(self.config["owner_proof"]["token_file"]).read_text().strip()
+            if await self.gate_bot(authorization) != proof["ask_app_id"] or not await self.channel_allowed(channel, authorization, dm=False):
+                raise Refused("ask-identity-or-channel-denied")
+            parts = [{"type": 10, "content": f'<@{self.config["owner_id"]}> **{qid}** {text}'}]
+            for i, option in enumerate(options):
+                parts.append({"type": 9, "components": [{"type": 10, "content": f"**{i+1}.** {option}"}],
+                              "accessory": {"type": 2, "style": 1 if i == 0 else 2, "label": str(i+1), "custom_id": f"q:{qid}:{i}"}})
+            status, _, response = await self.bot_call("POST", f"/channels/{channel}/messages", {
+                "flags": 32768, "components": [{"type": 17, "components": parts}], "allowed_mentions": {"parse": []}})
+            msg = json_object(response) if status == 200 else {}
+            if (not re.fullmatch(r"[1-9][0-9]{0,19}", str(msg.get("id", ""))) or msg.get("channel_id") != channel
+                    or (msg.get("author") or {}).get("id") != proof["ask_app_id"] or msg.get("webhook_id")):
+                raise Refused("ask-not-confirmed", 502)
+            card = dict(id=qid, question=text, options=options, channel=channel, messageId=msg["id"])
+            private_write(path, json_bytes(card))
+            return {"message_id": msg["id"]}
+        finally:
+            self.ask_busy.discard(qid)
+
+    def known_ask(self, event):
+        data, msg = event.get("data"), event.get("message")
+        if not isinstance(data, dict) or not isinstance(msg, dict) or not msg.get("id"):
+            return False
+        picked = ASK_PICK.fullmatch(str(data.get("custom_id", "")))
+        if not picked:
+            return False
+        try:
+            card = json_object((self.state / f"ask-{picked[1]}.json").read_bytes())
+        except FileNotFoundError:
+            return False
+        return card.get("messageId") == msg["id"]
+
+    async def ask_click(self, event, app):
+        try:
+            await self.answer_ask(event, app)
+        except (OSError, Refused, ValueError, KeyError, TypeError, TimeoutError):
+            print("GATE_ASK answer-failed", file=sys.stderr, flush=True)
+
+    async def answer_ask(self, event, app):
+        data, msg = event.get("data") or {}, event.get("message") or {}
+        picked = ASK_PICK.fullmatch(str(data.get("custom_id", "")))
+        proof = self.config["owner_proof"]
+        if (not picked or app != proof.get("ask_app_id") or event.get("application_id") != app or event.get("type") != 3
+                or data.get("component_type") != 2 or event.get("guild_id") != str(self.config["owner_guild"])
+                or event.get("channel_id") not in proof.get("ask_channels", []) or msg.get("channel_id") != event["channel_id"]
+                or (msg.get("author") or {}).get("id") != app or msg.get("webhook_id")):
+            return
+        qid, n = picked.groups()
+        path = self.state / ("ask-" + qid + ".json")
+        if not path.exists():
+            return
+        card = json_object(path.read_bytes())
+        if (msg.get("id") != card["messageId"] or event["channel_id"] != card["channel"] or int(n) >= len(card["options"])):
+            return
+        iid, token = event.get("id", ""), event.get("token", "")
+        if not re.fullmatch(r"[0-9]{1,20}", iid) or not re.fullmatch(r"[A-Za-z0-9._-]{1,512}", token):
+            return
+        budget = 2.95 - max(0, time.time() - ((int(iid) >> 22) + DISCORD_EPOCH_MS) / 1000)
+        if budget <= 0:
+            return
+        owner = (event.get("member") or {}).get("user", {}).get("id") == str(self.config["owner_id"])
+        accept = owner and not msg.get("edited_timestamp") and not ("answer" in card or "uncertain" in card or qid in self.ask_busy)
+        idx = int(n) + 1
+        answer = card["options"][int(n)]
+        fold = f'✅ **{qid}** {card["question"]}\n→ **{idx}. {answer}**'
+        body = ({"type": 7, "data": {"components": [{"type": 17, "components": [{"type": 10, "content": fold}]}],
+                "flags": 32768, "allowed_mentions": {"parse": []}}} if accept else
+                {"type": 4, "data": {"flags": 64, "content": "Owner pick required or card already closed."}})
+        if accept:
+            self.ask_busy.add(qid)
+        try:
+            base = self.config.get("discord_api_base", "https://discord.com/api/v10")
+            try:
+                async with asyncio.timeout(budget):
+                    status, _, _ = await self.fetch("POST", f"{base}/interactions/{iid}/{token}/callback",
+                                                    {"Content-Type": "application/json"}, json_bytes(body), timeout=budget)
+                    if status >= 500:
+                        raise Refused("upstream-unavailable", 502)
+            except (OSError, http.client.HTTPException, Refused, asyncio.CancelledError) as exc:
+                # A lost response is not a failed fold. Save the candidate, never mint proof or retry it.
+                if accept:
+                    card["uncertain"] = dict(interaction=iid, pick=idx, ts=utc())
+                    private_write(path, json_bytes(card))
+                    print(f"GATE_ASK callback-uncertain {qid}", file=sys.stderr, flush=True)
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
+                return
+            if status != 204 or not accept:
+                return
+            card["answer"] = f'[ANSWER card={qid} q={card["question"][:80]} pick={idx} {answer} by=owner msg={msg["id"]}]'
+            private_write(path, json_bytes(card))
+            self.append("card-receipts.jsonl", dict(ts=utc(), interaction=iid, channel=card["channel"], message=msg["id"],
+                        qid=qid, custom_id=data["custom_id"], answer=answer, application=app, guild=event["guild_id"],
+                        user=str(self.config["owner_id"])))
+            print("GATE_PICK recorded", file=sys.stderr, flush=True)
+            delivery = "failed"
+            try:
+                await self.answer_worker(card)
+                delivery = "ok"
+            finally:
+                card["delivery"] = delivery
+                private_write(path, json_bytes(card))
+        finally:
+            if accept:
+                self.ask_busy.discard(qid)
+
+    async def answer_worker(self, payload):
+        async with asyncio.timeout(15):
+            reader, writer = await asyncio.open_unix_connection(self.config["owner_proof"]["ask_socket"])
+            try:
+                writer.write(json_bytes(payload) + b"\n")
+                await writer.drain()
+                writer.write_eof()
+                result = await reader.readline()
+                if result != b"OK\n" and not ("check_qid" in payload and result == b"USED\n"):
+                    raise Refused("ask-worker-unavailable", 503)
+                return result
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
     async def gateway_loop(self) -> None:
         delay = 5
         while True:
@@ -1742,13 +1905,20 @@ class Gate:
                         session_app = ""
                     else:
                         session_app = app
+                        self.ask_ready = app == self.config["owner_proof"].get("ask_app_id")
                         print("GATE_GATEWAY_APP " + app, file=sys.stderr, flush=True)
                     print("GATE_GATEWAY_READY", file=sys.stderr, flush=True)
                 elif op == 0 and kind == "INTERACTION_CREATE" and isinstance(event.get("d"), dict):
                     if session_app is not None:
-                        self.saw_interaction(event["d"], session_app)
+                        if self.ask_ready and self.config["owner_proof"].get("ask_clients") and self.known_ask(event["d"]):
+                            job = asyncio.create_task(self.ask_click(event["d"], session_app))
+                            self.ask_tasks.add(job)
+                            job.add_done_callback(self.ask_tasks.discard)
+                        else:
+                            self.saw_interaction(event["d"], session_app)
                 await writer.drain()
         finally:
+            self.ask_ready = False
             if heart:
                 heart.cancel()
                 await asyncio.gather(heart, return_exceptions=True)
@@ -1890,7 +2060,9 @@ class Gate:
             item = pending.pop()
             if not isinstance(item, dict):
                 continue
-            if item.get("type") == 2 and re.fullmatch(r"q:Q[1-9][0-9]*:(?:[0-8]|other)", str(item.get("custom_id"))):
+            custom_id = str(item.get("custom_id"))
+            if item.get("type") == 2 and (ASK_PICK.fullmatch(custom_id)
+                    or re.fullmatch(r"q:Q[1-9][0-9]*:(?:[0-8]|other)", custom_id)):
                 return True
             if isinstance(item.get("components"), list):
                 pending.extend(item["components"])
@@ -4054,6 +4226,13 @@ class Gate:
                 result = await self.admin(method, path, body)
                 await reply(writer, 200, json_bytes(result))
                 return
+            if port == "discord" and path == "/_gate/ask":
+                if uid not in self.config["owner_proof"].get("ask_clients", []):
+                    raise Refused("ask-client-required")
+                if method != "POST" or query:
+                    raise Refused("not-found", 404)
+                await reply(writer, 200, json_bytes(await self.ask_card(body)))
+                return
             gate_path = port == "google" and path.startswith("/_gate/")
             if uid not in self.config["clients"] and not (gate_path and uid in self.config["admins"]):
                 raise Refused("client-uid-required")
@@ -4193,6 +4372,9 @@ class Gate:
             if task:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+        for job in self.ask_tasks.copy():
+            job.cancel()
+        await asyncio.gather(*self.ask_tasks, return_exceptions=True)
         for server in self.servers.values():
             server.close()
         # Python 3.12 wait_closed() waits for open connections (a long CONNECT tunnel), so end them first.

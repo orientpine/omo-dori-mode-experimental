@@ -195,6 +195,9 @@ The example uses `~/.second`, the name `second` and its own Discord bot; replace
    A copied `.path` unit keeps `Unit=dori-update.service`, which would run the first Dori's update: in `second-update.path` set `Unit=second-update.service` (its `PathChanged=` lines stay on the shared `~/.dori/src`), and in `second-update.service` use the same `Environment=` lines and `ExecStart=%h/.second/bin/dori update`. Then `systemctl --user daemon-reload && systemctl --user enable --now second-inbound`, and list the units in its `update.services`.
 7. **Check.** `~/.second/bin/dori lead` prints the second lead; `~/.second/inbound.log` shows `DISCORD_LISTENER_READY`; `~/.second/bin/dori send discord --to <its channel id> --text "hello"` posts as the second bot (a `DISCORD_BOT_MISMATCH` means a wrong token or `botId`); an owner message in its channel lands in `~/.second/state/discord/inbox.jsonl` and nowhere else; and a plain `dori lead` run from `~` still prints the first Dori's lead.
 
+The gate-owned answer handoff service (not the bot) uses `DORI_HOME`, `DORI_UPSTREAM_CLI` and
+`DORI_TOOLS_STATE` for the existing lead queue and fork-answer store. It runs as the intake UID.
+
 ## Optional local helpers
 
 The fork owns these scripts; the host keeps only settings, unit symlinks and drop-ins.

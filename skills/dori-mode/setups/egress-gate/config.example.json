@@ -20,6 +20,10 @@
   "owner_guild": "1528936606264856737",
   "owner_emails": ["owner@example.com"],
   "owner_proof": {
+    "ask_clients": [],
+    "ask_app_id": "1561048071851213013",
+    "ask_channels": ["1579785562330632303", "1555211347338199112"],
+    "ask_socket": "/run/dori-gate-answer.sock",
     "token_file": "/var/lib/dori-gate/owner-bot-token",
     "max_age_hours": 24,
     "owner_webhook_id": "",

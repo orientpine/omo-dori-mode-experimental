@@ -203,6 +203,56 @@ option text come from Discord's *unedited* original card snapshot; a modal, edit
 no new basis. A first decision is fsynced before returning; dispatch replay cannot replace it. Receipt freshness
 is independent of the callback deadline. The historical wake route is retired; `pick_clients` grants no access.
 
+For **gate-owned basis cards**, set `owner_proof.ask_clients` to the caller UIDs, `ask_app_id` to the gate-only
+application ID, `ask_channels` to its allowed channel IDs and `ask_socket` to the absolute private socket path.
+Start from `config.example.json` in the admin's private staging directory. For a nonempty `ask_clients`,
+add `ask_worker` **inside `owner_proof`**. Substitute the existing unprivileged intake account (not root or
+`dori-gate`) and the absolute paths from its working installation; the tools checkout must contain
+`src/inbox/contract.ts` and the state directory must already exist and be writable by intake. For example:
+
+```json
+"ask_worker": {
+  "intake_user": "intake",
+  "intake_home": "/home/intake",
+  "tools_dir": "/home/intake/dori-tools",
+  "bun_dir": "/home/intake/.bun/bin",
+  "dori_home": "/home/intake/.dori",
+  "dori_upstream_cli": "/home/intake/upstream/src/cli.ts",
+  "dori_tools_state": "/home/intake/dori-tools/state"
+}
+```
+
+From the `egress-gate` directory, with the normal gate state files staged, run:
+
+```sh
+set -- --dori yoodori --admin oriclaw --node-ip 192.168.200.12 --staging /home/oriclaw/.dori/state/dori-gate-staging
+sudo sh install.sh "$@" --dry-run
+sudo sh install.sh "$@"
+sudo systemctl restart dori-gate.service  # reload config on an existing installation
+systemctl is-active dori-gate-answer.socket
+```
+
+The installer copies `gate-answer-handoff.mjs` beside `gate.py` (admin-owned, 0644), renders both units,
+checks `ListenStream` against the staged `ask_socket`, and enables only the socket; each connection starts
+one intake worker. Empty or absent `ask_clients` needs no worker configuration. To roll back, run
+`sudo sh install.sh --rollback`: it disables and removes both answer units, keeping code and private state.
+
+POST JSON to the Discord loopback listener `/_gate/ask` with exactly `channel_id`, `qid` (`QG` plus 1–9 digits,
+no leading zero; intake's `Q` plus digits is reserved for ordinary cards),
+`text` (1–300 plain characters) and `options` (1–5 plain strings, 100 characters each). Use a fresh QID:
+the gate checks its ask files, all retained receipts and the intake worker's fork-answer store before posting.
+The shared limit is five valid attempts per rolling minute, not five successful posts: after initial admission,
+duplicates, unavailable workers, failed identity checks and failed posts all consume a slot to discourage probing.
+No client token or Discord body is accepted. Response: `{"message_id":"…"}`. Cite that message, not the question number.
+The configured gate-only bot posts the card, handles its authenticated numbered click and records only a
+confirmed owner fold. A lost callback response leaves an `uncertain` entry in `ask-<qid>.json` and a
+`GATE_ASK callback-uncertain <qid>` log line, not proof. Check the actual card before manual recovery.
+A non-owner gets a private refusal. The socket worker runs as the intake UID, exclusively creates its fork-answer
+file and invokes intake's `handoffFromEnv`; it cannot issue proof. The answered `ask-<qid>.json` records
+`delivery: "ok"` on worker confirmation or `"failed"` when confirmation fails. A receipt proves the pick,
+not delivery. There is no automatic resend; check the private card, receipt and lead queue before manual
+recovery, including if the gate stopped before writing a delivery result. Ordinary intake cards stay direct.
+
 When the message is cited, the gate still checks the card author, guild and posting age with its own credential.
 REST readback of folded bot text alone **cannot** identify the owner and selected button. `GATE_GATEWAY_READY`
 is not evidence a click arrived: look for `GATE_PICK recorded` and a private receipt at the exact coordinates.
