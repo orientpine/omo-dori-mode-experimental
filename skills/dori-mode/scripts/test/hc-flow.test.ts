@@ -50,10 +50,10 @@ test("hc core restart restores a kept shell and revive resumes its recorded conv
     submitted.push(result.status);
     return result.status === "SUBMITTED";
   });
-  // Then: the session, model, terminal identity and submitted message survive recovery.
+  // Then: the session, terminal identity and submitted message survive recovery; a recorded model alone is not put back (omo's settings pick).
   expect(line).toBe(`REVIVE_OK ${pane} session ${SESSION} (prompt submitted)`);
   expect(submitted).toEqual(["SUBMITTED"]);
-  expect(rig.read().terminals["t2"]?.foreground?.argv).toEqual(["omo", "--session-id", SESSION, "--model", "p/recorded"]);
+  expect(rig.read().terminals["t2"]?.foreground?.argv).toEqual(["omo", "--session-id", SESSION]);
   expect(rig.read().sent.at(-1)).toEqual({ id: "t2", text: "[DORI] resume work" });
   expect(await paneLife(rig.run, pane)).toEqual({ live: true });
   expect(rig.read().terminals["t2"]?.labels["dori.group"]).toBe("lead-group");
@@ -67,11 +67,11 @@ test("revive <lane key> resumes the lane record's session in its kept hc shell w
   const { rig, deps } = setup();
   const pane = await openAoeSession(rig.run, deps.clock, { backend: "herdr", title: "h3-prompt-app", cwd: "/w", tool: "omo", agentCommand: ["omo"], model: "p/m", workspace: "lanes" });
   const lane = "7369cf60-f229-43ab-8c11-3e58c21b60da";
-  await deps.registry.write({ key: "h3-prompt-app", title: "H3", thread: "discord:1", brief: "/b.md", done: "file /d", openedAt: new Date(0).toISOString(), pane, session: lane, cwd: "/w", model: "p/lane" }, { relocate: true });
+  await deps.registry.write({ key: "h3-prompt-app", title: "H3", thread: "discord:1", brief: "/b.md", done: "file /d", openedAt: new Date(0).toISOString(), pane, session: lane, cwd: "/w", model: "p/lane", modelPinned: true }, { relocate: true });
   restartCore(dir);
   // When
   const line = await reviveTarget(deps, "h3-prompt-app", "");
-  // Then: the lane's own conversation and model start in that same shell
+  // Then: the lane's own conversation and chosen (--model) model start in that same shell
   expect(line).toBe(`REVIVE_OK ${pane} session ${lane}`);
   expect(Object.values(rig.read().terminals).at(-1)?.foreground?.argv).toEqual(["omo", "--session-id", lane, "--model", "p/lane"]);
 });
@@ -87,7 +87,7 @@ test("revive <lane key> keeps the pane's row where there is one: a sync wrote an
     if (how === "sync") {
       // Given: a lane launched on A whose agent moved to B (dori sync --write put B in the lane record) and then to C,
       // which the pane's row recorded for the same agent (review 3 of #547)
-      await deps.registry.write({ ...base, openedAt: new Date(1_000).toISOString(), session: A, model: "p/lane" }, { relocate: true });
+      await deps.registry.write({ ...base, openedAt: new Date(1_000).toISOString(), session: A, model: "p/lane", modelPinned: true }, { relocate: true });
       recordHerdrSession(dir, pane, { session: A, cwd: "/w", agent, vetted: true, at: new Date(2_000).toISOString() });
       await deps.registry.write({ ...(await deps.registry.read(base.key))!, session: B, sessionVia: "env" });
       recordHerdrSession(dir, pane, { session: SESSION, cwd: "/w2", model: "p/row", agent, vetted: true, at: new Date(3_000).toISOString() });
@@ -98,9 +98,9 @@ test("revive <lane key> keeps the pane's row where there is one: a sync wrote an
       await deps.registry.write({ ...base, openedAt: new Date(5_000).toISOString(), session: SESSION }, { relocate: true });
     }
     restartCore(dir);
-    // When / Then: the row's conversation and model come back, as on a pane with no lane
+    // When / Then: the row's conversation comes back, as on a pane with no lane, and its model only for a lane whose model was chosen
     expect(await reviveTarget(deps, "h3-prompt-app", "")).toBe(`REVIVE_OK ${pane} session ${SESSION}`);
-    expect(Object.values(rig.read().terminals).at(-1)?.foreground?.argv).toEqual(["omo", "--session-id", SESSION, "--model", "p/row"]);
+    expect(Object.values(rig.read().terminals).at(-1)?.foreground?.argv).toEqual(["omo", "--session-id", SESSION, ...(how === "sync" ? ["--model", "p/row"] : [])]);
   }
 });
 

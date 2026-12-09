@@ -10,7 +10,8 @@ import { pidAlive } from "./background.ts";
 import { frozenPanes, handoverRunning } from "./frozen.ts";
 import { closeHerdrSession, HerdrStartupError, isHerdrPane, openHerdrSession } from "./herdr.ts";
 import { laneHomeEnv } from "./home-env.ts";
-import { splitModel } from "./model-ref.ts";
+import { laneModel } from "./lane-model.ts";
+import { ModelTemplateError, splitModel } from "./model-ref.ts";
 import { sendVerified, submitToPane } from "./panes.ts";
 import type { Question } from "./messenger/discord-cards.ts";
 import { recordMove, withLaneLifecycle } from "./lane-lifecycle.ts";
@@ -23,7 +24,8 @@ import { TokenFileError } from "./slack-token.ts";
 // 2026-11-25 23:17Z: Jjangdori's open lane h3-charsheet lost its hc terminal (hc:t27 gone from the core). dori type said
 // PANE_GONE, the watch asked the lead to decide, and dori revive (reviveHerdr) starts an agent only in a pane that is still
 // there. An open lane whose pane is gone is opened here in a new pane of the chosen runtime, labelled with its key in its
-// cwd, running the lane's own conversation (omo --session-id <the recorded session>, the model its log ran last), with the
+// cwd, running the lane's own conversation (omo --session-id <the recorded session>; a model chosen for it, --model or
+// defaultModel, as its log ran it last, else no --model / --thinking and omo's settings pick), with the
 // same lane env a launch gives. Only the record's pane (and tab) moves, with the lane's open question cards: written right
 // before the agent starts, once the record still names the gone pane on the same session and is not closed, so a close or
 // handover in between wins and the new pane is closed unused. A start that fails puts the gone pane back only when the new
@@ -68,8 +70,15 @@ export const reviveGoneLane = async (deps: FlowDeps, lane: Lane, prompt: string,
     if (!(await paneGoneForSure(deps.run, gone))) return fail(`${gone} is not known to be gone (its runtime did not answer not found); nothing was opened`);
     const cwd = now.cwd ?? config.defaultCwd;
     const log = argvSessionLog(config.agentCommand, config.sessionsDir, cwd, session);
-    const { base, thinking } = splitModel((log ? sessionModel(log) : undefined) || now.model || config.defaultModel);
-    const argv = herdrAgentArgv(config.agentCommand, base, thinking, session);
+    const chosen = laneModel(config, now);
+    const { base, thinking } = chosen ? splitModel((log ? sessionModel(log) : undefined) || chosen) : { base: undefined, thinking: undefined };
+    let argv: string[];
+    try {
+      argv = herdrAgentArgv(config.agentCommand, base, thinking, session);
+    } catch (error) {
+      if (error instanceof ModelTemplateError) return fail(`${error.message}; nothing was opened`);
+      throw error;
+    }
     const env = { ...laneEnv(config.launchEnv, now.useGpu), ...home, PATH: agentPath(config.agentCommand[0] ?? "omo") };
     let published: string | undefined;
     let left: readonly Question[] = [];
@@ -156,6 +165,6 @@ export const reviveTarget = async (deps: FlowDeps, target: string, prompt: strin
   const life = await paneLife(deps.run, pane);
   if (life.live) return `REVIVE_ALREADY_RUNNING ${pane}`;
   if (lane && life.how === "gone") return reviveGoneLane(deps, lane, prompt);
-  const recorded = lane?.session ? { session: lane.session, cwd: lane.cwd ?? deps.config.defaultCwd, ...(lane.model ? { model: lane.model } : {}) } : undefined;
+  const recorded = lane?.session ? { session: lane.session, cwd: lane.cwd ?? deps.config.defaultCwd, ...(lane.modelPinned && lane.model ? { model: lane.model } : {}) } : undefined;
   return reviveHerdr(deps.run, deps.clock, deps.config, pane, prompt, (p, t) => sendVerified(deps.run, deps.clock, deps.config, p, t), process.platform, recorded);
 };

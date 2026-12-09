@@ -66,7 +66,7 @@ Everything lives in `~/.dori/config.json`, and every field is optional. The ones
 | `laneWorkspace` | the herdr workspace new lane tabs open in; unused with aoe |
 | `ignorePanes`, `workspaces` | panes to skip and workspace filters; with aoe use tmux session names and profile names (or leave `workspaces` empty) |
 | `defaultCwd` | where lanes start, and the repo whose worktrees they own |
-| `agentCommand` | how to start an agent, as an argv list with `{model}` and `{prompt}` |
+| `agentCommand` | how to start an agent, as an argv list with `{prompt}`. No model goes on it unless you choose one (`dori launch --model`, or `defaultModel`): omo's own settings pick the model and thinking |
 | `hooks.threadReply`, `hooks.threadDone` | your messenger CLI, as argv lists with `{thread}` and `{text}`, so a lane's close can post its summary and mark the thread done |
 | `discord.statusStyle` | `"words"` (default) or `"emoji"` for Discord status marks |
 | `discord.autoUnEye` | `true` (default): `dori inbound discord` removes its eyes reaction from the owner's earlier messages once the bot writes in that channel or thread; `false` leaves it on |
@@ -83,7 +83,7 @@ Run the lead inside aoe too, and configure, for example:
 {
   "backend": "aoe",
   "leadPane": "aoe_Dori_0a1b2c3d",
-  "agentCommand": ["omo", "--model", "{model}", "{prompt}"],
+  "agentCommand": ["omo", "{prompt}"],
   "workspaces": [],
   "discord": { "statusStyle": "emoji" }
 }

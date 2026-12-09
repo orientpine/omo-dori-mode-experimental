@@ -64,7 +64,7 @@ Dori 会跟着你的说话方式走。你写得简短、随意、用小写，它
 | `laneWorkspace` | 新 lane 标签页打开的 herdr workspace;aoe 不使用此项 |
 | `ignorePanes`, `workspaces` | 要跳过的 pane 和 workspace 筛选；aoe 使用 tmux 会话名和 profile 名，`workspaces` 也可留空 |
 | `defaultCwd` | lane 的起始目录，也是 lane 创建 worktree 的仓库 |
-| `agentCommand` | 启动智能体的命令，写成含 `{model}` 和 `{prompt}` 的 argv 列表 |
+| `agentCommand` | 启动智能体的命令，写成含 `{prompt}` 的 argv 列表。除非选定模型（`dori launch --model` 或 `defaultModel`），否则不附加模型，由 omo 自身的设置决定模型和 thinking |
 | `hooks.threadReply`, `hooks.threadDone` | 你的消息 CLI,写成含 `{thread}` 和 `{text}` 的 argv 列表，用于关闭 lane 时发布总结并标记完成 |
 | `discord.statusStyle` | Discord 状态标记使用 `"words"`(默认)或 `"emoji"` |
 | `discord.autoUnEye` | `true`(默认)时，机器人在某个频道或线程里发言后，`dori inbound discord` 会移除所有者在那里更早消息上的眼睛反应；`false` 则保留 |
@@ -80,7 +80,7 @@ lead 也在 aoe 中运行，例如这样配置:
 {
   "backend": "aoe",
   "leadPane": "aoe_Dori_0a1b2c3d",
-  "agentCommand": ["omo", "--model", "{model}", "{prompt}"],
+  "agentCommand": ["omo", "{prompt}"],
   "workspaces": [],
   "discord": { "statusStyle": "emoji" }
 }

@@ -16,7 +16,7 @@ test.skipIf(process.platform !== "win32").each(["fresh", "existing"] as const)("
   await f.shell(f.install);
   // Then it installs a herdr config or preserves the existing one.
   const actual: unknown = await Bun.file(f.config).json();
-  expect(actual).toMatchObject(mode === "existing" ? preserved : { backend: "herdr", agentCommand: ["omo", "--model", "{model}", "{prompt}"] });
+  expect(actual).toMatchObject(mode === "existing" ? preserved : { backend: "herdr", agentCommand: ["omo", "{prompt}"] });
 }, 60_000);
 
 test.skipIf(process.platform !== "win32").each(["config", "env", "state", "all"] as const)("review 2 launcher preserves explicit %s overrides", async (selection) => {

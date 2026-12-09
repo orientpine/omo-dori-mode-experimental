@@ -53,7 +53,8 @@ export type DoriConfig = BridgeConfig & {
   readonly leadPane: string;
   readonly defaultCwd: string;
   readonly agentCommand: ArgvTemplate;
-  readonly defaultModel: string;
+  // a model every lane is told to start with, "<provider>/<model>[:<level>]"; unset (the default): omo's settings pick
+  readonly defaultModel?: string | undefined;
   readonly launchKeywords: string;
   // how long launch waits, from the lane prompt, for an agent slow to come up: its ❯ prompt and its first turn (#202)
   readonly startupWaitSeconds: number;

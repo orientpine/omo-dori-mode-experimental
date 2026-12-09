@@ -11,7 +11,7 @@ import { leadReplies, type LeadReply } from "./lead-limit.ts";
 import { readScreen, sendVerified } from "./panes.ts";
 import { join } from "node:path";
 import { LaunchFailed } from "./launch-types.ts";
-import { splitModel } from "./model-ref.ts";
+import { splitModel, withoutModel } from "./model-ref.ts";
 import { withThinking } from "./lane-model.ts";
 import { startupFailure } from "./launch-screen.ts";
 import { launchDone } from "./launch-finished.ts";
@@ -105,11 +105,13 @@ export const withSessionId = (argv: readonly string[], id: string): string[] =>
   isOmoExecutable(argv[0] ?? "") && !hasSessionSelector(argv) ? [argv[0] ?? "omo", "--session-id", id, ...argv.slice(1)] : [...argv];
 
 // env: launchEnv for the lane (laneEnv), set on the agent's command line, since a herdr pane takes the server's environment
-export const openHerdr = async (deps: FlowDeps, key: string, cwd: string, model: string, prompt: string, env: Readonly<Record<string, string | undefined>> = {}, beforeStart?: (opened: { readonly pane: string; readonly tab?: string }) => Promise<void>): Promise<Opened> => {
+export const openHerdr = async (deps: FlowDeps, key: string, cwd: string, model: string | undefined, prompt: string, env: Readonly<Record<string, string | undefined>> = {}, beforeStart?: (opened: { readonly pane: string; readonly tab?: string }) => Promise<void>): Promise<Opened> => {
   // the template is checked, not the filled argv: the prompt is one argument and never a selector
-  // an omo agent gets the model's level as its own --thinking (lane-model.ts withThinking)
-  const filled = fill(withSessionId(deps.config.agentCommand, crypto.randomUUID()), { model, prompt });
-  const argv = isOmoExecutable(filled[0] ?? "") ? withThinking(filled, model) : filled;
+  // an omo agent gets the model's level as its own --thinking (lane-model.ts withThinking); no model chosen: the template's
+  // --model {model} goes, and omo's settings pick (model-ref.ts withoutModel)
+  const template = withSessionId(model ? deps.config.agentCommand : withoutModel(deps.config.agentCommand), crypto.randomUUID());
+  const filled = fill(template, model ? { model, prompt } : { prompt });
+  const argv = model && isOmoExecutable(filled[0] ?? "") ? withThinking(filled, model) : filled;
   // the shared opener (herdr.ts): a tab labelled with the key, a workspace first on a fresh server, the agent run there
   let opened: { readonly pane: string; readonly tab?: string };
   try {
@@ -126,10 +128,10 @@ export const openHerdr = async (deps: FlowDeps, key: string, cwd: string, model:
   return { pane, ...(tab ? { tab } : {}), session: elsewhere ? "" : argvSessionId(argv) };
 };
 
-export const openAoe = async (deps: FlowDeps, key: string, cwd: string, model: string, prompt: string, env: Readonly<Record<string, string | undefined>>, beforePrompt?: (pane: string) => Promise<void>): Promise<Opened> => {
+export const openAoe = async (deps: FlowDeps, key: string, cwd: string, model: string | undefined, prompt: string, env: Readonly<Record<string, string | undefined>>, beforePrompt?: (pane: string) => Promise<void>): Promise<Opened> => {
   let pane: string;
   try {
-    const { base, thinking } = splitModel(model);
+    const { base, thinking } = model ? splitModel(model) : { base: undefined, thinking: undefined };
     pane = await openAoeSession(deps.run, deps.clock, { title: key, cwd, tool: deps.config.agentCommand[0] ?? "omo", model: base, ...(thinking ? { thinking } : {}), env });
   } catch (e) {
     if (e instanceof AoeError) throw new LaunchFailed(e.message);

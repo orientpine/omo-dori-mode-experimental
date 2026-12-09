@@ -1,6 +1,7 @@
 import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
+import { runningModel } from "./lane-model.ts";
 import { checkReviewers, familyOf, reviewers } from "./reviewer-models.ts";
 import { runWithPrompt } from "./config.ts";
 import type { FlowDeps } from "./done-flow.ts";
@@ -325,10 +326,9 @@ export const reviewPr = async (deps: FlowDeps, pr: PrRef, opts: ReviewOptions): 
   const diff = await prDiff(deps, pr, root, sha);
   if (diff.code !== 0) throw new GateRefusal(`REVIEW_REFUSED cannot read the diff of ${pr.id}: ${why(diff)}`);
   await still("after reading the diff");
-  // always another family, --model too
-  const own = opts.lane?.model ?? deps.config.defaultModel;
-  const candidates = reviewers(own, opts.model ? [opts.model] : deps.config.reviewers.models);
-  if (!candidates.length) throw new GateRefusal(opts.model ? `REVIEW_REFUSED --model ${opts.model} is of the lane's own family (${familyOf(own)}); pick another family` : `REVIEW_REFUSED no reviewer in reviewers.models is of another family than ${own} (${familyOf(own)})`);
+  const own = runningModel(deps.config, opts.lane);
+  const candidates = own ? reviewers(own, opts.model ? [opts.model] : deps.config.reviewers.models) : []; // always another family, --model too; an unknown family is never guessed
+  if (!candidates.length) throw new GateRefusal(!own ? `REVIEW_REFUSED lane model unknown: ${pr.id} has no lane model chosen (--model), none in its session log, no defaultModel and no lead model recorded, so no reviewer of another family can be picked; launch the lane with --model or set defaultModel` : opts.model ? `REVIEW_REFUSED --model ${opts.model} is of the lane's own family (${familyOf(own)}); pick another family` : `REVIEW_REFUSED no reviewer in reviewers.models is of another family than ${own} (${familyOf(own)})`);
   const dir = join(deps.config.stateDir, "receipts", "reviews");
   mkdirSync(dir, { recursive: true });
   const diffFile = join(dir, `${stem(pr)}@${sha}.diff`);

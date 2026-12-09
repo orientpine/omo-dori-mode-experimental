@@ -144,7 +144,7 @@ $cfg = Join-Path $DoriHome "config.json"
 if (-not (Test-Path $cfg)) {
   $c = Get-Content -Raw (Join-Path $src "skills\dori-mode\references\config.example.json") | ConvertFrom-Json
   $c | Add-Member -Force NoteProperty backend "herdr"
-  $c | Add-Member -Force NoteProperty agentCommand @("omo", "--model", "{model}", "{prompt}")
+  $c | Add-Member -Force NoteProperty agentCommand @("omo", "{prompt}")
   $c | ConvertTo-Json -Depth 20 | Set-Content -Encoding UTF8 $cfg
 }
 $help = Native "pwsh" @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $launcher)

@@ -8,7 +8,7 @@ import { agentPath, herdrAgentArgv } from "./aoe.ts";
 import { agentLine, herdrAgentPid, herdrRead, herdrSessions, herdrShellPid, HerdrShellError, paneRef, paneRuntime, requireHerdrPwsh } from "./herdr.ts";
 import { reasonOf } from "./runtime/herdr/exec.ts";
 import type { Clock, Runner } from "./run.ts";
-import { splitModel } from "./model-ref.ts";
+import { ModelTemplateError, splitModel } from "./model-ref.ts";
 import { agentArgv, argvSessionId, descendants, ENV_FILE, flagValue, hasSessionSelector, launchSessionId, type Proc, procEnv, procTable, resolveSession, sessionDirFor } from "./session-id.ts";
 
 // A herdr server that stops ends every agent in its panes and gives back the same pane ids with fresh shells (herdr 0.9.5,
@@ -170,6 +170,8 @@ export const UNIX_CLEAR = "clear 2>/dev/null || printf '\\033[H\\033[2J\\033[3J'
 // hc:t3m, e7-e2e-plan-exec hc:t17, 2026-12-02): the lane's record is used only then. A row, where there is one, is the
 // agent's own last word (a /new, /resume, sync or adopt since leaves the record older or thinner), so it wins as before:
 // every rule that let the record override a row brought back an older conversation somewhere (reviews 2-4 of #547).
+// lane.model is the lane's model only when it was chosen (dori launch --model; lane-model.ts laneModel): a recorded model
+// alone is not put back, so with none chosen and no defaultModel the agent starts with no --model / --thinking.
 export const reviveHerdr = async (run: Runner, clock: Clock, config: Pick<DoriConfig, "stateDir" | "sessionsDir" | "agentCommand" | "defaultModel">, pane: string, prompt: string, type: (pane: string, text: string) => Promise<boolean>, platform: NodeJS.Platform = process.platform, lane?: Pick<HerdrSessionRecord, "session" | "cwd" | "model">): Promise<string> => {
   const rec: Pick<HerdrSessionRecord, "session" | "cwd" | "model" | "log"> | undefined = readHerdrSessions(config.stateDir)[pane] ?? lane;
   if (!rec || !argvSessionId(["--session-id", rec.session])) return `REVIVE_FAIL ${pane}: no omo session recorded for this pane (${file(config.stateDir)})`;
@@ -199,14 +201,22 @@ export const reviveHerdr = async (run: Runner, clock: Clock, config: Pick<DoriCo
       if (error instanceof HerdrShellError) return `REVIVE_FAIL ${pane}: ${error.message}`;
       throw error;
     }
-    // the configured agentCommand with its own options (a --session-dir included), the recorded session, and the model and
-    // thinking the session ran last (its log, read now: a /thinking after the last record counts), else the recorded model.
-    // The level goes in as its own --thinking (aoe.ts herdrAgentArgv: omo can start at another level than a :suffix says).
+    // the configured agentCommand with its own options (a --session-dir included), the recorded session, and, only when a
+    // model was chosen (the lane's --model, a configured defaultModel), the model and thinking the session ran last (its
+    // log, read now: a /thinking after the last record counts), else the recorded one, else the chosen one. The level goes
+    // in as its own --thinking (aoe.ts herdrAgentArgv: omo can start at another level than a :suffix says).
     if (hasSessionSelector(config.agentCommand.slice(1))) return `REVIVE_FAIL ${pane}: agentCommand picks its session itself (${config.agentCommand.join(" ")}); revive needs one without a session selector`;
     const tool = config.agentCommand[0] ?? "omo";
     const log = rec.log && existsSync(rec.log) ? rec.log : argvSessionLog(config.agentCommand, config.sessionsDir, rec.cwd, rec.session);
-    const { base, thinking } = splitModel((log ? sessionModel(log) : undefined) || rec.model || config.defaultModel);
-    const argv = herdrAgentArgv(config.agentCommand, base, thinking, rec.session);
+    const chosen = lane?.model || config.defaultModel;
+    const { base, thinking } = chosen ? splitModel((log ? sessionModel(log) : undefined) || rec.model || chosen) : { base: undefined, thinking: undefined };
+    let argv: string[];
+    try {
+      argv = herdrAgentArgv(config.agentCommand, base, thinking, rec.session);
+    } catch (error) {
+      if (error instanceof ModelTemplateError) return `REVIVE_FAIL ${pane}: ${error.message}`;
+      throw error;
+    }
     // the screen is cleared first, so a ❯ the ended agent left there is gone before the new one draws
     const clear = process.platform === "win32" ? "Clear-Host; " : UNIX_CLEAR;
     const failed = await paneRuntime(run, pane).start(paneRef(pane), `${clear}${agentLine(argv, { ...selectedHome, PATH: agentPath(tool) })}`).then(() => undefined, (e: unknown) => reasonOf(e));

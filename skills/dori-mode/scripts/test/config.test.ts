@@ -63,7 +63,8 @@ test("a missing config file falls back to defaults and DORI_STATE_DIR wins over 
   process.env["DORI_STATE_DIR"] = state.dir;
   const c = await loadConfig("/nonexistent/config.json", "/home/ana");
   expect(c.stateDir).toBe(state.dir);
-  expect(c.agentCommand).toEqual(["omo", "--model", "{model}", "{prompt}"]);
+  expect(c.agentCommand).toEqual(["omo", "{prompt}"]);
+  expect(c.defaultModel).toBeUndefined();
 });
 
 test("the discord-aoe setup's config loads as the aoe backend with built-in thread hooks, and unset Discord words keep their defaults", async () => {

@@ -25,11 +25,11 @@ test("dori revive <lane key> opens a lane whose hc terminal is gone in a new ter
   // Given: the open lane's terminal hc:t27 is gone from the core
   const { fake, deps } = reviveRig(state.dir);
   const d = deps(T0);
-  await d.registry.write(laneOf(state.dir));
+  await d.registry.write({ ...laneOf(state.dir), modelPinned: true });
   const before = await d.registry.read("h3-charsheet");
   // When
   const line = await reviveTarget(d, "h3-charsheet", "");
-  // Then: a new labelled terminal in the lane's cwd runs omo on the recorded session and model, and nothing else is typed
+  // Then: a new labelled terminal in the lane's cwd runs omo on the recorded session and its chosen (--model) model, and nothing else is typed
   expect(line).toBe(`REVIVE_OK h3-charsheet hc:t1 session ${SESSION} (pane hc:t27 was gone)`);
   const created = fake.calls.find((c) => c[0] === "run") ?? [];
   expect(created).toContain("dori.lane=h3-charsheet");

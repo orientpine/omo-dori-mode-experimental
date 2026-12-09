@@ -9,13 +9,15 @@ import { type LaunchInput, LaunchError } from "./launch-types.ts";
 import { footer } from "./launch-footer.ts";
 import { intentFields } from "./launch-state.ts";
 import { withoutLessons, repoLessons } from "./launch-context.ts";
-import { leadModel } from "./lane-model.ts";
+import { laneModel } from "./lane-model.ts";
 
-const draftLane = (deps: FlowDeps, input: LaunchInput): Lane => ({
+// only a chosen model is recorded; modelPinned marks one chosen with --model, so a revive starts it again
+const draftLane = (deps: FlowDeps, input: LaunchInput, model = laneModel(deps.config, {}, input.model)): Lane => ({
   ...(input.noThread?.trim() ? { noThread: input.noThread.trim() } : {}),
   ...(input.whyNew?.trim() ? { whyNew: input.whyNew.trim() } : {}),
   // the brief as an absolute path: the audit and freshness read it from another directory than the lead's
-  key: input.key, title: input.title, thread: input.thread ?? "none", brief: resolve(input.brief), done: input.done, cwd: input.cwd ?? deps.config.defaultCwd, model: input.model ?? leadModel(deps.config) ?? deps.config.defaultModel,
+  key: input.key, title: input.title, thread: input.thread ?? "none", brief: resolve(input.brief), done: input.done, cwd: input.cwd ?? deps.config.defaultCwd,
+  ...(model ? { model } : {}),
   ...(input.model ? { modelPinned: true } : {}),
   ...(input.tags?.length ? { tags: input.tags } : {}), ...intentFields(input), openedAt: iso(deps.clock),
   ...(input.budget && Object.keys(input.budget).length ? { budget: input.budget } : {}), ...(input.activityPaths?.length ? { activityPaths: input.activityPaths } : {}),

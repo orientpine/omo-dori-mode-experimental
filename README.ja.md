@@ -64,7 +64,7 @@ Dori はあなたの話し方に合わせます。短く、くだけた調子で
 | `laneWorkspace` | 新しいレーンのタブを開く herdr workspace。aoe では使いません |
 | `ignorePanes`, `workspaces` | 監視から除外する pane と workspace のフィルター。aoe では tmux セッション名とプロファイル名を使い、`workspaces` は空でも構いません |
 | `defaultCwd` | レーンが始まるディレクトリで、レーンが worktree を作るリポジトリ |
-| `agentCommand` | エージェントの起動コマンド。`{model}` と `{prompt}` を含む argv のリスト |
+| `agentCommand` | エージェントの起動コマンド。`{prompt}` を含む argv のリスト。モデルを選ばない限り（`dori launch --model` か `defaultModel`）モデルは付けず、omo 自身の設定がモデルと thinking を決める |
 | `hooks.threadReply`, `hooks.threadDone` | メッセンジャー CLI を `{thread}` と `{text}` を含む argv のリストで。レーンのクローズでまとめの投稿と完了表示に使います。 |
 | `discord.statusStyle` | Discord の状態マークを `"words"`(既定)または `"emoji"` に設定 |
 | `discord.autoUnEye` | `true`(既定)ならボットがそのチャンネルやスレッドに書き込んだとき、`dori inbound discord` が所有者のそれ以前のメッセージから目のリアクションを外す。`false` なら残す |
@@ -80,7 +80,7 @@ Dori はあなたの話し方に合わせます。短く、くだけた調子で
 {
   "backend": "aoe",
   "leadPane": "aoe_Dori_0a1b2c3d",
-  "agentCommand": ["omo", "--model", "{model}", "{prompt}"],
+  "agentCommand": ["omo", "{prompt}"],
   "workspaces": [],
   "discord": { "statusStyle": "emoji" }
 }

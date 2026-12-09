@@ -33,8 +33,8 @@ export const defaultConfig = (home = homedir()): DoriConfig => ({
   ignorePanes: [],
   leadPane: "",
   defaultCwd: home,
-  agentCommand: ["omo", "--model", "{model}", "{prompt}"],
-  defaultModel: "anthropic/claude-opus-5-5",
+  // no --model and no defaultModel: omo's own settings pick a lane's model and thinking (lane-model.ts laneModel)
+  agentCommand: ["omo", "{prompt}"],
   launchKeywords: "ulw set goal and work",
   startupWaitSeconds: 180,
   launchEnv: {},

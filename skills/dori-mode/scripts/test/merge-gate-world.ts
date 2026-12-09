@@ -77,7 +77,7 @@ export const deps = (w: Gh, repos: Record<string, string> = {}, identities: Reco
   const state = mkdtempSync(join(tmpdir(), "merge-gate-"));
   dirs.push(state);
   const base = defaultConfig(state);
-  const config = { ...base, stateDir: state, watchLog: join(state, "lanes.log"), explore: { ...base.explore, modelsCommand: [], challengeCommand: ["fake-reviewer", "{model}", "{prompt}"] }, mergeGate: { ...base.mergeGate, repos, identities } };
+  const config = { ...base, defaultModel: "anthropic/claude-opus-5-5", stateDir: state, watchLog: join(state, "lanes.log"), explore: { ...base.explore, modelsCommand: [], challengeCommand: ["fake-reviewer", "{model}", "{prompt}"] }, mergeGate: { ...base.mergeGate, repos, identities } };
   return { run: runner(w), clock: { now: () => Date.parse("2026-11-02T08:00:00Z"), sleep: async () => {} }, registry: new Registry(state), config };
 };
 
