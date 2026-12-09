@@ -1,4 +1,4 @@
-# Vault MIS status (phase 1)
+# Vault MIS status (read-only)
 
 One read request: `portal.mis.status <32-lowercase-hex query reference> <channel/message>`.
 Use the usual `sudo -n -u dori-vault -- /usr/local/bin/vault-request` entry point.
@@ -6,7 +6,8 @@ The reference selects **one immutable, root-reviewed private query**; neither a 
 document identifier nor filters are taken from the command line. The two-argument ABI
 bundles the proposed box/window or individual-document selector into that reference.
 No lookup yields a body, including if the request text asks for one. No IRIS, login
-refresh, submit, or draft operation is registered.
+refresh, draft save or submit is registered; writes are a later phase with their own
+owner-message basis.
 
 The vault fetches the original unedited human Discord message, checks owner, guild,
 allowed channel, exact per-query instruction and 15-minute freshness. Use unique
@@ -14,79 +15,104 @@ instructions describing the actual document or count window. Never change a quer
 meaning in place. A sealed-config digest binds verification and reading to the same
 policy bytes. No reaction, bot relay or card is accepted by this read adapter.
 Each verified message ID is consumed once in the vault checker's existing locked,
-fsynced replay ledger **before** the read proceeds. A busy keeper, DOWN link or
-unavailable view after that point requires a fresh owner message; never reset the ledger.
+fsynced replay ledger **before** the read proceeds. A busy keeper, DOWN link, sign-in
+screen or unavailable list after that point requires a fresh owner message; never
+reset the ledger.
 
-## Site preparation (private, not part of the release)
+## How a read touches the browser
 
-Provision `/etc/dori-vault/mis-status.json` as root:dori-vault 0640. It contains
-no password or key but names the private site, approved dedicated list target and
-query scopes. Only root can modify it. Without this policy the installed request
-refuses. Do **not** put site data, personal identifiers or real fixtures in the fork.
+Under the keeper's Edge lock (held from the VPN check until the tab is closed), the
+read opens **its own new tab** (`PUT /json/new?about:blank` on the keeper-private
+socket), navigates it to the policy `url`, waits up to 12 s for the configured list
+to report its server total, reads the configured columns and closes that tab
+(`/json/close/<its id>`). It never lists, attaches to, reloads or closes any other
+tab, so the owner's own tabs are untouched. Freshness is this load; no
+auto-refreshing tab is needed.
 
-Policy keys: `guild` (owner guild ID), `url` (exact HTTPS list page), `target`
-(dedicated page target ID; rebind privately after Edge restarts), `dataset`, `stamp`,
-`total` (arrays of property names starting at the Nexacro application), `ownerColumn`,
-`ownerValue`, `idColumn`, `stateColumn`, `dateColumn`, `mapping` (site state string
-to draft/pending/in_progress/completed/returned/withdrawn), `queries` (map keyed
-by random references). For `kind:"document"`, set `key` to the exact request ID
-and `owner_text` to the expected owner instruction. For `kind:"count"`, use `status`
-and inclusive `from`/`to` ISO business dates instead of `key`. Counts apply to the
-configured list only; describe its scope and dates in `owner_text`.
-
-Bind only to a **complete, unfiltered owner list for the approved scope**.
-`total` must be the independent server-reported total for that scope, not the
-rendered page length; `stamp` must be the authoritative last successful refresh
-(ISO timestamp with zone), not a clock or file mtime. The request reads an
-already-open dedicated target, never the owner's active page by default.
-The site must **auto-refresh** the dedicated list often enough (less than 60s,
-with margin for collection and clock drift); the reader never refreshes it.
-It accepts a page timestamp at most 5s ahead of the vault clock and rejects
-snapshots older than 60s, wrong target/URL, unknown states,
-incomplete lists, duplicate/missing document matches and dates outside the schema.
-No navigation, hidden form activation, refresh button, page mutation or login.
-If the installed site cannot supply these metadata, keep the query unavailable;
-the fake feed is **not** evidence the real site implements this binding.
+The read never types, clicks or submits. These end the read with the fixed code
+`owner_auth_required` and close the tab: a redirect away from the exact list URL, a
+password field, any JavaScript dialog (session-expired or sign-in prompt) and an HTTP
+401/407 on the page. Signing in stays the owner's or the keeper's job; the keeper's
+STOP rule is unchanged. A list whose row count does not equal its server total
+within the wait is `unavailable`.
 
 Returns only `{status,date}` (status and row business date) or `{count,date}`
 (observation date UTC), never a row, person, document ID, owner message, helper
-error text or browser session. Fixed failure codes return nonzero. After installation
-the first operator check should select the owner's specified external-activity
-application in private; do not paste the real ID/result into the PR.
+error text or browser session. Failures print `{"error": "keeper_busy" |
+"vpn_unavailable" | "owner_auth_required" | "unavailable"}` and exit nonzero.
 
-## Owner root transaction (new fragment, no automatic restart)
+## Site policy (private, not part of the release)
 
-1. Parent verifies the reviewed commit and stages **private copies** of
-   `root-vault-mis-status-v1.py`, `mis-request.json`, `mis-owner-read` from this
-   folder and `keep.ts`, `vault-edge.ts`, `mis-status.ts` from
-   `skills/dori-mode/setups/moodori-vpn-keep` in a fresh root:root 0700 direct
-   child of `/root`. Check each staged SHA-256 against the reviewed release
-   before executing anything; never run from the shared checkout.
-   The installer independently checks the bytes of all five payloads against
-   embedded SHA-256 pins before creating a backup or publishing any file.
-2. Requires #605 keeper contents, the pinned card verifier, Linux systemd,
-   `/usr/bin/flock`, existing vault UID 994/home 0700 and Bun with Unix HTTP/WS
-   support. Verify pinned keeper ExecStart/tree, SSH configuration (no additional
-   forwarding), private state directory, and no broader sudo rule or alternate
-   owner-PC tunnel. The parent drains the old keeper using its approved maintenance
-   procedure and **stops** the unit; do not kill a mid-submit round or clear a
-   STOP marker. This fragment refuses a running unit or residual local TCP listener.
-   `apply()` requires `/var/lib/dori-vault/state/vpn-keep` to exist, be owned by
-   the vault UID and have mode 0700; it does not repair ownership or permissions.
-3. In the private stage run `/usr/bin/python3 -I ./root-vault-mis-status-v1.py --install`.
-   The fragment updates the keeper and adds only the new helper/definition,
-   preserving existing names. It neither provisions credentials nor starts
-   the keeper nor contacts any external service. Parent resumes it after its other
-   checks. No new Windows scheduled task. The private keeper and read request use
-   the same flock and Unix SSH forward inside the 0700 hierarchy (no host TCP
-   CDP listener). Keeper STOP/backoff/round state survives across ticks.
-   A held lock defers the tick. An unusable lock emits `VPN_KEEP_LOCK_UNAVAILABLE`,
-   shuts down the tunnel and exits nonzero; do not resume without restoring the
-   private directory/lock. No unlocked fallback. Only a verified healthy tick
-   within the keep schedule publishes readiness; reads recheck the schedule.
-4. Rollback under the same drained/stopped precondition: remove the single new
-   allowlist entry first; compare the installed payloads with the staged hashes;
-   restore `keep.ts` from private `before-mis-status/keep.ts` and remove only
-   this release's three new helpers. Preserve unrelated config changes and all
-   pause/approval state. Do not restart a shared-TCP keeper without reviewing
-   the old exposure boundary. Never undo or restart someone else's transaction.
+`/etc/dori-vault/mis-status.json`, root:dori-vault 0640. It contains no password or
+key. Keys: `guild` (owner guild ID), `url` (exact HTTPS list URL as the address bar
+shows it after loading), `dataset` and `total` (arrays of property names from the
+Nexacro application to the list dataset and to its server-reported total),
+`ownerColumn`, `ownerValue`, `idColumn`, `stateColumn`, `dateColumn`, `mapping`
+(site state label to draft/pending/in_progress/completed/returned/withdrawn),
+`queries` (map keyed by random references). For `kind:"document"`, set `key` to the
+exact request ID and `owner_text` to the expected owner instruction. For
+`kind:"count"`, use `status` and inclusive `from`/`to` ISO business dates instead of
+`key`. Counts apply to the configured list only; describe its scope and dates in
+`owner_text`. Phase 1's `target` and `stamp` keys are gone.
+
+Bind only to a **complete, unfiltered owner list for the approved scope**. `total`
+must be the independent server-reported total, not the rendered page length, and
+should be unset until the list has loaded. Do **not** put site data, personal
+identifiers or real fixtures in the fork.
+
+### Structure probe (root/vault only)
+
+`mis-status.ts --probe <url>` runs only as the vault UID (the request allowlist admits
+only a 32-hex reference first, so a lane cannot reach it). Under the same lock it
+opens its own tab, loads the URL with the same sign-in refusal, and prints only:
+dataset property paths with row counts; column IDs with declared type and size and
+the **type and length** of the first row's value; grid-to-dataset bindings; paths of
+integer properties that equal a dataset's row count (`rows_of`, never the value).
+Property names that are not identifiers or contain five or more digits are dropped,
+and the output is rebuilt outside the page from those shapes only. No cell value,
+name, document ID or URL is printed.
+
+## Owner root line
+
+The installer `root-vault-mis-status-v2.py` does everything in one line: install,
+restart the keeper, probe (output saved root-only 0600 as `mis-probe.json` in the
+private stage) and write the policy after the owner picks the dataset, total and
+four columns from the printed column map, types his own owner-column value (not
+echoed) and the state labels, and confirms with `y`. Existing `guild` and `queries`
+are kept. Run it on a weekday inside the keep window while the VPN is up; otherwise
+it stops after installing and prints the `--probe` line to run later.
+
+```sh
+sudo bash -c 'set -e; c=<merged commit>; g="git -c safe.directory=* -C /home/oriclaw/.dori/src"; d=$(mktemp -d /root/mis-v2.XXXXXX); cd "$d"; for f in setups/vault-request/{root-vault-mis-status-v2.py,mis-request.json,mis-owner-read} skills/dori-mode/setups/moodori-vpn-keep/{keep.ts,vault-edge.ts,mis-status.ts}; do $g show "$c:$f" > "${f##*/}"; done; $g show "$c:setups/vault-request/mis-status-v2.sha256" | sha256sum -c; echo "<installer sha256>  root-vault-mis-status-v2.py" | sha256sum -c; /usr/bin/python3 -I ./root-vault-mis-status-v2.py --install --url "<exact MIS list URL>"'
+```
+
+What it checks and does, in order:
+
+1. Root, a fresh 0700 stage under `/root`, vault UID 994 with home 0700, and the
+   staged payloads against the SHA-256 pins embedded in the installer (all before any
+   change). The installed keeper must be a known pin (#597 or #605), the card checker
+   pinned, `portal.mis.status` not yet registered and none of the new helpers present.
+2. Drain: refuses if the keeper's `pauseFile` exists (a STOP is never cleared). Writes
+   its own marker there, waits two intervals, and requires the running keeper's last
+   journal event to be idle (`VPN_KEEP_ON`, `RELOGIN OK`, `UP after`, `GIVEUP after`).
+3. Snapshot `keep.ts` and the request config to `before-mis-status/` in the stage,
+   publish `keep.ts`, `vault-edge.ts`, `mis-status.ts`, `mis-owner-read`, then add the
+   request, preserving every existing name.
+4. Restart the unit; require a new invocation logging `VPN_KEEP_ON` with no `ERR`,
+   `STOP` or lock failure, and no TCP listener left on the old CDP port. On failure it
+   restores the snapshot and restarts the previous keeper. The marker is removed only
+   if it is still ours.
+5. Wait up to 3 minutes for the keeper's readiness permit, run the probe as the vault
+   user, save it, then run the policy writer.
+
+Re-run the probe and policy writer alone (pins of the installed files are checked):
+`/usr/bin/python3 -I ./root-vault-mis-status-v2.py --probe --url "<exact MIS list URL>"`
+from the same stage. After installation the first operator check should select the
+owner's specified external-activity application in private; do not paste the real
+ID/result into the PR.
+
+Rollback (keeper drained the same way): restore `before-mis-status/requests.json` and
+`before-mis-status/keep.ts`, remove `vault-edge.ts`, `mis-status.ts` and
+`mis-owner-read`, restart the unit, and delete `/etc/dori-vault/mis-status.json` if the
+read should stop entirely. Preserve unrelated config changes and all pause/approval
+state; never undo or restart someone else's transaction.

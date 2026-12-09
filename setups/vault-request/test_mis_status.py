@@ -12,7 +12,13 @@ from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
 OWNER = runpy.run_path(str(HERE / "mis-owner-read"))
-INSTALL = runpy.run_path(str(HERE / "root-vault-mis-status-v1.py"))
+INSTALL = runpy.run_path(str(HERE / "root-vault-mis-status-v2.py"))
+PROBE = {
+    "datasets": [{"path": ["mainframe", "form", "ds_list"], "rows": 2, "columns": [
+        {"id": c, "type": "STRING", "size": 32, "first": {"t": "string", "len": 8}} for c in ("OWNER", "DOC", "STAT", "DAY")]}],
+    "grids": [{"path": ["mainframe", "form", "grid"], "binds": "ds_list"}],
+    "totals": [{"path": ["mainframe", "form", "cnt"], "rows_of": [0]}],
+}
 
 
 class MisStatus(unittest.TestCase):
@@ -88,7 +94,7 @@ class MisStatus(unittest.TestCase):
             with self.assertRaises(ValueError):
                 apply(root, stage, os.geteuid(), os.geteuid())
             self.assertEqual(json.loads(cfg.read_text()), existing)
-            with patch.dict(apply.__globals__, OLD_KEEP=hashlib.sha256(old).hexdigest()):
+            with patch.dict(apply.__globals__, OLD_KEEPS={hashlib.sha256(old).hexdigest()}):
                 def install():
                     apply(root, stage, os.geteuid(), os.geteuid())
 
@@ -121,3 +127,36 @@ class MisStatus(unittest.TestCase):
             self.assertEqual((stage / "before-mis-status/keep.ts").read_bytes(), old)
             self.assertEqual((keep / "keep.ts").read_bytes(), (src / "keep.ts").read_bytes())
             self.assertEqual((lib / "mis-owner-read").stat().st_mode & 0o777, 0o755)
+            INSTALL["undo"](root, stage)
+            self.assertEqual(json.loads(cfg.read_text()), existing)
+            self.assertEqual((keep / "keep.ts").read_bytes(), old)
+            self.assertEqual(sorted(p.name for p in keep.iterdir()), ["keep.ts"])
+            self.assertFalse((lib / "mis-owner-read").exists())
+
+    def test_policy_is_written_only_from_confirmed_probe_columns(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "mis-status.json"
+            target.write_text(json.dumps({"guild": "1" * 18, "target": "old", "stamp": ["x"], "queries": {"a" * 32: {"kind": "count"}}}))
+            shown = []
+
+            def run(answers, owner="self-value"):
+                replies = iter(answers)
+                return INSTALL["write_policy"](PROBE, "https://example.invalid/list", target, lambda _: next(replies),
+                                               lambda _: owner, shown.append, os.getgid())
+
+            before = target.read_bytes()
+            self.assertFalse(run(["0", "0", "OWNER", "DOC", "STAT", "DAY", "done", "completed", "", "n"]))
+            self.assertEqual(target.read_bytes(), before)
+            with self.assertRaises(ValueError):
+                run(["0", "0", "OWNER", "NOPE"])
+            with self.assertRaises(ValueError):
+                run(["0", "0", "OWNER", "DOC", "STAT", "DAY", "done", "approved"])
+            self.assertEqual(target.read_bytes(), before)
+            self.assertTrue(run(["0", "0", "OWNER", "DOC", "STAT", "DAY", "done", "completed", "", "y"]))
+            self.assertEqual(target.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(json.loads(target.read_text()), {
+                "guild": "1" * 18, "url": "https://example.invalid/list", "dataset": ["mainframe", "form", "ds_list"],
+                "total": ["mainframe", "form", "cnt"], "ownerColumn": "OWNER", "idColumn": "DOC", "stateColumn": "STAT",
+                "dateColumn": "DAY", "ownerValue": "self-value", "mapping": {"done": "completed"},
+                "queries": {"a" * 32: {"kind": "count"}}})
+            self.assertFalse(any("self-value" in line for line in shown))
