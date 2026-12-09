@@ -1326,6 +1326,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_gateway_session_identifies_and_records_each_tap(self):
         # A fake Discord gateway: HELLO, then READY and one INTERACTION_CREATE after the gate identifies.
         identified = asyncio.get_running_loop().create_future()
+        self.open_card(CARD)
 
         def frame(event):
             data = json.dumps(event).encode()
@@ -1341,13 +1342,15 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             identified.set_result(json.loads(payload))
             writer.write(frame({"op": 0, "s": 1, "t": "READY", "d": {}}) + frame({"op": 0, "s": 2, "t": "INTERACTION_CREATE", "d": {
                 "id": "777", "type": 3, "channel_id": "20", "member": {"user": {"id": "1"}},
-                "message": {"id": "3010", "author": {"id": "7", "bot": True}}, "data": {"custom_id": "q:Q13:0", "component_type": 2}}}))
+                "guild_id": "10", "application_id": "7", "token": "fixture-token",
+                "message": self.card_answers[CARD], "data": {"custom_id": "q:Q13:0", "component_type": 2}}}))
             await writer.drain()
             with contextlib.suppress(asyncio.IncompleteReadError, ConnectionError):
                 await reader.read()
         server = await asyncio.start_server(gateway, "127.0.0.1", 0)
         self.addCleanup(server.close)
         config = json.loads(json.dumps(self.config))
+        config["owner_proof"]["intake_picks"] = True
         config["owner_proof"]["gateway_url"] = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/?v=10&encoding=json"
         config["listen"] = dict(connect=0, google=0, discord=0)
         service = gate.Gate(config)
@@ -1359,9 +1362,14 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         hello = await asyncio.wait_for(identified, 5)
         self.assertEqual((hello["op"], hello["d"]["token"], hello["d"]["intents"]), (2, "MTIz.fake.fake", 0))
         await asyncio.wait_for(seen.wait(), 5)
-        self.assertEqual({k: v for k, v in service.taps["777"].items() if k != "at"},
-                         {"user": "1", "kind": 3, "component": 2, "custom_id": "q:Q13:0", "message": "3010",
-                          "channel": "20", "author": "7", "parts": []})
+        self.assertEqual({k: v for k, v in service.taps["777"].items() if k not in ("at", "callback_token")},
+                         {"user": "1", "kind": 3, "component": 2, "custom_id": "q:Q13:0", "message": CARD,
+                          "channel": "20", "author": "7", "parts": self.card_answers[CARD]["components"][0]["components"]})
+        self.callback_status = 204
+        self.ports["discord"] = service.servers["discord"].sockets[0].getsockname()[1]
+        self.assertEqual((await self.request("POST", "/_gate/fork-picks/777", raw=b"", port="discord", proof=False))[0], 204)
+        # A different gate instance reading only the private durable state accepts the basis.
+        self.assertEqual((await self.request(origin=f"20/{CARD}"))[0], 200)
 
     async def test_calendar_notifications_are_disabled(self):
         status, _ = await self.request(path="/www.googleapis.com/calendar/v3/calendars/primary/events?sendUpdates=all&sendNotifications=true")

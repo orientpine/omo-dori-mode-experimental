@@ -193,6 +193,13 @@ fail (the owner sees Discord's interaction failure) and his typed messages keep 
 false` turns card answers off (no session, no card proof). `GATE_GATEWAY_READY` / `GATE_GATEWAY_DOWN <error>` log the
 session.
 
+With `owner_proof.intake_picks: true`, an allowed client may send an empty `POST /_gate/fork-picks/<interaction-id>`
+to the Discord listener. This only wakes the verifier. The gate must independently receive the owner's numbered pick
+on its own application's card in `owner_guild`; it takes the visible option, coordinates and callback token from that
+Gateway dispatch. It sends the type-7 update itself and records a receipt only on Discord HTTP 204. No token, card
+text, actor, or answer file is accepted from intake. Failure or a missed dispatch leaves no basis. Both sessions must
+use the same Discord application. Native cards, typed/modal replies and non-owner interactions do not use this route.
+
 Every other Discord write carrying a button answer (`-# <button word> ·` beside `→`: a message, an edit, a webhook, a
 callback that posts) is refused `card-answer-forged`, since the node (cytoplasm's owner_origin) reads card text, not
 the gate's receipts. So that check sees what Discord gets, every Discord write with a body is read strictly and goes
