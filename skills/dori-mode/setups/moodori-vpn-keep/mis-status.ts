@@ -40,7 +40,7 @@ const ident = /^[A-Za-z_]\w{0,63}$/;
 const propPath = (path: unknown): path is string[] => Array.isArray(path) && path.length > 0 && path.length <= 24
   && path.every(k => typeof k === "string" && ident.test(k) && !["__proto__", "prototype", "constructor"].includes(k));
 // Read-only: a function whose name suggests a write is never called.
-const WRITES = /save|submit|insert|update|delete|remove|approv|confirm|send|exec|regist|cancel|upload|print/i;
+const WRITES = /save|submit|insert|update|delete|remove|approv|confirm|send|exec|regist|cancel|upload|print|del|upd|ins|mod|aprv|appr|reqst|sign|apply/i;
 const safeCall = (path: unknown): path is string[] => propPath(path) && !WRITES.test(path[path.length - 1]!);
 // The probes offer only these names; the policy is held to the same lists (the
 // serialized page functions repeat them because they cannot import).
@@ -182,7 +182,7 @@ function structure() {
 function menuTree() {
   const g = globalThis as unknown as { nexacro: { getApplication(): object } };
   const name = /^[A-Za-z_]\w{0,63}$/;
-  const writes = /save|submit|insert|update|delete|remove|approv|confirm|send|exec|regist|cancel|upload|print/i;
+  const writes = /save|submit|insert|update|delete|remove|approv|confirm|send|exec|regist|cancel|upload|print|del|upd|ins|mod|aprv|appr|reqst|sign|apply/i;
   type Ds = { getRowCount(): number; getColCount(): number; getColID(i: number): unknown; getColumn(r: number, c: string): unknown };
   const menus: { path: string[]; rows: { id: string; label: string; form: string }[] }[] = [];
   const calls: string[][] = [];
@@ -503,6 +503,19 @@ function validSite(site: Site) {
 
 // A read that cannot finish before its end time does not open a tab at all.
 const begin = (o: Load) => { if (o.end - Date.now() < 2000) fail(); };
+// The probes stop scanning this long before the end and return what they found,
+// so an app without a recognisable menu table or an empty list still gets an answer.
+const SCAN_RESERVE_MS = 3000;
+
+// Probe only: calls the opened form's search once it exists (the form loads after
+// the navigation call), clipped to the scan end.
+async function searchWhenReady(tab: Tab, path: string[], o: Load) {
+  for (const end = o.end - SCAN_RESERVE_MS; ;) {
+    if (await evaluate(tab, `(${invoke.toString()})(${JSON.stringify(path)},null)`) === true) return;
+    if (Date.now() > end) fail();
+    await o.sleep(250);
+  }
+}
 
 export async function listRead(site: Site, q: Query, sock: string, o: Load): Promise<Answer> {
   if (!validSite(site) || !["document", "count"].includes(q.kind) || !q.owner_text
@@ -525,7 +538,7 @@ export async function menuTreeRead(url: string, sock: string, o: Load): Promise<
   return ownTab(sock, o.end, async tab => {
     await load(tab, url, stateCheck({ url }), o);
     // The menu table is filled by the app after start-up: keep looking until it is.
-    for (const end = o.end; ;) {
+    for (const end = o.end - SCAN_RESERVE_MS; ;) {
       const t = cleanMenuTree(await evaluate(tab, `(${menuTree.toString()})()`));
       if (t.menus.length || Date.now() > end) return t;
       await o.sleep(250);
@@ -538,8 +551,9 @@ export async function probeRead(url: string, sock: string, o: Load, menu?: Menu)
   begin(o);
   return ownTab(sock, o.end, async tab => {
     await openList(tab, url, undefined, menu, o);
+    if (menu?.search) await searchWhenReady(tab, menu.search, o);
     // Forms load after the application: keep looking until a list has rows.
-    for (const end = o.end; ;) {
+    for (const end = o.end - SCAN_RESERVE_MS; ;) {
       const p = cleanProbe(await evaluate(tab, `(${structure.toString()})()`));
       if (p.datasets.some(d => d.rows > 0) || Date.now() > end) return p;
       await o.sleep(250);
@@ -565,11 +579,12 @@ if (import.meta.main) {
     // `--probe` and `--menu-tree` are reachable only by root/vault directly: the
     // vault-request allowlist admits only a 32-hex reference in the first position.
     const probe = first === "--probe", tree = first === "--menu-tree";
-    if (process.geteuid?.() !== 994 || !first || !second || extra.length !== (probe && extra.length === 2 ? 2 : 0)) fail();
+    if (process.geteuid?.() !== 994 || !first || !second || extra.length !== (probe && [2, 3].includes(extra.length) ? extra.length : 0)) fail();
     if (!probe && !tree && (!/^[a-f0-9]{32}$/.test(first!) || !/^[1-9]\d{16,19}\/[1-9]\d{16,19}$/.test(second!))) fail();
     let read: () => Promise<unknown>;
     if (tree) read = () => menuTreeRead(second!, socketPath, budget);
-    else if (probe) read = () => probeRead(second!, socketPath, budget, extra.length ? { call: extra[0]!.split("."), arg: extra[1]! } : undefined);
+    else if (probe) read = () => probeRead(second!, socketPath, budget, extra.length
+      ? { call: extra[0]!.split("."), arg: extra[1]!, ...(extra[2] ? { search: extra[2].split(".") } : {}) } : undefined);
     else {
       const profile = readFileSync("/etc/dori-vault/mis-status.json");
       const digest = createHash("sha256").update(profile).digest("hex");

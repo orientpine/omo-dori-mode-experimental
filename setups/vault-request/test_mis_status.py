@@ -252,7 +252,7 @@ class MisStatus(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "menu not confirmed"):
             run(["ext", "0", "0", "n"])
         self.assertIsNone(INSTALL["choose_menu"]({"menus": [], "calls": []}, None, lambda _: None))
-        for bad in (["", "-1"], ["", "2"], ["", "x"], ["", "0", "-1"], ["", "0", "9"]):
+        for bad in (["", "-1"], ["", "2"], ["", "x"], ["", "\u00b2"], ["", "0", "-1"], ["", "0", "9"]):
             with self.assertRaisesRegex(RuntimeError, "enter a number from 0 to 1"):
                 run(bad)
 
@@ -283,8 +283,21 @@ class MisStatus(unittest.TestCase):
                 "dateColumn": "DAY", "ownerValue": "self-value", "mapping": {"done": "completed"},
                 "queries": {"a" * 32: {"kind": "count"}}})
             self.assertFalse(any("self-value" in line for line in shown))
-            menu = {"call": ["mainframe", "gfn_openMenu"], "arg": "M100"}
-            self.assertTrue(run(["0", "0", "OWNER", "DOC", "STAT", "DAY", "done", "completed", "", "", "y"], menu=menu))
+            menu = {"call": ["mainframe", "gfn_openMenu"], "arg": "M100", "search": ["mainframe", "form", "fn_search"]}
+            self.assertTrue(run(["0", "0", "OWNER", "DOC", "STAT", "DAY", "done", "completed", "", "y"], menu=menu))
             self.assertEqual(json.loads(target.read_text())["menu"], menu)
-            self.assertTrue(run(["0", "0", "OWNER", "DOC", "STAT", "DAY", "done", "completed", "", "0", "y"], menu=menu))
-            self.assertEqual(json.loads(target.read_text())["menu"], {**menu, "search": ["mainframe", "form", "fn_search"]})
+
+    def test_search_is_chosen_before_the_structure_probe(self):
+        menu = {"call": ["mainframe", "gfn_openMenu"], "arg": "M100"}
+
+        def run(answers, probe=PROBE, m=menu):
+            replies = iter(answers)
+            return INSTALL["choose_search"](probe, m, lambda _: next(replies), lambda _: None)
+
+        self.assertEqual(run([""]), menu)
+        self.assertEqual(run(["0"]), {**menu, "search": ["mainframe", "form", "fn_search"]})
+        self.assertEqual(run([], probe={**PROBE, "calls": []}), menu)
+        self.assertIsNone(run([], m=None))
+        for bad in ("1", "-1", "\u00b2"):
+            with self.assertRaisesRegex(RuntimeError, "search call number: enter a number from 0 to 0"):
+                run([bad])

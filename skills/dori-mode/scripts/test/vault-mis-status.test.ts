@@ -41,7 +41,7 @@ const url = "https://example.invalid/list";
 const OWNER_TABS = ["owner-mail", "owner-mis"];
 const SECRET = ["Fiction Person", "DOC2026120700002", "20261201", "done-label"] as const;
 type Scenario = { href?: string; password?: boolean; dialog?: boolean; status?: number; total?: number; loadingPolls?: number; hop?: number; spa?: boolean;
-  late?: "rows" | "empty" | "never"; slow?: number; emptyList?: boolean; mute?: boolean; refill?: boolean };
+  late?: "rows" | "empty" | "never"; slow?: number; emptyList?: boolean; mute?: boolean; refill?: boolean; searchFill?: boolean };
 
 // Fake Edge DevTools on a Unix socket: owner tabs exist, our tab starts blank,
 // navigation and page evaluation run against a fictional Nexacro list.
@@ -77,12 +77,17 @@ function fakeEdge(lock: string, sc: Scenario = {}) {
   const listForm = () => {
     const opened = evals;
     const landed = () => sc.late !== "never" && evals - opened > 3;
-    let current: typeof data = data;
+    // searchFill: the list is empty with total 0 until the form's own search runs.
+    let current: typeof data = sc.searchFill ? empty : data, searched = false;
     return {
       get ds_list() { return !sc.late || (landed() && sc.late === "rows") ? current : empty; },
-      get cnt() { return !sc.late ? rows.length : landed() ? (sc.late === "rows" ? rows.length : 0) : sc.late === "rows" ? 0 : undefined; },
+      get cnt() {
+        if (sc.searchFill) return searched ? rows.length : 0;
+        return !sc.late ? rows.length : landed() ? (sc.late === "rows" ? rows.length : 0) : sc.late === "rows" ? 0 : undefined;
+      },
       fn_search() {
         log.invoked.push("fn_search");
+        searched = true;
         if (sc.refill) for (const f of onloads) f(); else current = { ...data };
       },
       fn_save() { log.invoked.push("fn_save"); },
@@ -93,6 +98,8 @@ function fakeEdge(lock: string, sc: Scenario = {}) {
     frame,
     gfn_openMenu(id: string) { log.invoked.push(`open ${id}`); frame["form"] = listForm(); },
     fn_menuDelete() { log.invoked.push("delete"); },
+    fn_menuDel() { log.invoked.push("del"); },
+    fn_openAprv() { log.invoked.push("aprv"); },
     ds_menu: table([{ MENU_ID: "M100", MENU_NM: "외부활동 신청 목록", MENU_URL: "work::ext_list.xfdl" },
       { MENU_ID: "M200", MENU_NM: "결재함", MENU_URL: "work::appr.xfdl" }, { MENU_ID: "M900", MENU_NM: "폴더", MENU_URL: "" },
       { MENU_ID: "M300", MENU_NM: "공지", MENU_URL: "board::notice.xfdl" }]),
@@ -365,6 +372,50 @@ test.skipIf(process.platform === "win32")("set_formurl takes only a listed form 
   () => mismatched({ call: ["mainframe", "frame", "set_formurl"], arg: "M100" }));
 test.skipIf(process.platform === "win32")("an app open function takes only a listed menu id, not a form path",
   () => mismatched({ call: ["mainframe", "gfn_openMenu"], arg: "work::ext_list.xfdl" }));
+
+test.skipIf(process.platform === "win32")("abbreviated write names (del, aprv) are refused as calls and never offered", async () => {
+  const edge = fakeEdge(lockFile(), { spa: true });
+  try {
+    for (const call of [["mainframe", "fn_menuDel"], ["mainframe", "fn_openAprv"]])
+      await expect(listRead({ ...spaSite, menu: { call, arg: "M100" } }, q, edge.sock, now)).rejects.toThrow("unavailable");
+    expect(edge.log.created).toEqual([]);
+    expect((await menuTreeRead(url, edge.sock, now)).calls).toEqual([["mainframe", "frame", "set_formurl"], ["mainframe", "gfn_openMenu"]]);
+    expect(edge.log.invoked).toEqual([]);
+  } finally { await edge.stop(); }
+});
+
+test.skipIf(process.platform === "win32")("a page without a menu table gets an empty menu tree at the scan end, not a failure", async () => {
+  const edge = fakeEdge(lockFile());
+  try {
+    expect(await menuTreeRead(url, edge.sock, budget(3300))).toEqual({ menus: [], calls: [] });
+    expect(edge.log.closed).toEqual(["own-1"]);
+  } finally { await edge.stop(); }
+});
+
+test.skipIf(process.platform === "win32")("a list that fills only after its search: the probe runs that search, without it the empty structure comes back", async () => {
+  const edge = fakeEdge(lockFile(), { spa: true, searchFill: true });
+  try {
+    const list = ["mainframe", "frame", "form", "ds_list"];
+    const before = await probeRead(url, edge.sock, budget(3300), listMenu);
+    expect(before.datasets.find(d => d.path.join() === list.join())?.rows).toBe(0);
+    expect(before.calls).toEqual([["mainframe", "frame", "form", "fn_search"]]);
+    const after = await probeRead(url, edge.sock, now, { ...listMenu, search: ["mainframe", "frame", "form", "fn_search"] });
+    const i = after.datasets.findIndex(d => d.path.join() === list.join());
+    expect(after.datasets[i]?.rows).toBe(2);
+    expect(after.totals).toContainEqual({ path: ["mainframe", "frame", "form", "cnt"], rows_of: [i] });
+    expect(edge.log.invoked).toEqual(["set_formurl work::ext_list.xfdl", "set_formurl work::ext_list.xfdl", "fn_search"]);
+    expect(edge.log.closed).toEqual(["own-1", "own-2"]);
+  } finally { await edge.stop(); }
+});
+
+test.skipIf(process.platform === "win32")("a list that fills only after its search is read through that search", async () => {
+  const edge = fakeEdge(lockFile(), { spa: true, searchFill: true });
+  try {
+    const menu = { ...listMenu, search: ["mainframe", "frame", "form", "fn_search"] };
+    expect(await listRead({ ...spaSite, menu }, q, edge.sock, now)).toEqual({ status: "completed", date: "2026-12-01" });
+    expect(edge.log.invoked).toEqual(["set_formurl work::ext_list.xfdl", "fn_search"]);
+  } finally { await edge.stop(); }
+});
 
 test("menu-tree output is rebuilt outside the page: control characters, long or non-form values, bad paths and write calls dropped", () => {
   const ok = { id: "M1", label: "list", form: "work::a.xfdl" };

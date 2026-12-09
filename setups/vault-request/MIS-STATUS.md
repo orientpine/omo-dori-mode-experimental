@@ -37,7 +37,8 @@ off), calls that no-argument search function of the opened form before waiting f
 the list's server total. Nothing else is called: no field is typed into, no button is
 pressed, and a `call` or `search` whose function name suggests a write (save, submit,
 insert, update, delete, remove, approve, confirm, send, exec, register, cancel,
-upload, print) is refused before any tab opens. `menu.arg` must also be a menu id or
+upload, print, and the short forms del, upd, ins, mod, aprv, appr, reqst, sign, apply)
+is refused before any tab opens. `menu.arg` must also be a menu id or
 form path that the app's own menu table offers at that moment, paired with the call:
 `set_formurl` only with a listed form path, an app open function only with a listed
 menu id; otherwise nothing is called. Limit: the name check covers only the functions the read calls. A form whose
@@ -109,7 +110,7 @@ identifiers or real fixtures in the fork.
 
 ### Structure probe (root/vault only)
 
-`mis-status.ts --menu-tree <url>` and `mis-status.ts --probe <url> [<call> <arg>]` run
+`mis-status.ts --menu-tree <url>` and `mis-status.ts --probe <url> [<call> <arg> [<search>]]` run
 only as the vault UID (the request allowlist admits only a 32-hex reference first, so
 a lane cannot reach them). Under the same lock each opens its own tab and loads the
 URL with the same sign-in refusal.
@@ -121,12 +122,18 @@ keeping only rows whose form value names a Nexacro form (labels are UI names), a
 dropped). Root picks the list's row and how to open it from this output.
 
 `--probe`, given the chosen `<call>` (dot-joined path) and `<arg>`, first opens that
-form the same way the read will, then prints only:
+form the same way the read will and, given `<search>`, calls that search as soon as
+the opened form has it, then prints only:
 dataset property paths with row counts; column IDs with declared type and size and
 the **type and length** of the first row's value; grid-to-dataset bindings; paths of
 integer properties that equal a dataset's row count (`rows_of`, never the value);
 paths of search-like functions (search/retrieve/inquire/select/query, write-named ones
 dropped) for the optional `menu.search`.
+
+Both probes stop scanning 3 s before the read's end time and return what they found:
+a page without a recognisable menu table gives an empty menu tree (the installer then
+keeps the page itself as the list), and a list that is still empty gives its
+structure with 0 rows.
 Property names that are not identifiers or contain five or more digits are dropped,
 and the output is rebuilt outside the page from those shapes only. No cell value,
 name, document ID or URL is printed.
@@ -137,11 +144,13 @@ The installer `root-vault-mis-status-v2-1.py` (replaces v2, which was never inst
 does everything in one line: install, restart the keeper, run the menu-tree probe
 (saved root-only 0600 as `mis-menu-tree.json`), let the owner filter the menu by label,
 pick the list's row and the opening call and confirm it with `y` (a frame's
-`set_formurl` gets the row's form path, an app open function its menu id), run the
-structure probe on that form (`mis-probe.json`, 0600), then write the policy after the
-owner picks the dataset, total and four columns from the printed column map, types his own owner-column value (not
-echoed), the state labels and optionally a search call (default none), and confirms
-with `y`. Answering nothing at the menu prompt keeps the page itself as the list. Existing `guild` and `queries`
+`set_formurl` gets the row's form path, an app open function its menu id), probe the
+opened form (`mis-probe.json`, 0600) and let the owner pick the search call the list
+needs (empty = none, the default). With a search, the structure probe runs again with
+it (`mis-probe-search.json`), so a list that fills only after its search can be
+configured. Then the installer writes the policy after the owner picks the dataset,
+total and four columns from the printed column map, types his own owner-column value (not
+echoed) and the state labels, and confirms with `y`. Answering nothing at the menu prompt keeps the page itself as the list. Existing `guild` and `queries`
 are kept. Run it on a weekday inside the keep window while the VPN is up; otherwise
 it stops after installing and prints the `--probe` line to run later.
 

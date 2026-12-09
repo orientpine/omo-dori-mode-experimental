@@ -35,7 +35,7 @@ BASE_CHECKER = "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a
 FILES = ("vault-edge.ts", "mis-status.ts", "mis-owner-read", "keep.ts")
 PINS = {
     "vault-edge.ts": "6becb6c18e14a4f8593f674443f28894484d893a0b8badf838db93f0c50cd047",
-    "mis-status.ts": "e388192eb444fa5a2c3fe95b59e290fc9c1a18ad455510a4202f9cf0be08874d",
+    "mis-status.ts": "01e51f51461aaeacb0d2da7c0c34702b952ba8facabd5b6649c5d5d1a9b882b8",
     "mis-owner-read": "ccad72b54988270d026bc58c30511248238fee2b2c4a0bc01f4669364549d6e6",
     "keep.ts": "d095ff954a86d9079b9a147279231029557f5e133428249330b982dff64367ad",
     "mis-request.json": "11430f85beedad5cb668650f073f3a552e30f1dbcdaa442bae3d47141ea6480d",
@@ -179,7 +179,7 @@ def show_probe(probe, say):
 def index(text, n, what):
     """A list position typed by the owner: digits only and inside 0..n-1 (no -1 = last)."""
     text = text.strip()
-    if not text.isdigit() or not int(text) < n:
+    if not re.fullmatch(r"[0-9]+", text) or not int(text) < n:
         raise RuntimeError(f"{what}: enter a number from 0 to {n - 1}; nothing written")
     return int(text)
 
@@ -210,6 +210,20 @@ def choose_menu(tree, ask, say):
     return {"call": call, "arg": arg}
 
 
+def choose_search(probe, menu, ask, say):
+    """Before the structure probe: a list that fills only after the form's own search
+    needs that search run first. Offered only from the opened form's search calls."""
+    calls = probe.get("calls") or []
+    if not menu or not calls:
+        return menu
+    for j, c in enumerate(calls):
+        say(f"  ({j}) {'.'.join(c)}")
+    pick = ask("search call the list needs after opening (empty = none, the default): ").strip()
+    if not pick:
+        return menu
+    return {**menu, "search": calls[index(pick, len(calls), "search call number")]}
+
+
 def write_policy(probe, url, target, ask, secret, say, group, menu=None):
     show_probe(probe, say)
     ds = probe["datasets"]
@@ -235,12 +249,6 @@ def write_policy(probe, url, target, ask, secret, say, group, menu=None):
         need(state in STATES and len(label) <= 200)
         mapping[label] = state
     need(mapping)
-    if menu and probe.get("calls"):
-        for j, c in enumerate(probe["calls"]):
-            say(f"  ({j}) {'.'.join(c)}")
-        pick = ask("search call the list needs after opening (empty = none, the default): ").strip()
-        if pick:
-            menu = {**menu, "search": probe["calls"][index(pick, len(probe["calls"]), "search call number")]}
     old = json.loads(target.read_bytes()) if target.exists() else {}
     guild = old.get("guild") or ask("owner guild id: ").strip()
     need(re.fullmatch(r"[1-9]\d{16,19}", guild))
@@ -379,7 +387,10 @@ def probe_and_policy(url, stage):
                  "python3 -I ./root-vault-mis-status-v2-1.py --probe --url '<same URL>'")
     tree = vault_json(["--menu-tree", url], stage, "mis-menu-tree.json")
     menu = choose_menu(tree, input, print)
-    result = vault_json(["--probe", url, *([".".join(menu["call"]), menu["arg"]] if menu else [])], stage, "mis-probe.json")
+    opened = vault_json(["--probe", url, *([".".join(menu["call"]), menu["arg"]] if menu else [])], stage, "mis-probe.json")
+    menu = choose_search(opened, menu, input, print)
+    result = opened if not (menu and "search" in menu) else vault_json(
+        ["--probe", url, ".".join(menu["call"]), menu["arg"], ".".join(menu["search"])], stage, "mis-probe-search.json")
     group = pwd.getpwuid(VAULT_UID).pw_gid
     write_policy(result, url, Path("/") / POLICY, input, getpass.getpass, print, group, menu)
 
