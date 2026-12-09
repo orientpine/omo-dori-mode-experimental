@@ -4,7 +4,8 @@
 // through the existing Edge over CDP before restarting the agent and Edge through their scheduled tasks. Off unless enabled.
 // Secrets never pass through here as text to print: the account comes from credsCommand's stdout, the MOTP key from a file.
 import { createHmac } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { lockPath, pageSocket, readyPath, socketPath, tryEdgeLock } from "./vault-edge.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { envFilePath, loadEnvFile } from "../../scripts/src/config.ts";
@@ -368,8 +369,11 @@ export const stopTunnel = async (t: Tunnel): Promise<void> => {
 };
 const spawnTunnel: Spawn = (argv) => Bun.spawn([...argv], { stdout: "ignore", stderr: "ignore" });
 
-export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = realClock, tunnel: Tunnel = {}, spawn: Spawn = spawnTunnel): KeepDeps {
+export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = realClock, tunnel: Tunnel = {}, spawn: Spawn = spawnTunnel, sock?: string): KeepDeps {
   const base = `http://127.0.0.1:${o.cdpPort}`;
+  const http = (url: string, init: RequestInit = {}) => sock
+    ? fetch(url, { ...init, unix: sock, redirect: "error", signal: AbortSignal.timeout(4000) })
+    : fetch(url, init);
   const remotePowerShell = (cmd: string) =>
     runner(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", o.pcSsh, "powershell", "-NoProfile", "-EncodedCommand", Buffer.from(cmd, "utf16le").toString("base64")], { timeoutMs: 90_000 });
   const ps = async (cmd: string): Promise<string> => {
@@ -379,7 +383,7 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
   };
   // Ignore any partial stdout on nonzero SSH exit (including timeout); no reply is not evidence of VPN failure.
   const probe = (cmd: string): Promise<string> => remotePowerShell(cmd).then((r) => r.code === 0 ? r.out : "", () => "");
-  const tunnelUp = () => fetch(`${base}/json/version`, { signal: AbortSignal.timeout(4000) }).then((r) => r.ok, () => false);
+  const tunnelUp = () => http(`${base}/json/version`, { signal: AbortSignal.timeout(4000) }).then((r) => r.ok, () => false);
   const ensureAgents: KeepDeps["ensureAgents"] = async (mode) => {
     if (mode !== "existing-edge") {
       const startAgent = mode === "after-agent-restart" ? "" : `if(-not (Get-Process SecuwayUPort -ErrorAction SilentlyContinue)){Start-ScheduledTask -TaskName ${psQuote(o.secuwayTask)}; Start-Sleep 5}; `;
@@ -389,7 +393,7 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
     if (tunnel.key !== undefined && tunnel.key !== key) await stopTunnel(tunnel);
     if (await tunnelUp()) return;
     await stopTunnel(tunnel);
-    tunnel.proc = spawn(["ssh", "-N", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-L", `${o.cdpPort}:127.0.0.1:${o.edgePort}`, o.pcSsh]);
+    tunnel.proc = spawn(["ssh", "-N", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", ...(sock ? ["-o", "StreamLocalBindUnlink=yes", "-o", "StreamLocalBindMask=0177"] : []), "-L", `${sock ?? o.cdpPort}:127.0.0.1:${o.edgePort}`, o.pcSsh]);
     tunnel.key = key;
     await clock.sleep(4000);
   };
@@ -413,10 +417,10 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
   };
   const cdp = async (): Promise<Cdp> => {
     const host = new URL(o.vpnUrl).host;
-    const pages = (await (await fetch(`${base}/json/list`)).json()) as { type: string; url: string; webSocketDebuggerUrl: string }[];
+    const pages = (await (await http(`${base}/json/list`)).json()) as { type: string; url: string; webSocketDebuggerUrl: string }[];
     const t = pages.find((x) => x.type === "page" && new URL(x.url || "about:blank").host === host)
-      ?? ((await (await fetch(`${base}/json/new?${o.vpnUrl}`, { method: "PUT" })).json()) as { webSocketDebuggerUrl: string });
-    const ws = new WebSocket(t.webSocketDebuggerUrl.replace(`127.0.0.1:${o.edgePort}`, `127.0.0.1:${o.cdpPort}`));
+      ?? ((await (await http(`${base}/json/new?${o.vpnUrl}`, { method: "PUT" })).json()) as { webSocketDebuggerUrl: string });
+    const ws = new WebSocket(sock ? pageSocket(t.webSocketDebuggerUrl, sock) : t.webSocketDebuggerUrl.replace(`127.0.0.1:${o.edgePort}`, `127.0.0.1:${o.cdpPort}`));
     let n = 0;
     const waiting = new Map<number, (m: any) => void>();
     const dialogs: string[] = [];
@@ -508,6 +512,7 @@ export type KeepRunOptions = {
   readonly sleep: (ms: number) => Promise<void>;
   readonly now: () => Date;
   readonly print: (line: string) => void;
+  readonly vaultRound?: { lock: string; ready: string };
 };
 
 // The config file is read again before every check, so "enabled": false (or a changed value) takes effect while it
@@ -535,7 +540,18 @@ export async function keepRun(path: string, r: KeepRunOptions): Promise<number> 
     if (!started) deps.log(`VPN_KEEP_ON ${path} days=${o.days.join(",")} hours=${o.hours[0]}-${o.hours[1]} ${o.timeZone} every ${o.intervalMs} ms${r.once ? " once" : ""}`);
     started = true;
     let wait = o.intervalMs;
-    try { wait = await keepTick(o, state, deps, r.now()); } catch (e) { deps.log(`ERR ${e instanceof Error ? e.message : String(e)}`); }
+    let release: (() => void) | undefined;
+    try {
+      const v = r.vaultRound;
+      if (v) release = tryEdgeLock(v.lock, true);
+      if (!v || release) {
+        if (v) rmSync(v.ready, { force: true });
+        wait = await keepTick(o, state, deps, r.now());
+        if (v && !state.stopped && !state.fails && !state.pcUnreachable && !(await deps.paused()))
+          writeFileSync(v.ready, String(process.pid), { mode: 0o600 });
+      } else wait = 1000;
+    } catch (e) { deps.log(`ERR ${e instanceof Error ? e.message : String(e)}`); }
+    finally { release?.(); }
     if (r.once) {
       await stopTunnel(tunnel);
       return 0;
@@ -552,9 +568,12 @@ if (import.meta.main) {
     process.exit(2);
   }
   await loadEnvFile(envFilePath());
+  const isolated = process.geteuid?.() === 994;
+  if (isolated && flags.length) process.exit(2);
   process.exit(await keepRun(configPath(process.env), {
     once: process.argv.includes("--once"),
-    makeDeps: (o, tunnel) => realDeps(o, run, realClock, tunnel),
+    makeDeps: (o, tunnel) => realDeps(o, run, realClock, tunnel, spawnTunnel, isolated ? socketPath : undefined),
+    ...(isolated ? { vaultRound: { lock: lockPath, ready: readyPath } } : {}),
     sleep: (ms) => Bun.sleep(ms),
     now: () => new Date(),
     print: (line) => console.log(`${new Date().toISOString()} ${line}`),
