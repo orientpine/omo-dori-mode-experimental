@@ -279,6 +279,32 @@ file and invokes intake's `handoffFromEnv`; it cannot issue proof. The answered 
 not delivery. There is no automatic resend; check the private card, receipt and lead queue before manual
 recovery, including if the gate stopped before writing a delivery result. Ordinary intake cards stay direct.
 
+**Release-ask cards** (lead decision 2026-12-09, owner 1580244717478740070 "답을 이렇게 반복하는건 하지마": no
+visible Discord message may prove the press). Add `meanings` to the `/_gate/ask` body: one of `go`, `later`, `no`
+per option, same order and count, options all different (anything else is `invalid-ask`; askers can never write
+`[release-ask]` themselves, `[` is not plain). The title becomes `<@owner> **QG12** [release-ask] <text>`, a last
+line `-# [release-ask] meanings: 1=go 2=later 3=no` follows the options and the fold keeps the marker
+(`✅ **QG12** [release-ask] <text>\n→ **1. <option>**`). Nothing else is posted: no follow-up, no reply. The owner's
+first press (the same rules as any gate card: owner, fresh, unedited, once) adds `release_ask: true`, `index`
+(0-based option) and `meaning` to its card receipt; a non-owner press writes no receipt.
+
+The release host reads it as a **signed receipt**, so it needs no connection to the gate: a UID in
+`owner_proof.receipt_clients` calls `GET /_gate/ask-receipt?message=<card message id>` on the Discord loopback
+listener and gets `{"receipt": "<canonical JSON>", "signature": "<base64>"}`, or `404 receipt-unknown` (no
+release-ask receipt for that card in `max_age_hours`), `400 invalid-receipt-query`, `403 receipt-client-required`,
+`503 release-receipt-unavailable` (no key, or openssl failed). The receipt is
+`{"app","card","channel","guild","index","interaction","kind":"dori-gate/release-ask","meaning","presser","qid","ts","v":1}`
+with sorted keys, no spaces, ASCII; the signature is Ed25519 over exactly those bytes by
+`owner_proof.release_receipt_key` (a PEM private key only `dori-gate` reads; `/usr/bin/openssl`, or config `openssl`).
+Make the key once and give the release host only the public half:
+
+```sh
+sudo -u dori-gate openssl genpkey -algorithm ed25519 -out /var/lib/dori-gate/release-receipt-key.pem
+sudo -u dori-gate openssl pkey -in /var/lib/dori-gate/release-receipt-key.pem -pubout
+```
+
+Check a receipt anywhere with `openssl pkeyutl -verify -pubin -inkey pub.pem -rawin -in receipt -sigfile sig`.
+
 When the message is cited, the gate still checks the card author, guild and posting age with its own credential.
 REST readback of folded bot text alone **cannot** identify the owner and selected button. `GATE_GATEWAY_READY`
 is not evidence a click arrived: look for `GATE_PICK recorded` and a private receipt at the exact coordinates.

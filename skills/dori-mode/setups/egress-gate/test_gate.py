@@ -1721,6 +1721,105 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             for qid in range(837, 845):
                 self.assertEqual((await post({**request, "qid": f"QG{qid}"}))[0], 200)
 
+    async def test_release_ask_card_leaves_a_signed_owner_receipt_and_posts_nothing_else(self):
+        # Lead decision 2026-12-09 (owner 1580244717478740070): no visible message proves the press; the gate's receipt does.
+        channel = "20"
+        self.bot_id = "7"
+        self.service.ask_ready = True
+        self.callback_status = 204
+        key, public = self.state / "receipt-key.pem", self.state / "receipt-pub.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(key)], check=True, capture_output=True)
+        subprocess.run(["openssl", "pkey", "-in", str(key), "-pubout", "-out", str(public)], check=True, capture_output=True)
+        self.config["owner_proof"].update(ask_clients=[os.getuid()], receipt_clients=[os.getuid()], intake_picks=True,
+                                          ask_app_id=self.bot_id, ask_channels=[channel], release_receipt_key=str(key))
+        request = dict(channel_id=channel, qid="QG900", text="Release v2 now?", options=["Release it", "Not today", "Drop it"],
+                       meanings=["go", "later", "no"])
+
+        async def post(payload):
+            return await self.request("POST", "/_gate/ask", port="discord", proof=False, data=payload)
+
+        async def read(route=f"/_gate/ask-receipt?message={CARD}", method="GET"):
+            status, raw = await self.request(method, route, port="discord", proof=False, raw=b"")
+            return status, json.loads(raw)
+        with patch.object(self.service, "answer_worker", return_value=b"OK\n"):
+            for wrong in ({"meanings": ["go", "later"]}, {"meanings": ["go", "yes", "no"]}, {"meanings": "go later no"},
+                          {"meanings": []}, {"options": ["Release it", "Release it", "Drop it"]},
+                          {"text": "[release-ask] Release v2 now?"}, {"options": ["[release-ask] go", "b", "c"]}):
+                self.assertEqual((await post({**request, **wrong}))[0], 400, wrong)
+            self.assertFalse(self.card_answers)
+            status, raw = await post(request)
+        self.assertEqual((status, json.loads(raw)), (200, {"message_id": CARD}))
+        msg = self.card_answers[CARD]
+        parts = msg["components"][0]["components"]
+        self.assertEqual(parts[0]["content"], "<@1> **QG900** [release-ask] Release v2 now?")
+        self.assertEqual(parts[-1], {"type": 10, "content": "-# [release-ask] meanings: 1=go 2=later 3=no"})
+        self.assertEqual([p["accessory"]["custom_id"] for p in parts if p["type"] == 9], ["q:QG900:0", "q:QG900:1", "q:QG900:2"])
+        self.assertEqual(json.loads((self.state / "ask-QG900.json").read_bytes())["meanings"], ["go", "later", "no"])
+        self.assertEqual(await read(), (404, {"error": "receipt-unknown"}))
+
+        async def press(user, index):
+            d = {"id": snowflake(dt.timedelta(milliseconds=50)), "application_id": self.bot_id, "type": 3, "guild_id": "10",
+                 "channel_id": channel, "member": {"user": {"id": user}}, "message": msg, "token": "fixture",
+                 "data": {"component_type": 2, "custom_id": f"q:QG900:{index}"}}
+            await self.run_dispatches([{"op": 0, "t": "READY", "d": {"application": {"id": self.bot_id}, "user": {"id": self.bot_id}}},
+                                       {"op": 0, "t": "INTERACTION_CREATE", "d": d}])
+            await asyncio.gather(*self.service.ask_tasks)
+            return d["id"]
+        with patch.object(self.service, "answer_worker", new_callable=AsyncMock):
+            await press("9", 0)
+            self.assertFalse(self.service.records("card-receipts.jsonl"))
+            self.assertEqual(await read(), (404, {"error": "receipt-unknown"}))
+            interaction = await press("1", 1)
+            await press("1", 0)
+        [row] = self.service.records("card-receipts.jsonl")
+        self.assertEqual((row["release_ask"], row["index"], row["meaning"], row["user"]), (True, 1, "later", "1"))
+        sent = [(method, path, json.loads(body)) for method, path, _, body in self.seen if method in ("POST", "PATCH")]
+        # Only the card post and the three callbacks: a refusal (ephemeral), the fold, a refusal. No follow-up message.
+        self.assertEqual([body["type"] for _, path, body in sent if "/interactions/" in path], [4, 7, 4])
+        self.assertEqual([path for _, path, _ in sent if "/interactions/" not in path], [f"/api/v10/channels/{channel}/messages"])
+        fold = [body for _, path, body in sent if body.get("type") == 7][0]["data"]["components"][0]["components"]
+        self.assertEqual(fold, [{"type": 10, "content": "✅ **QG900** [release-ask] Release v2 now?\n→ **2. Not today**"}])
+
+        status, body = await read()
+        self.assertEqual(status, 200)
+        receipt = json.loads(body["receipt"])
+        self.assertEqual(receipt, dict(v=1, kind="dori-gate/release-ask", card=CARD, channel=channel, guild="10", qid="QG900",
+                                       index=1, meaning="later", presser="1", interaction=interaction, app=self.bot_id,
+                                       ts=row["ts"]))
+        self.assertEqual(body["receipt"], json.dumps(receipt, sort_keys=True, separators=(",", ":")))
+        (self.state / "m").write_bytes(body["receipt"].encode())
+        (self.state / "s").write_bytes(base64.b64decode(body["signature"]))
+        verify = ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(public), "-rawin", "-in", str(self.state / "m"),
+                  "-sigfile", str(self.state / "s")]
+        self.assertEqual(subprocess.run(verify, capture_output=True).returncode, 0)
+        (self.state / "m").write_bytes(body["receipt"].replace('"later"', '"go"').encode())
+        self.assertNotEqual(subprocess.run(verify, capture_output=True).returncode, 0)
+
+        for route in ("/_gate/ask-receipt", f"/_gate/ask-receipt?message={CARD}&x=1", "/_gate/ask-receipt?message=0",
+                      f"/_gate/ask-receipt?card={CARD}"):
+            self.assertEqual(await read(route), (400, {"error": "invalid-receipt-query"}), route)
+        self.assertEqual((await read(method="POST"))[0], 404)
+        with patch.object(gate, "caller_uid", return_value=999999):
+            self.assertEqual(await read(), (403, {"error": "receipt-client-required"}))
+        self.config["owner_proof"]["release_receipt_key"] = str(self.state / "missing.pem")
+        self.assertEqual(await read(), (503, {"error": "release-receipt-unavailable"}))
+
+    async def test_a_plain_gate_card_answer_has_no_release_receipt(self):
+        self.config["owner_proof"].update(ask_app_id="7", ask_channels=["20"], receipt_clients=[os.getuid()])
+        self.open_card(CARD)
+        self.callback_status = 204
+        (self.state / "ask-QG16.json").write_text(json.dumps(dict(id="QG16", question="Release now?", options=["Yes"],
+                                                                    channel="20", messageId=CARD)))
+        event = dict(id=snowflake(dt.timedelta(milliseconds=50)), type=3, application_id="7", guild_id="10", channel_id="20",
+                     message=self.card_answers[CARD], member={"user": {"id": "1"}}, token="fixture",
+                     data={"component_type": 2, "custom_id": "q:QG16:0"})
+        with patch.object(self.service, "answer_worker", new_callable=AsyncMock):
+            await self.service.ask_click(event, "7")
+        [row] = self.service.records("card-receipts.jsonl")
+        self.assertNotIn("release_ask", row)
+        status, raw = await self.request("GET", f"/_gate/ask-receipt?message={CARD}", port="discord", proof=False, raw=b"")
+        self.assertEqual((status, json.loads(raw)), (404, {"error": "receipt-unknown"}))
+
     async def test_ask_clients_do_not_claim_an_ordinary_intake_card(self):
         self.config["owner_proof"].update(ask_clients=[os.getuid()], ask_app_id="7", intake_picks=True)
         self.open_card(CARD)

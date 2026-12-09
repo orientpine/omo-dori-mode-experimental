@@ -29,6 +29,7 @@ import socket
 import ssl
 import struct
 import sys
+import tempfile
 import time
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urljoin, urlsplit
 import zlib
@@ -91,6 +92,11 @@ WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 WS_CAP = 8 * 1024 * 1024
 ASK_QID = re.compile(r"QG[1-9][0-9]{0,8}")
 ASK_PICK = re.compile(rf"q:({ASK_QID.pattern}):([0-4])")
+# A release-ask card (lead decision 2026-12-09, owner 1580244717478740070 "답을 이렇게 반복하는건 하지마"): the gate marks
+# it and gives each option a meaning; the owner's press leaves a receipt the release host verifies by the gate's signature,
+# so no visible message has to prove the press.
+RELEASE_ASK = "[release-ask]"
+ASK_MEANINGS = ("go", "later", "no")
 TAP_KEEP_SECONDS = 900
 WRITE_WITHOUT_COMMAND = "owner-command-not-required"  # a write's basis when it cites no owner command (Q850)
 CARD_WAITS_PER_CARD, CARD_WAITS_TOTAL = 8, 64  # requests held for a card's receipt at once; more are refused
@@ -1809,9 +1815,10 @@ class Gate:
             data = strict_json(raw) if len(raw) <= 8192 else None
         except (ValueError, RecursionError):
             data = None
-        if not isinstance(data, dict) or set(data) != {"channel_id", "qid", "text", "options"}:
+        if not isinstance(data, dict) or set(data) - {"meanings"} != {"channel_id", "qid", "text", "options"}:
             raise Refused("invalid-ask", 400)
         channel, qid, text, options = (data[k] for k in ("channel_id", "qid", "text", "options"))
+        meanings = data.get("meanings")
         if channel not in proof.get("ask_channels", []):
             raise Refused("ask-channel-denied")
         def plain(value, limit):
@@ -1820,6 +1827,11 @@ class Gate:
                     and not URL.search(value))
         if (not isinstance(qid, str) or not ASK_QID.fullmatch(qid) or not plain(text, 300)
                 or not isinstance(options, list) or not 1 <= len(options) <= 5 or not all(plain(o, 100) for o in options)):
+            raise Refused("invalid-ask", 400)
+        # A release ask: one meaning per option, in order, and no two options alike (the press names an option by place).
+        if "meanings" in data and (not isinstance(meanings, list) or len(meanings) != len(options)
+                                   or not all(isinstance(m, str) and m in ASK_MEANINGS for m in meanings)
+                                   or len(set(options)) != len(options)):
             raise Refused("invalid-ask", 400)
         path = self.state / ("ask-" + qid + ".json")
         # No per-minute card limit (lead decision 2026-12-09); one card per question id stays.
@@ -1838,17 +1850,22 @@ class Gate:
             authorization = "Bot " + Path(self.config["owner_proof"]["token_file"]).read_text().strip()
             if await self.gate_bot(authorization) != proof["ask_app_id"] or not await self.channel_allowed(channel, authorization, dm=False):
                 raise Refused("ask-identity-or-channel-denied")
-            parts = [{"type": 10, "content": f'<@{self.config["owner_id"]}> **{qid}** {text}'}]
+            marker = f" {RELEASE_ASK}" if meanings else ""
+            parts = [{"type": 10, "content": f'<@{self.config["owner_id"]}> **{qid}**{marker} {text}'}]
             for i, option in enumerate(options):
                 parts.append({"type": 9, "components": [{"type": 10, "content": f"**{i+1}.** {option}"}],
                               "accessory": {"type": 2, "style": 1 if i == 0 else 2, "label": str(i+1), "custom_id": f"q:{qid}:{i}"}})
+            if meanings:
+                parts.append({"type": 10, "content": f"-# {RELEASE_ASK} meanings: "
+                              + " ".join(f"{i+1}={meaning}" for i, meaning in enumerate(meanings))})
             status, _, response = await self.bot_call("POST", f"/channels/{channel}/messages", {
                 "flags": 32768, "components": [{"type": 17, "components": parts}], "allowed_mentions": {"parse": []}})
             msg = json_object(response) if status == 200 else {}
             if (not re.fullmatch(r"[1-9][0-9]{0,19}", str(msg.get("id", ""))) or msg.get("channel_id") != channel
                     or (msg.get("author") or {}).get("id") != proof["ask_app_id"] or msg.get("webhook_id")):
                 raise Refused("ask-not-confirmed", 502)
-            card = dict(id=qid, question=text, options=options, channel=channel, messageId=msg["id"])
+            card = dict(id=qid, question=text, options=options, channel=channel, messageId=msg["id"],
+                        **({"meanings": meanings} if meanings else {}))
             private_write(path, json_bytes(card))
             return {"message_id": msg["id"]}
         finally:
@@ -1904,7 +1921,9 @@ class Gate:
             return
         idx = int(n) + 1
         answer = card["options"][int(n)]
-        fold = f'✅ **{qid}** {card["question"]}\n→ **{idx}. {answer}**'
+        meanings = card.get("meanings")
+        marker = f" {RELEASE_ASK}" if meanings else ""
+        fold = f'✅ **{qid}**{marker} {card["question"]}\n→ **{idx}. {answer}**'
         body = ({"type": 7, "data": {"components": [{"type": 17, "components": [{"type": 10, "content": fold}]}],
                 "flags": 32768, "allowed_mentions": {"parse": []}}} if accept else
                 {"type": 4, "data": {"flags": 64, "content": "Owner pick required or card already closed."}})
@@ -1936,7 +1955,8 @@ class Gate:
             private_write(path, json_bytes(card))
             self.card_receipt(dict(interaction=iid, channel=card["channel"], message=msg["id"], qid=qid,
                                    custom_id=data["custom_id"], answer=answer, application=app, guild=event["guild_id"],
-                                   user=str(self.config["owner_id"])))
+                                   user=str(self.config["owner_id"]),
+                                   **(dict(release_ask=True, index=int(n), meaning=meanings[int(n)]) if meanings else {})))
             print("GATE_PICK recorded", file=sys.stderr, flush=True)
             delivery = "failed"
             try:
@@ -1948,6 +1968,54 @@ class Gate:
         finally:
             if accept:
                 self.ask_busy.discard(qid)
+
+    async def release_receipt(self, query) -> dict:
+        """GET /_gate/ask-receipt?message=<card id>: the owner's press on a release-ask card, signed by the gate.
+
+        The receipt is the one answer_ask wrote at the press (only the owner's first press on a fresh, unedited gate card
+        writes one); nothing is posted to Discord. It is canonical JSON (sorted keys, no spaces, ASCII) signed with the
+        gate's Ed25519 key, so a release host holding only the public key can check it offline and no new connection
+        to the gate is needed."""
+        message = query[0][1] if len(query) == 1 and query[0][0] == "message" else ""
+        if not re.fullmatch(r"[1-9][0-9]{0,19}", message):
+            raise Refused("invalid-receipt-query", 400)
+        hours = self.config["owner_proof"].get("max_age_hours", 24)
+        rows = [row for row in self.records("card-receipts.jsonl", since=f"{hours}h")
+                if row.get("message") == message and row.get("release_ask") is True]
+        if not rows:
+            raise Refused("receipt-unknown", 404)
+        row = rows[0]
+        receipt = dict(v=1, kind="dori-gate/release-ask", card=row["message"], channel=row["channel"], guild=row["guild"],
+                       qid=row["qid"], index=row["index"], meaning=row["meaning"], presser=row["user"],
+                       interaction=row["interaction"], app=row["application"], ts=row["ts"])
+        signed = json.dumps(receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+        return dict(receipt=signed.decode(), signature=base64.b64encode(await self.sign_receipt(signed)).decode())
+
+    async def sign_receipt(self, data: bytes) -> bytes:
+        """An Ed25519 signature of data with owner_proof.release_receipt_key (PEM, gate-only), by openssl."""
+        key = self.config["owner_proof"].get("release_receipt_key", "")
+        if not key or not Path(key).is_file():
+            raise Refused("release-receipt-unavailable", 503)
+        # OpenSSL 3.0 signs Ed25519 in one shot and needs the input's size, so the bytes go through a file, not stdin.
+        with tempfile.NamedTemporaryFile(prefix="receipt-") as source:
+            source.write(data)
+            source.flush()
+            try:
+                process = await asyncio.create_subprocess_exec(
+                    self.config.get("openssl", "/usr/bin/openssl"), "pkeyutl", "-sign", "-rawin", "-inkey", key,
+                    "-in", source.name, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.DEVNULL)
+            except OSError:
+                raise Refused("release-receipt-unavailable", 503) from None
+            try:
+                signature, _ = await asyncio.wait_for(process.communicate(), 10)
+            except TimeoutError:
+                process.kill()
+                await process.wait()
+                raise Refused("release-receipt-unavailable", 503) from None
+        if process.returncode != 0 or len(signature) != 64:
+            raise Refused("release-receipt-unavailable", 503)
+        return signature
 
     async def answer_worker(self, payload):
         async with asyncio.timeout(15):
@@ -4385,6 +4453,13 @@ class Gate:
                 if method != "POST" or query:
                     raise Refused("not-found", 404)
                 await reply(writer, 200, json_bytes(await self.ask_card(body)))
+                return
+            if port == "discord" and path == "/_gate/ask-receipt":
+                if uid not in self.config["owner_proof"].get("receipt_clients", []):
+                    raise Refused("receipt-client-required")
+                if method != "GET":
+                    raise Refused("not-found", 404)
+                await reply(writer, 200, json_bytes(await self.release_receipt(query)))
                 return
             gate_path = port == "google" and path.startswith("/_gate/")
             if uid not in self.config["clients"] and not (gate_path and uid in self.config["admins"]):
