@@ -5,6 +5,7 @@ policy after the owner confirms the menu and the column map. With a staged defau
 file the menu, list, columns, state labels and guild are prefilled from the probes and
 confirmed with one Y; only the hidden owner-column value is typed. Read-only toward the
 portal: no draft, no submit."""
+import contextlib
 import getpass
 import hashlib
 import json
@@ -49,9 +50,43 @@ IDLE = re.compile(r"\S+ (VPN_KEEP_ON .*|RELOGIN OK(?: connected .*)?|UP after \d
 URL = re.compile(r"https://[^\s@/]+/\S{0,2000}")
 
 
-def need(ok):
+class Precondition(ValueError):
+    """A required state that does not hold; its text names the check, never a value."""
+
+
+def need(ok, what):
     if not ok:
-        raise ValueError("precondition")
+        raise Precondition(what)
+
+
+def reason(e):
+    """Why a step stopped, with no value in it: a precondition's label or this installer's own
+    RuntimeError text; anything else as its type and at most the first 80 characters of its
+    message. The owner value and the policy travel on stdin, getpass and files only, never in
+    an exception."""
+    if isinstance(e, (Precondition, RuntimeError)):
+        return str(e)
+    text = " ".join(str(e).split())[:80]
+    return f"{type(e).__name__}: {text}" if text else type(e).__name__
+
+
+class Stopped(RuntimeError):
+    """A step that did not finish: str() is '<step>: <reason>'."""
+
+    def __init__(self, name, error):
+        super().__init__(f"{name}: {reason(error)}")
+        self.step = name
+
+
+@contextlib.contextmanager
+def step(name):
+    """Names the step an error stops in; the innermost step wins."""
+    try:
+        yield
+    except Stopped:
+        raise
+    except Exception as e:
+        raise Stopped(name, e) from e
 
 
 def digest(data):
@@ -60,7 +95,8 @@ def digest(data):
 
 def regular(p, uid):
     info = p.lstat()
-    need(stat.S_ISREG(info.st_mode) and info.st_uid == uid and not info.st_mode & 0o022 and info.st_nlink == 1)
+    need(stat.S_ISREG(info.st_mode) and info.st_uid == uid and not info.st_mode & 0o022 and info.st_nlink == 1,
+         f"{p.name} must be a regular file of the expected owner, not group- or other-writable, with one link")
     return p.read_bytes()
 
 
@@ -85,10 +121,11 @@ def tree(path, uid):
     h = hashlib.sha256()
     for p in sorted(path.rglob("*"), key=lambda p: os.fsencode(str(p))):
         st = p.lstat()
-        need(st.st_uid == uid and not st.st_mode & 0o022)
+        need(st.st_uid == uid and not st.st_mode & 0o022,
+             "keeper source tree must be owned by the expected user with nothing group- or other-writable")
         if stat.S_ISDIR(st.st_mode):
             continue
-        need(stat.S_ISREG(st.st_mode))
+        need(stat.S_ISREG(st.st_mode), "keeper source tree must hold only regular files and directories")
         h.update(f"{digest(p.read_bytes())}  ./{p.relative_to(path)}\n".encode())
     return h.hexdigest()
 
@@ -107,9 +144,10 @@ def paths(root):
 
 def staged(stage, uid):
     data = {n: regular(stage / n, uid) for n in (*FILES, "mis-request.json")}
-    need({n: digest(blob) for n, blob in data.items()} == PINS)
+    need({n: digest(blob) for n, blob in data.items()} == PINS, "staged release files must match the installer's pins")
     spec = json.loads(data["mis-request.json"])
-    need(list(spec) == ["portal.mis.status"] and spec["portal.mis.status"]["kind"] == "read")
+    need(list(spec) == ["portal.mis.status"] and spec["portal.mis.status"]["kind"] == "read",
+         "mis-request.json must define only the read request portal.mis.status")
     return data, spec
 
 
@@ -117,25 +155,35 @@ def apply(root, stage, uid, vault_uid=VAULT_UID):
     # Require rather than repair vault-owned storage as root; never follow a
     # symlink into a different state directory or chmod an existing directory.
     home = root / "var/lib/dori-vault"
-    for path in (home, home / "state", root / STATE):
-        st = path.lstat()
-        need(stat.S_ISDIR(st.st_mode) and st.st_uid in (uid, vault_uid) and not st.st_mode & 0o022)
-        if path != home / "state":
-            need(st.st_uid == vault_uid and stat.S_IMODE(st.st_mode) == 0o700)
+    st = home.lstat()
+    need(stat.S_ISDIR(st.st_mode) and st.st_uid == vault_uid and stat.S_IMODE(st.st_mode) == 0o700,
+         "vault home must be a directory owned by dori-vault with mode 0700")
+    st = (home / "state").lstat()
+    need(stat.S_ISDIR(st.st_mode) and st.st_uid in (uid, vault_uid) and not st.st_mode & 0o022,
+         "vault state parent must be a directory owned by root or dori-vault, not group- or other-writable")
+    # The keeper's state dir as the vault-keeper line makes it (install -d -m 0750) or tighter:
+    # only the vault uid writes, nobody else gets in, and group read only for dori-vault's own
+    # group (its gid is not its uid on every host).
+    st = (root / STATE).lstat()
+    need(stat.S_ISDIR(st.st_mode) and st.st_uid == vault_uid and not st.st_mode & 0o027
+         and (not st.st_mode & 0o070 or st.st_gid == pwd.getpwuid(vault_uid).pw_gid),
+         "vault state dir must be owned by dori-vault with no group-write or other access")
     files = paths(root)
     cfg = root / CFG
     for d in (cfg.parent, *[p.parent for p in files.values()]):
         while d != root:
             st = d.lstat()
-            need(stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o022)
+            need(stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o022,
+                 "every directory above the installed files must be root-owned, not group- or other-writable")
             d = d.parent
     keeper_pinned(root, uid)
-    need(digest(regular(root / LIB / "check-card-discord", uid)) == BASE_CHECKER)
+    need(digest(regular(root / LIB / "check-card-discord", uid)) == BASE_CHECKER, "check-card-discord must be the pinned card checker")
     original = regular(cfg, uid)
     conf = json.loads(original)
-    need(isinstance(conf["requests"], dict) and "portal.mis.status" not in conf["requests"])
+    need(isinstance(conf["requests"], dict) and "portal.mis.status" not in conf["requests"],
+         "dori-vault.json must hold a requests object without portal.mis.status")
     for n in FILES[:-1]:
-        need(not os.path.lexists(files[n]))
+        need(not os.path.lexists(files[n]), "a helper this release installs is already present")
     data, spec = staged(stage, uid)
     conf["requests"].update(spec)
     backup = stage / "before-mis-status"
@@ -151,6 +199,30 @@ def apply(root, stage, uid, vault_uid=VAULT_UID):
     except BaseException:
         undo(root, stage)
         raise
+
+
+PORTAL_V3 = ("portal.iris.lookup", "portal.company.lookup")
+
+
+def without_mis(conf):
+    """The request config as it is now minus portal.mis.status: every key another line added
+    since the install stays. Refused while portal v3's lookups, which need MIS v2.1, remain."""
+    need(not set(PORTAL_V3) & set(conf["requests"]), "portal reads v3 is still registered: run its rollback first")
+    return {**conf, "requests": {k: v for k, v in conf["requests"].items() if k != "portal.mis.status"}}
+
+
+def remove(root, stage, uid):
+    """The rollback: take out only what this release added. The request goes first (as apply
+    publishes it last), then keep.ts returns to the stage snapshot and the helpers go. undo()
+    stays the in-run restore of the snapshot taken moments before in the same run."""
+    cfg = root / CFG
+    conf = without_mis(json.loads(regular(cfg, uid)))
+    st = cfg.stat()
+    replace(cfg, (json.dumps(conf, indent=2) + "\n").encode(), stat.S_IMODE(st.st_mode), st.st_gid)
+    files = paths(root)
+    replace(files["keep.ts"], (stage / "before-mis-status/keep.ts").read_bytes(), 0o644)
+    for n in FILES[:-1]:
+        files[n].unlink(missing_ok=True)
 
 
 def undo(root, stage):
@@ -200,7 +272,7 @@ def choose_menu(tree, ask, say):
         return None
     row = shown[index(pick, len(shown), "menu number")]
     calls = tree["calls"]
-    need(calls)
+    need(calls, "the menu tree offers no call that opens a menu")
     for i, c in enumerate(calls):
         say(f"({i}) {'.'.join(c)}")
     call = calls[index(ask("open it with call number: "), len(calls), "call number")]
@@ -234,9 +306,9 @@ def load_defaults(stage, name, uid):
     """A root-only JSON file staged next to the installer (the owner line pins its bytes)."""
     if name is None:
         return None
-    need(DEFAULTS.fullmatch(name))
+    need(DEFAULTS.fullmatch(name), "defaults file must be a plain .json name in the stage")
     data = json.loads(regular(stage / name, uid))
-    need(isinstance(data, dict))
+    need(isinstance(data, dict), "defaults file must hold a JSON object")
     return data
 
 
@@ -336,7 +408,7 @@ def prefilled(tree, probe, defaults, url, target, ask, secret, say, group):
     if not staged and staged_owner(defaults):
         say("the staged owner value was not found in this list")
     owner_value = staged or secret("your value in the owner column (not echoed): ")
-    need(owner_value and len(owner_value) <= 200)
+    need(owner_value and len(owner_value) <= 200, "owner value must be 1 to 200 characters")
     policy = {"guild": fill["guild"], "url": url, "dataset": fill["dataset"], "total": fill["total"],
               **{k: fill[k] for k in ROLES}, "ownerValue": owner_value, "mapping": fill["mapping"],
               **({"menu": {k: menu[k] for k in ("call", "arg", "search") if k in menu}} if menu else {}),
@@ -355,7 +427,7 @@ def write_policy(probe, url, target, ask, secret, say, group, menu=None):
     ds = probe["datasets"]
     i = index(ask("dataset number: "), len(ds), "dataset number")
     totals = [t for t in probe["totals"] if i in t["rows_of"]]
-    need(totals)
+    need(totals, "the chosen dataset has no server total")
     for j, t in enumerate(totals):
         say(f"  ({j}) {'.'.join(t['path'])}")
     total = totals[index(ask("server total number: "), len(totals), "server total number")]["path"]
@@ -363,21 +435,21 @@ def write_policy(probe, url, target, ask, secret, say, group, menu=None):
     picked = {}
     for key, label in (("ownerColumn", "owner"), ("idColumn", "document id"), ("stateColumn", "state"), ("dateColumn", "date")):
         picked[key] = ask(f"{label} column: ").strip()
-        need(picked[key] in cols)
+        need(picked[key] in cols, f"{label} column must be one of the dataset's column ids")
     owner_value = secret("your value in the owner column (not echoed): ")
-    need(owner_value and len(owner_value) <= 200)
+    need(owner_value and len(owner_value) <= 200, "owner value must be 1 to 200 characters")
     mapping = {}
     while True:
         label = ask("site state label as shown in the list (empty to finish): ").strip()
         if not label:
             break
         state = ask(f"  maps to {'/'.join(STATES)}: ").strip()
-        need(state in STATES and len(label) <= 200)
+        need(state in STATES and len(label) <= 200, "state label must be at most 200 characters and map to a listed state")
         mapping[label] = state
-    need(mapping)
+    need(mapping, "at least one state label is needed")
     old = json.loads(target.read_bytes()) if target.exists() else {}
     guild = old.get("guild") or ask("owner guild id: ").strip()
-    need(re.fullmatch(r"[1-9]\d{16,19}", guild))
+    need(re.fullmatch(r"[1-9]\d{16,19}", guild), "guild id must be 17 to 20 digits")
     policy = {"guild": guild, "url": url, "dataset": ds[i]["path"], "total": total, **picked,
               "ownerValue": owner_value, "mapping": mapping, **({"menu": menu} if menu else {}),
               "queries": old.get("queries", {})}
@@ -399,7 +471,7 @@ def cmd(*args, timeout=90):
 
 def invocation():
     i = cmd("/usr/bin/systemctl", "show", "-p", "InvocationID", "--value", UNIT)
-    need(re.fullmatch("[0-9a-f]{32}", i))
+    need(re.fullmatch("[0-9a-f]{32}", i), "keeper unit must report a 32-hex InvocationID")
     return i
 
 
@@ -420,35 +492,35 @@ def drain(pause, interval):
     return ident
 
 
-def reason(e):
-    return str(e) if isinstance(e, RuntimeError) else type(e).__name__
-
-
 def transaction(root, stage, uid, pause, interval, cdp_port, vault_uid=VAULT_UID):
     """Marker, drain, install and verified restart. The marker is ours only if we
     created it, and it is removed on every outcome while it still holds our bytes."""
-    if os.path.lexists(pause):
-        raise RuntimeError("keeper pause file exists (STOP or another maintenance); it is never cleared here")
-    fd = os.open(pause, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o644)
-    try:
-        os.write(fd, MARKER)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    try:
-        ident = drain(pause, interval)
-        apply(root, stage, uid, vault_uid)
+    with step("pause"):
+        if os.path.lexists(pause):
+            raise RuntimeError("keeper pause file exists (STOP or another maintenance); it is never cleared here")
+        fd = os.open(pause, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o644)
         try:
-            restart(ident)
-            need(not tcp_listener(cdp_port))
-        except BaseException as e:
-            undo(root, stage)
+            os.write(fd, MARKER)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    try:
+        with step("drain"):
+            ident = drain(pause, interval)
+        with step("apply"):
+            apply(root, stage, uid, vault_uid)
+        with step("restart"):
             try:
-                restart(invocation())
-                back = "ok"
-            except Exception as again:
-                back = f"FAILED ({reason(again)}); run: systemctl restart {UNIT}"
-            raise RuntimeError(f"install failed: {reason(e)}; files restored; previous keeper restart: {back}") from e
+                restart(ident)
+                need(not tcp_listener(cdp_port), "the keeper's CDP port must not listen after the restart")
+            except BaseException as e:
+                undo(root, stage)
+                try:
+                    restart(invocation())
+                    back = "ok"
+                except Exception as again:
+                    back = f"FAILED ({reason(again)}); run: systemctl restart {UNIT}"
+                raise RuntimeError(f"install failed: {reason(e)}; files restored; previous keeper restart: {back}") from e
     finally:
         if pause.exists() and pause.read_bytes() == MARKER:
             pause.unlink()
@@ -457,17 +529,18 @@ def transaction(root, stage, uid, pause, interval, cdp_port, vault_uid=VAULT_UID
 def restart(previous):
     cmd("/usr/bin/systemctl", "restart", UNIT)
     i = invocation()
-    need(i != previous)
+    need(i != previous, "the keeper restart must start a new invocation")
     end = time.monotonic() + 45
     while True:
         rows = logs(i)
-        need(not any(re.search(r" (ERR|STOP|STOP_NOT_SAVED|VPN_KEEP_CONFIG_BAD|VPN_KEEP_LOCK_UNAVAILABLE)\b", r) for r in rows))
+        need(not any(re.search(r" (ERR|STOP|STOP_NOT_SAVED|VPN_KEEP_CONFIG_BAD|VPN_KEEP_LOCK_UNAVAILABLE)\b", r) for r in rows),
+             "the restarted keeper logged an error or stop event")
         if any(" VPN_KEEP_ON " in r for r in rows):
             break
-        need(time.monotonic() < end)
+        need(time.monotonic() < end, "the restarted keeper must log VPN_KEEP_ON within 45 s")
         time.sleep(1)
     cmd("/usr/bin/systemctl", "is-active", "--quiet", UNIT)
-    need(invocation() == i)
+    need(invocation() == i, "the keeper must not restart again during the check")
 
 
 def tcp_listener(port):
@@ -497,7 +570,7 @@ def vault_json(args, stage, name, stdin=b""):
                        extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": vault.pw_dir, "USER": vault.pw_name,
                                              "LANG": "C.UTF-8"}, cwd=vault.pw_dir, input=stdin,
                        capture_output=True, timeout=120)
-    need(len(p.stdout) <= 1 << 20)
+    need(len(p.stdout) <= 1 << 20, "probe output must be at most 1 MiB")
     out = json.loads(p.stdout)
     replace(stage / name, p.stdout, 0o600)
     if p.returncode != 0 or "error" in out:
@@ -529,31 +602,36 @@ def probe_and_policy(url, stage, defaults=None):
 
 
 def main(argv):
-    need(os.geteuid() == 0 and len(argv) in (3, 5) and argv[0] in ("--install", "--probe") and argv[1] == "--url"
-         and argv[3:4] in ([], ["--defaults"]))
-    url = argv[2]
-    need(URL.fullmatch(url))
-    stage = Path.cwd()
-    need(stage.parent == Path("/root") and stage.stat().st_uid == 0 and stat.S_IMODE(stage.stat().st_mode) == 0o700)
-    defaults = load_defaults(stage, argv[4] if len(argv) == 5 else None, 0)
-    vault = pwd.getpwnam("dori-vault")
-    need(vault.pw_uid == VAULT_UID and vault.pw_dir == "/var/lib/dori-vault")
-    if argv[0] == "--probe":
-        for n, p in paths(Path("/")).items():
-            need(digest(regular(p, 0)) == PINS[n])
-        return probe_and_policy(url, stage, defaults)
-    staged(stage, 0)
-    keeper_pinned(Path("/"), 0)
-    for prop, wanted in [("LoadState", "loaded"), ("ActiveState", "active"), ("User", "dori-vault")]:
-        need(cmd("/usr/bin/systemctl", "show", "-p", prop, "--value", UNIT) == wanted)
-    keep = json.loads(regular(Path("/etc/dori-vault/vpn-keep.json"), 0))
-    pause = Path(keep["pauseFile"])
-    need(pause.parent == Path("/") / STATE)
-    interval = keep.get("intervalMs", 60000) / 1000
-    need(0 < interval <= 300)
-    transaction(Path("/"), stage, 0, pause, interval, keep.get("cdpPort", 9224))
-    print("INSTALLED; keeper restarted on the new release", flush=True)
-    probe_and_policy(url, stage, defaults)
+    with step("arguments"):
+        need(os.geteuid() == 0 and len(argv) in (3, 5) and argv[0] in ("--install", "--probe") and argv[1] == "--url"
+             and argv[3:4] in ([], ["--defaults"]), "run as root with --install|--probe --url <URL> [--defaults <file>]")
+        url = argv[2]
+        need(URL.fullmatch(url), "the URL must be one https address")
+        stage = Path.cwd()
+        need(stage.parent == Path("/root") and stage.stat().st_uid == 0 and stat.S_IMODE(stage.stat().st_mode) == 0o700,
+             "run from a fresh root-owned 0700 stage under /root")
+        defaults = load_defaults(stage, argv[4] if len(argv) == 5 else None, 0)
+    with step("preflight"):
+        vault = pwd.getpwnam("dori-vault")
+        need(vault.pw_uid == VAULT_UID and vault.pw_dir == "/var/lib/dori-vault", "dori-vault must be uid 994 with home /var/lib/dori-vault")
+        if argv[0] == "--probe":
+            for n, p in paths(Path("/")).items():
+                need(digest(regular(p, 0)) == PINS[n], f"installed {n} must be the MIS v2.1 pin")
+        else:
+            staged(stage, 0)
+            keeper_pinned(Path("/"), 0)
+            for prop, wanted in [("LoadState", "loaded"), ("ActiveState", "active"), ("User", "dori-vault")]:
+                need(cmd("/usr/bin/systemctl", "show", "-p", prop, "--value", UNIT) == wanted, f"keeper unit {prop} must be {wanted}")
+            keep = json.loads(regular(Path("/etc/dori-vault/vpn-keep.json"), 0))
+            pause = Path(keep["pauseFile"])
+            need(pause.parent == Path("/") / STATE, "vpn-keep.json pauseFile must be in the vault state dir")
+            interval = keep.get("intervalMs", 60000) / 1000
+            need(0 < interval <= 300, "vpn-keep.json intervalMs must be above 0 and at most 300000")
+    if argv[0] == "--install":
+        transaction(Path("/"), stage, 0, pause, interval, keep.get("cdpPort", 9224))
+        print("INSTALLED; keeper restarted on the new release", flush=True)
+    with step("probe"):
+        probe_and_policy(url, stage, defaults)
 
 
 if __name__ == "__main__":
@@ -562,4 +640,4 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception as e:
-        sys.exit("mis-status v2.1 stopped: " + reason(e))
+        sys.exit(f"mis-status v2.1 stopped at {e if isinstance(e, Stopped) else Stopped('start', e)}")

@@ -160,7 +160,10 @@ sudo bash -c 'set -e; c=<merged commit>; g="git -c safe.directory=* -C /home/ori
 
 What it checks and does, in order:
 
-1. Root, a fresh 0700 stage under `/root`, vault UID 994 with home 0700, and the
+1. Root, a fresh 0700 stage under `/root`, vault UID 994 with home 0700, its keeper
+   state dir `state/vpn-keep` owned by the vault uid with no group-write and no other
+   access (0700, or 0750 as the vault-keeper line makes it; group read only for the vault
+   user's own group, which is not gid 994 on ori0a83), never chmodded or repaired, and the
    staged payloads against the SHA-256 pins embedded in the installer (all before any
    change). Order: the combined owner line of 2026-12-09 runs **first** and re-pins the
    keeper to #605 (merge d0be5c89); this installer never does that jump itself. It
@@ -186,6 +189,12 @@ What it checks and does, in order:
 5. Wait up to 3 minutes for the keeper's readiness permit, then run the menu-tree
    probe, the menu choice, the structure probe on the chosen form (both probes as the
    vault user, saved 0600) and the policy writer.
+
+A stop prints the step and the check, never a value:
+`mis-status v2.1 stopped at <arguments|preflight|pause|drain|apply|restart|probe>: <check>`,
+e.g. `... stopped at apply: vault state dir must be owned by dori-vault with no group-write or
+other access`. An unexpected error shows its type and at most the first 80 characters of
+its message; the owner value travels on stdin and getpass only, never in an exception.
 
 ### One Y with a defaults file
 
@@ -224,8 +233,11 @@ from the same stage. After installation the first operator check should select t
 owner's specified external-activity application in private; do not paste the real
 ID/result into the PR.
 
-Rollback (keeper drained the same way): restore `before-mis-status/requests.json` and
-`before-mis-status/keep.ts`, remove `vault-edge.ts`, `mis-status.ts` and
-`mis-owner-read`, restart the unit, and delete `/etc/dori-vault/mis-status.json` if the
-read should stop entirely. Preserve unrelated config changes and all pause/approval
-state; never undo or restart someone else's transaction.
+Rollback (keeper drained the same way, `remove()`): refuses while portal reads v3's
+lookups are registered (roll portal v3 back first); removes only `portal.mis.status` from
+the config as it is now, so every key another line added after the install stays;
+restores `before-mis-status/keep.ts`, removes `vault-edge.ts`, `mis-status.ts` and
+`mis-owner-read`, restarts the unit; delete `/etc/dori-vault/mis-status.json` if the
+read should stop entirely. The saved `before-mis-status/requests.json` is only the
+installer's own in-run undo. Preserve all pause/approval state; never undo or restart
+someone else's transaction.

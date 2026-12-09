@@ -4,6 +4,8 @@ import hashlib
 import json
 import os
 import runpy
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -165,9 +167,6 @@ class MisStatus(unittest.TestCase):
                 state.rmdir()
                 refused_before_writes()
                 state.mkdir(mode=0o700)
-                state.chmod(0o750)
-                refused_before_writes()
-                state.chmod(0o700)
                 for name in (*INSTALL["FILES"], "mis-request.json"):
                     f = stage / name
                     blob = f.read_bytes()
@@ -188,6 +187,91 @@ class MisStatus(unittest.TestCase):
             self.assertEqual((keep / "keep.ts").read_bytes(), old)
             self.assertEqual(sorted(p.name for p in keep.iterdir()), ["keep.ts"])
             self.assertFalse((lib / "mis-owner-read").exists())
+
+    def test_state_dir_as_the_keeper_line_makes_it_installs_and_a_looser_one_is_refused_unrepaired(self):
+        """ori0a83 (2026-12-10): the vault-keeper line makes state/vpn-keep 0750, and dori-vault's
+        group is gid 981, not its uid 994. Owned by the vault uid, no group-write, no other access,
+        group read only for the vault's own group: anything else is refused and left as it is."""
+        uid = os.geteuid()
+        for mode, own_group, ok in ((0o750, True, True), (0o700, False, True), (0o700, True, True), (0o750, False, False),
+                                    (0o770, True, False), (0o754, True, False), (0o751, True, False), (0o755, True, False)):
+            with self.subTest(mode=oct(mode), own_group=own_group), tempfile.TemporaryDirectory() as temp:
+                s = scratch(temp)
+                s.state.chmod(mode)
+                gid = s.state.stat().st_gid if own_group else s.state.stat().st_gid + 1
+                pinned = dict(OLD_KEEP=hashlib.sha256(s.old).hexdigest(), OLD_TREE=INSTALL["tree"](s.root / INSTALL["SRC"], uid),
+                              pwd=SimpleNamespace(getpwuid=lambda u: SimpleNamespace(pw_gid=gid)))
+                with patch.dict(INSTALL["apply"].__globals__, pinned):
+                    if ok:
+                        INSTALL["apply"](s.root, s.stage, uid, uid)
+                        self.assertIn("portal.mis.status", json.loads(s.cfg.read_text())["requests"])
+                    else:
+                        with self.assertRaisesRegex(
+                                ValueError, "^vault state dir must be owned by dori-vault with no group-write or other access$"):
+                            INSTALL["apply"](s.root, s.stage, uid, uid)
+                        self.assert_untouched(s)
+                        self.assertFalse((s.stage / "before-mis-status").exists())
+                self.assertEqual(s.state.stat().st_mode & 0o7777, mode)
+
+    def test_rollback_removes_only_what_mis_added_and_waits_for_portal_v3(self):
+        """Lines run in any order: a key another line adds after the MIS install (a kakao card
+        request, a top-level setting) survives the MIS rollback, which also refuses while portal
+        v3's lookups still need MIS v2.1."""
+        uid = os.geteuid()
+        with tempfile.TemporaryDirectory() as temp:
+            s = scratch(temp)
+            pinned = dict(OLD_KEEP=hashlib.sha256(s.old).hexdigest(), OLD_TREE=INSTALL["tree"](s.root / INSTALL["SRC"], uid))
+            with patch.dict(INSTALL["apply"].__globals__, pinned):
+                INSTALL["apply"](s.root, s.stage, uid, uid)
+            conf = json.loads(s.cfg.read_text())
+            later = {"kakao.discord_card": {"kind": "card"}}
+            conf["requests"].update(later)
+            conf["kakao"] = {"rooms": 2}
+            for portal in ({"portal.iris.lookup": {"kind": "read"}}, {"portal.company.lookup": {"kind": "read"}}):
+                s.cfg.write_text(json.dumps({**conf, "requests": {**conf["requests"], **portal}}))
+                before = s.cfg.read_bytes()
+                with self.assertRaisesRegex(ValueError, "^portal reads v3 is still registered: run its rollback first$"):
+                    INSTALL["remove"](s.root, s.stage, uid)
+                self.assertEqual(s.cfg.read_bytes(), before)
+                self.assertEqual((s.keep / "keep.ts").read_bytes(), (SRC / "keep.ts").read_bytes())
+                self.assertTrue((s.lib / "mis-owner-read").exists())
+            s.cfg.write_text(json.dumps(conf))
+            s.cfg.chmod(0o640)
+            INSTALL["remove"](s.root, s.stage, uid)
+            self.assertEqual(json.loads(s.cfg.read_text()), {**s.existing, "kakao": {"rooms": 2},
+                                                             "requests": {**s.existing["requests"], **later}})
+            self.assertEqual(s.cfg.stat().st_mode & 0o777, 0o640)
+            self.assertEqual((s.keep / "keep.ts").read_bytes(), s.old)
+            self.assertEqual(sorted(p.name for p in s.keep.iterdir()), ["keep.ts"])
+            self.assertFalse((s.lib / "mis-owner-read").exists())
+
+    def test_a_failed_check_stops_naming_its_step_and_check_without_values(self):
+        with tempfile.TemporaryDirectory() as temp:
+            s = scratch(temp)
+            s.state.chmod(0o770)
+            unit = FakeUnit("RELOGIN OK connected after 1 agent restart", [True])
+            with self.assertRaises(INSTALL["Stopped"]) as stop:
+                self.run_transaction(s, unit)
+            self.assertEqual(str(stop.exception), "apply: vault state dir must be owned by dori-vault with no group-write or other access")
+            self.assertEqual(stop.exception.step, "apply")
+            self.assertFalse((s.state / "pause").exists())
+            self.assertEqual(unit.restarted(), 0)
+            self.assert_untouched(s)
+        # the entry point's own stop line (any user: the argument check fails first)
+        run = subprocess.run([sys.executable, "-I", str(HERE / "root-vault-mis-status-v2-1.py"), "--install"],
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertEqual(run.stderr, "mis-status v2.1 stopped at arguments: "
+                                     "run as root with --install|--probe --url <URL> [--defaults <file>]\n")
+
+    def test_an_unexpected_error_shows_its_type_and_at_most_80_characters(self):
+        reason = INSTALL["reason"]
+        self.assertEqual(reason(INSTALL["Precondition"]("a named check")), "a named check")
+        self.assertEqual(reason(RuntimeError("keeper is not idle")), "keeper is not idle")
+        self.assertEqual(reason(OSError("x" * 70 + "\n  " + "y" * 70)), "OSError: " + "x" * 70 + " " + "y" * 9)
+        self.assertEqual(reason(KeyError()), "KeyError")
+        self.assertEqual(str(INSTALL["Stopped"]("drain", json.JSONDecodeError("Expecting value", "", 0))),
+                         "drain: JSONDecodeError: Expecting value: line 1 column 1 (char 0)")
 
     def run_transaction(self, s, unit):
         uid = os.geteuid()
@@ -230,12 +314,13 @@ class MisStatus(unittest.TestCase):
             self.assert_untouched(s)
 
     def test_failed_restart_restores_files_and_reports_the_previous_keeper_restart(self):
-        for second, report in ((True, "previous keeper restart: ok"),
-                               (False, "previous keeper restart: FAILED .*systemctl restart dori-vault-vpn-keep.service")):
+        logged = "the restarted keeper logged an error or stop event"
+        for second, report in ((True, "previous keeper restart: ok$"),
+                               (False, rf"previous keeper restart: FAILED \({logged}\); run: systemctl restart dori-vault-vpn-keep.service$")):
             with self.subTest(second=second), tempfile.TemporaryDirectory() as temp:
                 s = scratch(temp)
                 unit = FakeUnit("UP after 2 failed rounds", [False, second])
-                with self.assertRaisesRegex(RuntimeError, "install failed: ValueError; files restored; " + report):
+                with self.assertRaisesRegex(RuntimeError, f"^restart: install failed: {logged}; files restored; " + report):
                     self.run_transaction(s, unit)
                 self.assertEqual(unit.restarted(), 2)
                 self.assertFalse((s.state / "pause").exists())

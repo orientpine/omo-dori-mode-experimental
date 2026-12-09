@@ -4,6 +4,8 @@ import hashlib
 import json
 import os
 import runpy
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -129,6 +131,22 @@ class PortalReads(unittest.TestCase):
             self.assertEqual(json.loads(cfg.read_text()), existing)
             self.assertFalse(any(p.exists() for p in files.values()))
             self.assertEqual(installed.read_bytes(), good)
+
+    def test_a_failed_check_stops_naming_its_step_and_check(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, stage, cfg, existing = self.scratch(temp)
+            uid = os.geteuid()
+            base = V3["v2"](stage, uid)
+            (stage / "portal-read.ts").write_bytes(b"drift")
+            with self.assertRaises(base["Stopped"]) as stop, base["step"]("apply"):
+                V3["apply"](root, stage, uid, base)
+            self.assertEqual(str(stop.exception), "apply: staged release files must match the installer's pins")
+            self.assertEqual(json.loads(cfg.read_text()), existing)
+        # the entry point's own stop line before the MIS base loads (not root, or not a /root stage)
+        run = subprocess.run([sys.executable, "-I", str(HERE / "root-vault-portal-reads-v3.py"), "--install"],
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual((run.returncode, run.stdout), (1, ""))
+        self.assertEqual(run.stderr, "portal reads v3 stopped at start: run as root from a fresh root-owned 0700 stage under /root\n")
 
     def test_policy_is_written_only_after_y_from_masked_probe_choices(self):
         base = V2

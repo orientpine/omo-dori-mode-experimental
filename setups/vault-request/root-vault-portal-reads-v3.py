@@ -19,7 +19,7 @@ from pathlib import Path
 
 V2_NAME = "root-vault-mis-status-v2-1.py"
 # MIS v2.1's installer (#609). Its PINS are the installed state this release requires.
-V2_PIN = "784cab60b01594a6b5c77b25ee047e33922ef71f9654eefca829d41ce334d9a7"
+V2_PIN = "32ae27b7cb5d6b4a86be9d863a09995896ddeab8fcfe32877ba5af929d75060b"
 PINS = {
     "portal-read.ts": "daa9213b565af201503bd90c0eda2ca0b58a8abd3c3819bd0edef37f04810a7f",
     "portal-owner-read": "651a9bc88f3527dd508fab43ea8fe8791c12f38ef031e988179449307773647d",
@@ -69,7 +69,7 @@ def v2(stage, uid):
     info = p.lstat()
     if not (stat.S_ISREG(info.st_mode) and info.st_uid == uid and not info.st_mode & 0o022
             and hashlib.sha256(p.read_bytes()).hexdigest() == V2_PIN):
-        raise ValueError("precondition")
+        raise ValueError(f"staged {V2_NAME} must be a root-owned file matching its pin")
     return runpy.run_path(str(p))
 
 
@@ -80,9 +80,11 @@ def paths(root, base):
 def staged(stage, uid, base):
     data = {n: base["regular"](stage / n, uid) for n in (*FILES, "portal-request.json", "mis-request.json")}
     mis = data.pop("mis-request.json")
-    base["need"]({n: base["digest"](b) for n, b in data.items()} == PINS and base["digest"](mis) == base["PINS"]["mis-request.json"])
+    base["need"]({n: base["digest"](b) for n, b in data.items()} == PINS and base["digest"](mis) == base["PINS"]["mis-request.json"],
+                 "staged release files must match the installer's pins")
     spec = json.loads(data["portal-request.json"])
-    base["need"](list(spec) == ["portal.iris.lookup", "portal.company.lookup"] and all(s["kind"] == "read" for s in spec.values()))
+    base["need"](list(spec) == ["portal.iris.lookup", "portal.company.lookup"] and all(s["kind"] == "read" for s in spec.values()),
+                 "portal-request.json must define only the read lookups portal.iris.lookup and portal.company.lookup")
     return data, spec, json.loads(mis)
 
 
@@ -91,20 +93,23 @@ def apply(root, stage, uid, base):
     data, spec, mis = staged(stage, uid, base)
     # Exactly v2's installed state: its four files, its request, the card checker.
     for n, p in base["paths"](root).items():
-        need(digest(regular(p, uid)) == base["PINS"][n])
-    need(digest(regular(root / base["LIB"] / "check-card-discord", uid)) == base["BASE_CHECKER"])
+        need(digest(regular(p, uid)) == base["PINS"][n], f"installed {n} must be the MIS v2.1 pin")
+    need(digest(regular(root / base["LIB"] / "check-card-discord", uid)) == base["BASE_CHECKER"],
+         "check-card-discord must be the pinned card checker")
     files = paths(root, base)
     cfg = root / base["CFG"]
     # Same rule as v2: every directory we write under is root-owned and not group/world-writable.
     for d in (cfg.parent, *[p.parent for p in files.values()]):
         while d != root:
             st = d.lstat()
-            need(stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o022)
+            need(stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o022,
+                 "every directory above the installed files must be root-owned, not group- or other-writable")
             d = d.parent
     original = regular(cfg, uid)
     conf = json.loads(original)
-    need(conf["requests"].get("portal.mis.status") == mis["portal.mis.status"])
-    need(not set(spec) & set(conf["requests"]) and not any(os.path.lexists(p) for p in files.values()))
+    need(conf["requests"].get("portal.mis.status") == mis["portal.mis.status"], "dori-vault.json must hold MIS v2.1's portal.mis.status")
+    need(not set(spec) & set(conf["requests"]) and not any(os.path.lexists(p) for p in files.values()),
+         "the portal lookups or their files are already present")
     conf["requests"].update(spec)
     backup = stage / "before-portal-reads"
     backup.mkdir(mode=0o700)  # no overwriting the initial snapshot on retry
@@ -142,9 +147,9 @@ def write_source(probe, name, url, target, ask, secret, say, group, base, guild_
         nx = probe["nexacro"]
         base["show_probe"](nx, say)
         i = int(ask("dataset number: "))
-        need(0 <= i < len(nx["datasets"]))
+        need(0 <= i < len(nx["datasets"]), "dataset number must be one of the listed datasets")
         totals = [t for t in nx["totals"] if i in t["rows_of"]]
-        need(totals)
+        need(totals, "the chosen dataset has no server total")
         for j, t in enumerate(totals):
             say(f"  ({j}) {'.'.join(t['path'])}")
         src = {"url": url, "mode": "nexacro", "dataset": nx["datasets"][i]["path"],
@@ -152,31 +157,32 @@ def write_source(probe, name, url, target, ask, secret, say, group, base, guild_
         cols = {c["id"] for c in nx["datasets"][i]["columns"] if c.get("id")}
 
         def col(v):
-            need(v in cols)
+            need(v in cols, "column must be one of the dataset's column ids")
             return v
     else:
         show_tables(probe["tables"], say)
         i = int(ask("table number: "))
-        need(0 <= i < len(probe["tables"]))
+        need(0 <= i < len(probe["tables"]), "table number must be one of the listed tables")
         t = probe["tables"][i]
         skip = ask(f"header rows to skip [{t['head']}]: ").strip()
         src = {"url": url, "mode": "table", "table": i, "skip": int(skip) if skip else t["head"], "cols": t["cols"]}
-        need(0 <= src["skip"] <= 20 and 1 <= t["cols"] <= 64)
+        need(0 <= src["skip"] <= 20 and 1 <= t["cols"] <= 64, "header rows must be 0 to 20 and the table 1 to 64 columns")
         empty = " ".join(ask("the list's no-results line exactly as shown (empty: none, an empty list is then unavailable): ").split()) \
             if t["cols"] >= 2 else ""
         if empty:
-            need(len(empty) <= 200)
+            need(len(empty) <= 200, "the no-results line must be at most 200 characters")
             src["empty"] = empty
 
         def col(v):
-            need(v.isdigit() and int(v) < t["cols"])
+            need(v.isdigit() and int(v) < t["cols"], "column must be a number below the table's column count")
             return int(v)
     columns = {}
     for field in ALLOWED[name]:
         v = ask(f"{field} column (empty to skip): ").strip()
         if v:
             columns[field] = col(v)
-    need(columns and (name not in ("board", "library") or {"title", "date"} <= set(columns)))
+    need(columns and (name not in ("board", "library") or {"title", "date"} <= set(columns)),
+         "at least one field is needed, and title and date for board and library")
     src["columns"] = columns
     key = ask("row key column for single-record queries (empty: none): ").strip()
     if key:
@@ -184,7 +190,7 @@ def write_source(probe, name, url, target, ask, secret, say, group, base, guild_
     owner = ask("owner column, if the list mixes other people's rows (empty: none): ").strip()
     if owner:
         value = secret("your value in the owner column (not echoed): ")
-        need(value and len(value) <= 200)
+        need(value and len(value) <= 200, "owner value must be 1 to 200 characters")
         src["owner"] = {"column": col(owner), "value": value}
     if set(columns) & set(STATE_FIELDS):
         mapping = {}
@@ -194,13 +200,13 @@ def write_source(probe, name, url, target, ask, secret, say, group, base, guild_
             if not label:
                 break
             state = ask(f"  maps to {'/'.join(STATES)}: ").strip()
-            need(state in STATES and len(label) <= 200)
+            need(state in STATES and len(label) <= 200, "state label must be at most 200 characters and map to a listed state")
             mapping[label] = state
-        need(mapping)
+        need(mapping, "at least one state label is needed")
         src["mapping"] = mapping
     old = json.loads(target.read_bytes()) if target.exists() else {}
     guild = old.get("guild") or guild_hint or ask("owner guild id: ").strip()
-    need(re.fullmatch(r"[1-9]\d{16,19}", guild))
+    need(re.fullmatch(r"[1-9]\d{16,19}", guild), "guild id must be 17 to 20 digits")
     policy = {"guild": guild, "sources": {**old.get("sources", {}), name: src}, "queries": old.get("queries", {})}
     say(f"{name}: {src['mode']} list, fields {', '.join(columns)}, key={'yes' if key else 'no'}, "
         f"owner filter={'yes' if owner else 'no'}, {len(src.get('mapping', {}))} state labels, "
@@ -324,7 +330,7 @@ def probe(url, stage, name, base, labels=None, owner=""):
                        group=vault.pw_gid, extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": vault.pw_dir,
                                                               "USER": vault.pw_name, "LANG": "C.UTF-8"},
                        cwd=vault.pw_dir, input=json.dumps(given, ensure_ascii=False).encode(), capture_output=True, timeout=120)
-    base["need"](len(p.stdout) <= 1 << 20)
+    base["need"](len(p.stdout) <= 1 << 20, "probe output must be at most 1 MiB")
     out = json.loads(p.stdout)
     base["replace"](stage / f"probe-{name}.json", p.stdout, 0o600)
     if p.returncode != 0 or "error" in out:
@@ -402,9 +408,12 @@ def write_sources(probes, target, ask, secret, say, group, base, hint=None):
     return written
 
 
+USAGE = "arguments must be --install|--probe [--<source> <https URL>]... [--defaults <file>]"
+
+
 def parse(argv):
     if not (len(argv) % 2 == 1 and argv[0:1] in (["--install"], ["--probe"])):
-        raise ValueError("precondition")
+        raise ValueError(USAGE)
     urls, defaults = {}, None
     for flag, value in zip(argv[1::2], argv[2::2]):
         name = flag[2:]
@@ -413,27 +422,33 @@ def parse(argv):
         elif flag.startswith("--") and name in SOURCES and name not in urls and URL.fullmatch(value):
             urls[name] = value
         else:
-            raise ValueError("precondition")
+            raise ValueError(USAGE)
     return argv[0], urls, defaults
 
 
 def main(argv):
+    # Until the pinned MIS v2.1 base is loaded (it brings need() and the step names) a failed
+    # check is a ValueError naming it.
     mode, urls, name = parse(argv)
     stage = Path.cwd()
     if not (os.geteuid() == 0 and stage.parent == Path("/root") and stage.stat().st_uid == 0
             and stat.S_IMODE(stage.stat().st_mode) == 0o700):
-        raise ValueError("precondition")
+        raise ValueError("run as root from a fresh root-owned 0700 stage under /root")
     base = v2(stage, 0)
-    defaults = base["load_defaults"](stage, name, 0)
-    vault = pwd.getpwnam("dori-vault")
-    base["need"](vault.pw_uid == VAULT_UID and vault.pw_dir == "/var/lib/dori-vault")
-    if mode == "--probe":
-        for n, p in paths(Path("/"), base).items():
-            base["need"](base["digest"](base["regular"](p, 0)) == PINS[n])
-        return probe_and_policies(urls, stage, base, defaults)
-    apply(Path("/"), stage, 0, base)
-    print("INSTALLED; portal.iris.lookup and portal.company.lookup registered", flush=True)
-    probe_and_policies(urls, stage, base, defaults)
+    need, step = base["need"], base["step"]
+    with step("preflight"):
+        defaults = base["load_defaults"](stage, name, 0)
+        vault = pwd.getpwnam("dori-vault")
+        need(vault.pw_uid == VAULT_UID and vault.pw_dir == "/var/lib/dori-vault", "dori-vault must be uid 994 with home /var/lib/dori-vault")
+        if mode == "--probe":
+            for n, p in paths(Path("/"), base).items():
+                need(base["digest"](base["regular"](p, 0)) == PINS[n], f"installed {n} must be the portal reads v3 pin")
+    if mode == "--install":
+        with step("apply"):
+            apply(Path("/"), stage, 0, base)
+        print("INSTALLED; portal.iris.lookup and portal.company.lookup registered", flush=True)
+    with step("probe"):
+        probe_and_policies(urls, stage, base, defaults)
 
 
 if __name__ == "__main__":
@@ -442,4 +457,7 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception as e:
-        sys.exit("portal reads v3 stopped: " + (str(e) if isinstance(e, RuntimeError) else type(e).__name__))
+        # a base step stops as Stopped ('<step>: <reason>'); a check before the base loads is a
+        # ValueError naming it, anything else there is shown by its type only
+        sys.exit("portal reads v3 stopped at " + (str(e) if hasattr(e, "step") else
+                                                  "start: " + (str(e) if type(e) is ValueError else type(e).__name__)))

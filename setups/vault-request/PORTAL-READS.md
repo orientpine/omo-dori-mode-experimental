@@ -182,9 +182,12 @@ probes and policy writer alone, from the same stage (pins of the installed files
 checked): replace `--install` with `--probe`. Query references are then added by root
 to `queries` as for MIS.
 
-Rollback: restore `before-portal-reads/requests.json` over the config, remove
-`portal-read.ts` and `portal-owner-read`, and delete `/etc/dori-vault/portal-sources.json`
-if the reads should stop entirely. MIS v2.1 is untouched by both install and rollback.
+Rollback: remove only `portal.iris.lookup` and `portal.company.lookup` from the config as
+it is now (every other key stays; `before-portal-reads/requests.json` is only the
+installer's own in-run undo), remove `portal-read.ts` and `portal-owner-read`, and delete
+`/etc/dori-vault/portal-sources.json` if the reads should stop entirely. MIS v2.1 is
+untouched by both install and rollback; its own rollback refuses while these lookups remain.
+A stop prints `portal reads v3 stopped at <start|preflight|apply|probe>: <check>`.
 
 Each read (and each probe) has one 20 s budget from the helper's start, the same as
 `mis-status.ts`: every CDP call is clipped to it, a read with under 2 s left does not open
