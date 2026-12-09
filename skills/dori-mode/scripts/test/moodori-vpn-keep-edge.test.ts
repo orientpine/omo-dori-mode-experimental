@@ -24,7 +24,7 @@ const EDGES = [
 // has no login button (noButton).
 type PcPage = { ready?: boolean; loading?: number; reset?: boolean; noCert?: boolean; noTunnel?: boolean; noButton?: boolean };
 const fakePc = (edgeRestartHelps: boolean, endsAtBookmark = true, page: PcPage = {}) => {
-  const pc = { stuck: !page.ready, stage: "login", focused: "", value: {} as Record<string, number>, agentRestarts: 0, edgeRestarts: [] as string[], loading: page.loading ?? 0, steps: [] as string[], links: 0 };
+  const pc = { stuck: !page.ready, stage: "login", focused: "", value: {} as Record<string, number>, agentRestarts: 0, edgeRestarts: [] as string[], loading: page.loading ?? 0, steps: [] as string[], links: 0, taskCalls: 0 };
   const up = () => pc.stage === "done" && !page.noTunnel; // sslvpn.log has a Completed start
   const url = () => `https://vpn.example.com/${pc.stuck ? "activexloading" : pc.stage === "login" ? "login" : pc.stage === "cert" ? "flag3_cert" : endsAtBookmark ? "bookmark" : "main"}.jsp`;
   const val = (value: unknown) => ({ result: { type: typeof value, value } });
@@ -65,6 +65,7 @@ const fakePc = (edgeRestartHelps: boolean, endsAtBookmark = true, page: PcPage =
   const runner = async (argv: readonly string[]) => {
     if (argv[0] !== "ssh") { pc.steps.push("creds"); return { code: 0, out: "the-id\nthe-pw\n", err: "" }; } // credsCommand
     const ps = Buffer.from(argv.at(-1) ?? "", "base64").toString("utf16le");
+    if (ps.includes("Start-ScheduledTask")) pc.taskCalls++;
     if (ps.includes("Stop-Process -Name SecuwayUPort")) pc.agentRestarts++;
     if (ps.includes("Win32_Process")) return { code: 0, out: EDGES, err: "" };
     if (ps.includes("Stop-Process -Id")) {
@@ -107,25 +108,25 @@ const tick = async (edgeRestartHelps: boolean, endsAtBookmark = true, page: PcPa
   }
   const pause = existsSync(pauseFile) && !pauseIsDir ? readFileSync(pauseFile, "utf8") : null;
   const notices = existsSync(inbox) && !inboxIsDir ? readFileSync(inbox, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
-  return { logs, agentRestarts: pc.agentRestarts, edgeRestarts: pc.edgeRestarts, steps: pc.steps, links: pc.links, pauseFile, pause, notices };
+  return { logs, agentRestarts: pc.agentRestarts, edgeRestarts: pc.edgeRestarts, steps: pc.steps, links: pc.links, taskCalls: pc.taskCalls, pauseFile, pause, notices };
 };
 
 test("a portal tab left on the agent check page after the agent restart gets MooDori's Edge started again, then the login goes on", async () => {
   const r = await tick(true);
   expect({ logs: r.logs, agentRestarts: r.agentRestarts, edgeRestarts: r.edgeRestarts.length }).toEqual({
-    logs: ["DOWN", "AGENT_RESTART", "VPN_EDGE_RESTART", "RELOGIN OK"],
+    logs: ["DOWN", "RELOGIN_DIRECT FAIL", "AGENT_RESTART", "VPN_EDGE_RESTART", "RELOGIN OK"],
     agentRestarts: 1,
     edgeRestarts: 1,
   });
 });
 
 test("a login whose portal never shows bookmark but whose sslvpn.log has a Completed start after the round began is RELOGIN OK", async () => {
-  expect((await tick(true, false)).logs).toEqual(["DOWN", "AGENT_RESTART", "VPN_EDGE_RESTART", "RELOGIN OK connected 2026-11-08T23:41:20.000Z (portal flow: FAIL)"]);
+  expect((await tick(true, false)).logs).toEqual(["DOWN", "RELOGIN_DIRECT FAIL", "AGENT_RESTART", "VPN_EDGE_RESTART", "RELOGIN OK connected 2026-11-08T23:41:20.000Z (portal flow: FAIL)"]);
 });
 
 test("an Edge restart that does not help is tried once per round and the round fails as before", async () => {
   const r = await tick(false);
-  expect({ logs: r.logs, edgeRestarts: r.edgeRestarts.length }).toEqual({ logs: ["DOWN", "AGENT_RESTART", "VPN_EDGE_RESTART", "RELOGIN no login page"], edgeRestarts: 1 });
+  expect({ logs: r.logs, edgeRestarts: r.edgeRestarts.length }).toEqual({ logs: ["DOWN", "RELOGIN_DIRECT FAIL", "AGENT_RESTART", "VPN_EDGE_RESTART", "RELOGIN no login page"], edgeRestarts: 1 });
 });
 
 test("the Edge restart stops only the msedge processes of MooDori's profile, never every Edge of the owner", async () => {
@@ -148,8 +149,9 @@ test("a PowerShell single-quoted string keeps an apostrophe in a task name, stra
 // showed up, before its scripts and its onload (which chooses PUSH) were done, and that error gave up the day.
 test("MOTP is chosen only once login.jsp reads complete, and only then is the account read, typed and sent", async () => {
   const r = await tick(true, true, { ready: true, loading: 3 });
-  expect({ logs: r.logs, steps: r.steps }).toEqual({
-    logs: ["DOWN", "RELOGIN OK"],
+  expect({ logs: r.logs, steps: r.steps, taskCalls: r.taskCalls }).toEqual({
+    logs: ["DOWN", "RELOGIN_DIRECT OK", "RELOGIN OK"],
+    taskCalls: 0,
     steps: ["ready?", "ready?", "ready?", "ready?", "MOTP", "creds", "userid", "userpw", "login", "usersms", "OTP"],
   });
 });
@@ -157,7 +159,7 @@ test("MOTP is chosen only once login.jsp reads complete, and only then is the ac
 test("a login.jsp that never reads complete fails the round before the account is even read, and is no stop", async () => {
   const r = await tick(true, true, { ready: true, loading: Number.POSITIVE_INFINITY });
   expect({ logs: r.logs, checks: r.steps.filter((x) => x === "ready?").length, other: r.steps.filter((x) => x !== "ready?"), pause: r.pause }).toEqual({
-    logs: ["DOWN", "RELOGIN ERR OTP login choice not found or not chosen (login page interactive)"],
+    logs: ["DOWN", "RELOGIN_DIRECT FAIL", "AGENT_RESTART", "RELOGIN ERR login path"],
     checks: 60, // 30 for the login and 30 for the one more try, 15 s each
     other: [],
     pause: null,
@@ -167,7 +169,7 @@ test("a login.jsp that never reads complete fails the round before the account i
 test("a MOTP choice read as PUSH again right before the login button stops the login before the account is sent", async () => {
   const r = await tick(true, true, { ready: true, reset: true });
   expect({ logs: r.logs, logins: r.steps.filter((x) => x === "login").length, pause: r.pause }).toEqual({
-    logs: ["DOWN", "RELOGIN ERR OTP login choice was set back before the login"],
+    logs: ["DOWN", "RELOGIN_DIRECT FAIL", "AGENT_RESTART", "RELOGIN ERR login path"],
     logins: 0,
     pause: null,
   });
@@ -176,10 +178,10 @@ test("a MOTP choice read as PUSH again right before the login button stops the l
 test("a round that sent the account and did not connect is a stop: no second login, the pause file says why, one inbox row tells the lead, no check logs in while it is there", async () => {
   const r = await tick(true, false, { ready: true, noTunnel: true }, 2);
   expect({ logs: r.logs, logins: r.steps.filter((x) => x === "login").length, links: r.links, pause: r.pause, notices: r.notices }).toEqual({
-    logs: ["DOWN", "RELOGIN FAIL ", `STOP the account was sent and the VPN did not come up; no login until ${r.pauseFile} is removed`],
+    logs: ["DOWN", "RELOGIN_DIRECT FAIL", "RELOGIN FAIL", `STOP the account was sent and the VPN did not come up; no login until ${r.pauseFile} is removed`],
     logins: 1,
     links: 6,
-    pause: "1970-01-01T00:00:15.000Z RELOGIN FAIL \n",
+    pause: "1970-01-01T00:00:15.000Z RELOGIN FAIL\n",
     notices: [{
       ts: "1970-01-01T00:00:15.000Z", id: "vpn-keep-stop-1970-01-01T00:00:15.000Z", kind: "vpn-keep-stop", reason: "RELOGIN FAIL", pauseFile: r.pauseFile,
       content: `VPN keep stopped (RELOGIN FAIL): the account was sent and the VPN did not come up; no login until ${r.pauseFile} is removed`,
@@ -190,7 +192,7 @@ test("a round that sent the account and did not connect is a stop: no second log
 test("an account the portal answers on login.jsp (no MOTP page, as for a wrong password) is a stop too, after the 30 s link check", async () => {
   const r = await tick(true, true, { ready: true, noCert: true });
   expect({ logs: r.logs, logins: r.steps.filter((x) => x === "login").length, links: r.links }).toEqual({
-    logs: ["DOWN", "RELOGIN no cert ", `STOP the account was sent and the VPN did not come up; no login until ${r.pauseFile} is removed`],
+    logs: ["DOWN", "RELOGIN_DIRECT FAIL", "RELOGIN no cert", `STOP the account was sent and the VPN did not come up; no login until ${r.pauseFile} is removed`],
     logins: 1,
     links: 6,
   });
@@ -198,12 +200,12 @@ test("an account the portal answers on login.jsp (no MOTP page, as for a wrong p
 
 test("a bookmark page whose tunnel does not come up is a failed round, not a stop: the portal took the account and the code", async () => {
   const r = await tick(true, true, { ready: true, noTunnel: true });
-  expect({ logs: r.logs, pause: r.pause, notices: r.notices }).toEqual({ logs: ["DOWN", "RELOGIN OK portal, VPN still down after 30 s (no Completed start after the last stop)"], pause: null, notices: [] });
+  expect({ logs: r.logs, pause: r.pause, notices: r.notices }).toEqual({ logs: ["DOWN", "RELOGIN_DIRECT FAIL", "RELOGIN OK portal, VPN still down after 30 s (no Completed start after the last stop)"], pause: null, notices: [] });
 });
 
 test("a login.jsp without a login button sends no account: the round is tried again and is no stop", async () => {
   const r = await tick(true, true, { ready: true, noButton: true });
-  expect({ logs: r.logs, creds: r.steps.filter((x) => x === "creds").length, pause: r.pause }).toEqual({ logs: ["DOWN", "RELOGIN ERR login button not found"], creds: 2, pause: null });
+  expect({ logs: r.logs, creds: r.steps.filter((x) => x === "creds").length, pause: r.pause }).toEqual({ logs: ["DOWN", "RELOGIN_DIRECT FAIL", "AGENT_RESTART", "RELOGIN ERR login path"], creds: 2, pause: null });
 });
 
 test("a stop whose pause file cannot be written still tells the lead, says the stop holds only until the keep restarts, and logs in no more", async () => {

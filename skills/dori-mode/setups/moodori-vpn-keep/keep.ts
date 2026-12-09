@@ -1,8 +1,7 @@
 #!/usr/bin/env bun
 // MooDori's workhours VPN keep: on the owner's work PC (Windows, reached over ssh) the Secuway SSL VPN stays logged in
-// on weekdays 08-20 KST. Every minute it reads the VPN state from the agent's sslvpn.log; when down it starts the Secuway
-// agent and MooDori's Edge through their scheduled tasks (the agent's task runs elevated, so no UAC prompt), opens a CDP
-// tunnel to that Edge and logs in again with the account and the MOTP code. Off unless its config file says enabled.
+// on weekdays 08-20 KST. Every minute it reads the VPN state from the agent's sslvpn.log; when down it tries to log in
+// through the existing Edge over CDP before restarting the agent and Edge through their scheduled tasks. Off unless enabled.
 // Secrets never pass through here as text to print: the account comes from credsCommand's stdout, the MOTP key from a file.
 import { createHmac } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -28,6 +27,7 @@ export type KeepOptions = {
   readonly intervalMs: number;
   readonly maxFails: number;
   readonly restMs: number;
+  readonly preemptMinutes: number;
   readonly pauseFile: string;
   readonly inbox: string; // the Dori's inbox: a stop appends one vpn-keep-stop row there for the lead
 };
@@ -59,6 +59,8 @@ export const keepConfig = (raw: unknown, home: string = homedir(), env: Record<s
   if (!Array.isArray(hours) || hours.length !== 2 || !hours.every((h) => Number.isInteger(h) && h >= 0 && h <= 24) || hours[0] >= hours[1]) throw new Error("hours must be [from, to) with 0 <= from < to <= 24");
   const timeZone = str(doc, "timeZone", "Asia/Seoul");
   new Intl.DateTimeFormat("en-US", { timeZone }); // throws on an unknown zone
+  const preemptMinutes = doc["preemptMinutes"] === undefined ? 0 : doc["preemptMinutes"];
+  if (typeof preemptMinutes !== "number" || !Number.isSafeInteger(preemptMinutes) || preemptMinutes < 0) throw new Error("preemptMinutes must be a non-negative integer");
   return {
     on: true,
     options: {
@@ -77,6 +79,7 @@ export const keepConfig = (raw: unknown, home: string = homedir(), env: Record<s
       intervalMs: num(doc, "intervalMs", 60_000),
       maxFails: num(doc, "maxFails", 3),
       restMs: num(doc, "restMs", 15 * 60_000),
+      preemptMinutes,
       pauseFile: tilde(str(doc, "pauseFile", "/tmp/moodori-vpn-keep.pause"), home),
       // the same default as the other inbox writers (kakao-watch, upstream-watch)
       inbox: tilde(str(doc, "inbox", env["DORI_DISCORD_INBOX"] || join(env["DORI_STATE_DIR"] || join(home, ".dori", "state"), "discord", "inbox.jsonl")), home),
@@ -136,18 +139,19 @@ export const credsFrom = (out: string): [string, string] | null => {
 };
 
 // stopped: a stop whose pauseFile could not be written; it holds for as long as this keep runs (review 1 of #519)
-export type KeepState = { fails: number; stopped?: boolean };
+export type KeepState = { fails: number; stopped?: boolean; lastReloginAt?: number; preemptTried?: boolean };
 export type KeepDeps = {
   readonly paused: () => Promise<boolean>;
   readonly state: () => Promise<VpnState>;
   readonly link: (since: number) => Promise<Link>;
-  readonly ensureAgents: () => Promise<void>;
-  readonly login: () => Promise<string>; // "OK", "no login page", or why it failed
+  readonly ensureAgents: (mode?: "existing-edge" | "after-agent-restart") => Promise<void>;
+  readonly login: (shortWait?: boolean) => Promise<string>; // "OK", "no login page", or why it failed
   readonly sent: () => boolean; // whether the last login got as far as the login button, so the portal has the account
   readonly stop: (why: string) => Promise<void>; // writes pauseFile: no check logs in again until someone removes it
   readonly restartAgent: () => Promise<void>;
   readonly restartEdge: () => Promise<void>;
   readonly wait: (ms: number) => Promise<void>;
+  readonly now: () => number;
   readonly log: (line: string) => void;
 };
 
@@ -170,32 +174,65 @@ const linkBack = async (d: KeepDeps, since: number, sent: boolean): Promise<Link
 export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: Date): Promise<number> {
   if (!inWindow(now, o) || s.stopped || (await d.paused())) return o.intervalMs;
   const state = await d.state();
-  if (state === "UP") {
+  const preempt = state === "UP" && o.preemptMinutes > 0 && s.lastReloginAt !== undefined && !s.preemptTried &&
+    now.getTime() - s.lastReloginAt >= o.preemptMinutes * 60_000 &&
+    inWindow(now, { ...o, days: o.days.filter((day) => day >= 1 && day <= 5) });
+  if (state === "UP" && !preempt) {
+    // A failed refresh does not become a success just because the old tunnel is still up.
+    if (s.preemptTried) return o.intervalMs;
     if (s.fails) d.log(`UP after ${s.fails} failed round${s.fails > 1 ? "s" : ""}`);
     s.fails = 0; // a recovery (by hand too) ends the run of failed rounds
     return o.intervalMs;
   }
-  d.log(state);
-  await d.ensureAgents();
-  const attempt = () => d.login().catch((e: unknown) => `ERR ${e instanceof Error ? e.message : String(e)}`);
-  let r = await attempt();
-  if (r === "no login page") {
+  const direct = state !== "NOLOG";
+  if (preempt) {
+    s.preemptTried = true; // consume this session's opportunity even if no account was sent
+    d.log("RELOGIN_PREEMPT");
+  } else {
+    delete s.lastReloginAt;
+    delete s.preemptTried;
+    d.log(state);
+  }
+  const attempt = async (prepare?: () => Promise<void>, shortWait = false): Promise<string> => {
+    try {
+      await prepare?.();
+      const result = await d.login(shortWait);
+      // Portal dialogs can echo what was typed. Only carry their result category into logs and pauseFile.
+      return result.startsWith("FAIL ") ? "FAIL" : result.startsWith("no cert ") ? "no cert" : result;
+    } catch {
+      // CDP errors can include page-supplied text, including values from the login form.
+      return "ERR login path";
+    }
+  };
+  let r = await attempt(() => d.ensureAgents(direct ? "existing-edge" : undefined), direct);
+  let link: Link | undefined;
+  const verify = () => linkBack(d, now.getTime(), r === "OK" || r.startsWith("FAIL") || d.sent());
+  const canRetry = () => r !== "OK" && !d.sent();
+  if (direct) {
+    if (!canRetry()) link = await verify();
+    d.log(`RELOGIN_DIRECT ${link?.up ? "OK" : "FAIL"}`);
+  }
+  if (!preempt && canRetry() && (direct || r === "no login page") && !(await d.paused())) {
+    // Previously only an initial "no login page" allowed three portal calls; other pre-submit errors allowed two.
+    const edgeRetry = r === "no login page";
     d.log("AGENT_RESTART");
-    await d.restartAgent();
-    r = await attempt();
+    r = await attempt(async () => { await d.restartAgent(); if (direct) await d.ensureAgents("after-agent-restart"); });
     // An Edge that was open before the drop keeps its portal tab on the agent check page (activexloading) after the
     // agent restart; only that Edge started again moves on to login.jsp. Once a round, so maxFails still bounds it.
-    if (r === "no login page") {
+    if (edgeRetry && r === "no login page" && canRetry() && !(await d.paused())) {
       d.log("VPN_EDGE_RESTART");
-      await d.restartEdge();
-      r = await attempt();
+      r = await attempt(d.restartEdge);
     }
-  } else if (r !== "OK" && !d.sent()) r = await attempt(); // an account the portal already got is never sent again
+  } else if (!direct && canRetry() && !(await d.paused())) r = await attempt();
   const failedAfterSend = r !== "OK" && d.sent();
-  const link = await linkBack(d, now.getTime(), r === "OK" || r.startsWith("FAIL") || d.sent());
+  link ??= await verify();
   if (link.up) r = r === "OK" ? "OK" : `OK connected ${new Date(link.at).toISOString()} (portal flow: ${r.trim()})`;
   else if (r === "OK") r = `OK portal, VPN still down after ${(UP_CHECKS * UP_EVERY_MS) / 1000} s (${link.why})`;
   d.log(`RELOGIN ${r}`);
+  if (link.up) {
+    s.lastReloginAt = d.now();
+    delete s.preemptTried; // a fresh Completed line is a new session, including after preempt
+  }
   // The portal got the account (or the MOTP code) and the round still failed: maybe a wrong password or code, which the
   // portal counts toward locking the account. So no check logs in again until someone looked and removed pauseFile.
   if (failedAfterSend && !link.up) {
@@ -264,7 +301,7 @@ const loginPage = async (send: Send, frame: Frame, clock: Clock): Promise<number
 // bookmark page; "no login page" when the agent check page never moves on (the caller restarts the agent, then Edge).
 // onSend(true) runs right before the login button is clicked: from there on the portal has the account. Only a
 // login.jsp that surely has no button (onSend(false)) takes it back; any other error there still counts as sent.
-export async function loginFlow(V: Cdp, vpnUrl: string, creds: () => Promise<[string, string]>, motp: () => string, clock: Clock, onSend: (sent: boolean) => void = () => {}): Promise<string> {
+export async function loginFlow(V: Cdp, vpnUrl: string, creds: () => Promise<[string, string]>, motp: () => string, clock: Clock, onSend: (sent: boolean) => void = () => {}, shortWait = false): Promise<string> {
   const frames = async (): Promise<Frame[]> => {
     const all: Frame[] = [];
     const walk = (f: any) => { all.push(f.frame); (f.childFrames || []).forEach(walk); };
@@ -282,7 +319,7 @@ export async function loginFlow(V: Cdp, vpnUrl: string, creds: () => Promise<[st
   await V.send("Page.enable");
   const nav = (await V.send("Page.navigate", { url: vpnUrl }))?.result;
   if (nav?.errorText) throw new Error(`navigate: ${nav.errorText}`);
-  const fr = await waitFrame(/login\.jsp/, 45, 2000, /act=1/);
+  const fr = await waitFrame(/login\.jsp/, shortWait ? 8 : 45, 2000, /act=1/);
   if (!fr) return "no login page";
   const ctx = await loginPage(V.send, fr, clock);
   const otpChoice = await evalIn(V.send, ctx, `(()=>{const e=document.querySelector("input[name=vxs][value='2']");if(!e)return false;e.click();return e.checked===true})()`);
@@ -334,8 +371,11 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
   const ps = async (cmd: string): Promise<string> =>
     (await runner(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", o.pcSsh, "powershell", "-NoProfile", "-EncodedCommand", Buffer.from(cmd, "utf16le").toString("base64")], { timeoutMs: 90_000 })).out;
   const tunnelUp = () => fetch(`${base}/json/version`, { signal: AbortSignal.timeout(4000) }).then((r) => r.ok, () => false);
-  const ensureAgents = async () => {
-    await ps(`if(-not (Get-Process SecuwayUPort -ErrorAction SilentlyContinue)){Start-ScheduledTask -TaskName ${psQuote(o.secuwayTask)}; Start-Sleep 5}; try{(Invoke-WebRequest -UseBasicParsing http://127.0.0.1:${o.edgePort}/json/version -TimeoutSec 4) | Out-Null}catch{Start-ScheduledTask -TaskName ${psQuote(o.edgeTask)}; Start-Sleep 8}`);
+  const ensureAgents: KeepDeps["ensureAgents"] = async (mode) => {
+    if (mode !== "existing-edge") {
+      const startAgent = mode === "after-agent-restart" ? "" : `if(-not (Get-Process SecuwayUPort -ErrorAction SilentlyContinue)){Start-ScheduledTask -TaskName ${psQuote(o.secuwayTask)}; Start-Sleep 5}; `;
+      await ps(`${startAgent}try{(Invoke-WebRequest -UseBasicParsing http://127.0.0.1:${o.edgePort}/json/version -TimeoutSec 4) | Out-Null}catch{Start-ScheduledTask -TaskName ${psQuote(o.edgeTask)}; Start-Sleep 8}`);
+    }
     const key = `${o.pcSsh} ${o.cdpPort}:127.0.0.1:${o.edgePort}`;
     if (tunnel.key !== undefined && tunnel.key !== key) await stopTunnel(tunnel);
     if (await tunnelUp()) return;
@@ -382,11 +422,11 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
     return { send, dialogs, close: () => ws.close() };
   };
   let sent = false;
-  const login = async (): Promise<string> => {
+  const login = async (shortWait = false): Promise<string> => {
     sent = false;
     const V = await cdp();
     try {
-      return await loginFlow(V, o.vpnUrl, creds, motp, clock, (v) => { sent = v; });
+      return await loginFlow(V, o.vpnUrl, creds, motp, clock, (v) => { sent = v; }, shortWait);
     } finally {
       V.close();
     }
@@ -415,6 +455,7 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
       if (unsaved) throw new Error(unsaved);
     },
     wait: (ms) => clock.sleep(ms),
+    now: () => clock.now(),
     restartAgent: async () => { await ps(`Stop-Process -Name SecuwayUPort -Force -ErrorAction SilentlyContinue; Start-Sleep 2; Start-ScheduledTask -TaskName ${psQuote(o.secuwayTask)}; Start-Sleep 8`); },
     // Lists the msedge processes, stops only those edgePids picks (pids, never a name), starts edgeTask again and
     // waits up to 20 s for its debugging port.

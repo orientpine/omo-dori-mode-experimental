@@ -1,13 +1,32 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { credsFrom, inWindow, keepConfig, keepRun, keepTick, loginFlow, realDeps, totp, typeInto, vpnState, type Cdp, type KeepDeps, type KeepOptions, type Tunnel, type TunnelProc, type VpnState } from "../../setups/moodori-vpn-keep/keep.ts";
 
 const KEEP = join(import.meta.dir, "../../setups/moodori-vpn-keep/keep.ts");
 
+test("--once with a disabled config exits successfully without entering a recovery round", () => {
+  const home = mkdtempSync(join(tmpdir(), "vpn-keep-off-"));
+  try {
+    const path = join(home, "disabled.json");
+    writeFileSync(path, JSON.stringify({ enabled: false }));
+    const p = Bun.spawnSync([process.execPath, KEEP, "--once"], {
+      cwd: home,
+      env: { HOME: home, PATH: home, DORI_ENV_FILE: "/dev/null", DORI_VPN_KEEP_CONFIG: path },
+      timeout: 3000,
+    });
+    expect(p.exitCode).toBe(0);
+    expect(p.stderr.toString()).toBe("");
+    expect(p.stdout.toString().trim().split("\n")).toHaveLength(1);
+    expect(p.stdout.toString()).toContain(`VPN_KEEP_OFF ${path} (enabled is not true)`);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("unsupported status and mixed flags are rejected before loading the keeper configuration", () => {
-  for (const flags of [["--status"], ["--dry-run"], ["--once", "--status"]]) {
+  for (const flags of [["--status"], ["--dry-run"], ["--once", "--status"], ["--unknown"]]) {
     const p = Bun.spawnSync([process.execPath, KEEP, ...flags], {
       env: { ...process.env, DORI_VPN_KEEP_CONFIG: "/dev/null", DORI_ENV_FILE: "/dev/null" },
     });
@@ -31,8 +50,11 @@ test("vpn keep is off without a config file or without enabled: true, and an ena
   expect(options()).toEqual({
     pcSsh: "user@pc.example", vpnUrl: "https://vpn.example.com/", credsCommand: ["printf", "id\\npw\\n"], motpFile: "/home/x/motp.json",
     secuwayTask: "moodori-secuway", edgeTask: "moodori-edge", edgeProfile: "moodori-edge", edgePort: 9222, cdpPort: 9224,
-    days: [1, 2, 3, 4, 5], hours: [8, 20], timeZone: "Asia/Seoul", intervalMs: 60000, maxFails: 3, restMs: 900000, pauseFile: "/tmp/moodori-vpn-keep.pause", inbox: "/home/x/.dori/state/discord/inbox.jsonl",
+    days: [1, 2, 3, 4, 5], hours: [8, 20], timeZone: "Asia/Seoul", intervalMs: 60000, maxFails: 3, restMs: 900000, preemptMinutes: 0, pauseFile: "/tmp/moodori-vpn-keep.pause", inbox: "/home/x/.dori/state/discord/inbox.jsonl",
   });
+  for (const preemptMinutes of [-1, 1.5, "25", null]) {
+    expect(() => options({ preemptMinutes })).toThrow("preemptMinutes must be a non-negative integer");
+  }
 });
 
 test("the VPN is up only when sslvpn.log's last start/stop line is a completed start and a SecuwaySSL process runs", () => {
@@ -137,7 +159,8 @@ const deps = (state: VpnState | VpnState[], logins: string[], over: Partial<Keep
     paused: async () => false,
     state: async () => { calls.push("state"); return (states.length > 1 ? states.shift() : states[0]) ?? "DOWN"; },
     link: async (since) => { calls.push("link"); const up = ((states.length > 1 ? states.shift() : states[0]) ?? "DOWN") === "UP"; return up ? { up, at: since + 1000 } : { up, why: "no Completed start after the last stop" }; },
-    wait: async () => { calls.push("wait"); }, ensureAgents: async () => { calls.push("agents"); },
+    wait: async () => { calls.push("wait"); }, ensureAgents: async (mode) => { calls.push(mode ?? "agents"); },
+    now: () => MON_10_KST.getTime(),
     login: async () => { const r = logins.shift() ?? "FAIL"; calls.push(`login:${r}`); if (r.startsWith("throw")) throw new Error(r); return r; },
     restartAgent: async () => { calls.push("restart"); }, restartEdge: async () => { calls.push("restartEdge"); }, sent: () => false, stop: async (why) => { calls.push(`stop:${why}`); },
     log: (line) => calls.push(`log:${line}`),
@@ -159,15 +182,28 @@ test("an up VPN, a pause file or the time outside the window does nothing but wa
   expect(evening.calls).toEqual([]);
 });
 
-test("a down VPN starts the agents and logs in; a login page that never comes restarts the agent once", async () => {
+test("a down VPN first uses existing Edge and a verified direct login skips both restarts", async () => {
   const o = options();
   const ok = deps(["DOWN", "DOWN", "UP"], ["OK"]);
   const s = { fails: 2 };
   expect(await keepTick(o, s, ok.d, MON_10_KST)).toBe(60000);
-  expect(ok.calls).toEqual(["state", "log:DOWN", "agents", "login:OK", "wait", "link", "wait", "link", "log:RELOGIN OK"]);
+  expect(ok.calls).toEqual(["state", "log:DOWN", "existing-edge", "login:OK", "wait", "link", "wait", "link", "log:RELOGIN_DIRECT OK", "log:RELOGIN OK"]);
   expect(s.fails).toBe(0);
+});
+
+test("a stuck agent check falls back to one agent restart then one Edge restart", async () => {
+  const stuck = deps(["DOWN", "UP"], ["no login page", "no login page", "OK"]);
+  await keepTick(options(), { fails: 0 }, stuck.d, MON_10_KST);
+  expect(stuck.calls).toEqual([
+    "state", "log:DOWN", "existing-edge", "login:no login page", "log:RELOGIN_DIRECT FAIL",
+    "log:AGENT_RESTART", "restart", "after-agent-restart", "login:no login page",
+    "log:VPN_EDGE_RESTART", "restartEdge", "login:OK", "wait", "link", "log:RELOGIN OK",
+  ]);
+});
+
+test("NOLOG still starts missing processes before the first login", async () => {
   const stuck = deps(["NOLOG", "UP"], ["no login page", "OK"]);
-  await keepTick(o, { fails: 0 }, stuck.d, MON_10_KST);
+  await keepTick(options(), { fails: 0 }, stuck.d, MON_10_KST);
   expect(stuck.calls).toEqual(["state", "log:NOLOG", "agents", "login:no login page", "log:AGENT_RESTART", "restart", "login:OK", "wait", "link", "log:RELOGIN OK"]);
 });
 
@@ -177,9 +213,12 @@ test("three failed rounds in a row rest 15 minutes and start counting again; a l
   const waits: number[] = [];
   const logs: string[] = [];
   for (const pair of [["FAIL x", "FAIL y"], ["throw tunnel", "FAIL z"], ["no cert", "FAIL w"], ["FAIL v", "FAIL u"]]) {
-    const r = deps("DOWN", pair);
+    const r = deps("DOWN", [...pair]);
     waits.push(await keepTick(o, s, r.d, MON_10_KST));
-    logs.push(...r.calls.filter((c) => c.startsWith("log:RELOGIN") || c.startsWith("log:GIVEUP")));
+    expect(r.calls.filter((c) => c.startsWith("login:"))).toEqual(pair.map((result) => `login:${result}`));
+    expect(r.calls).toContain("restart");
+    expect(r.calls).not.toContain("restartEdge");
+    logs.push(...r.calls.filter((c) => c.startsWith("log:RELOGIN ") || c.startsWith("log:GIVEUP")));
   }
   expect(waits).toEqual([60000, 60000, 900000, 60000]);
   await keepTick(o, s, deps("UP", []).d, MON_10_KST);
@@ -187,7 +226,7 @@ test("three failed rounds in a row rest 15 minutes and start counting again; a l
   s.fails = 2;
   await keepTick(o, s, deps("UP", []).d, MON_10_KST);
   expect(await keepTick(o, s, deps("DOWN", ["FAIL a", "FAIL b"]).d, MON_10_KST)).toBe(60000);
-  expect(logs).toEqual(["log:RELOGIN FAIL y", "log:RELOGIN FAIL z", "log:RELOGIN FAIL w", "log:GIVEUP after 3 fails, resting 15 min", "log:RELOGIN FAIL u"]);
+  expect(logs).toEqual(["log:RELOGIN FAIL", "log:RELOGIN FAIL", "log:RELOGIN FAIL", "log:GIVEUP after 3 fails, resting 15 min", "log:RELOGIN FAIL"]);
   expect(s.fails).toBe(1);
 });
 
@@ -202,11 +241,89 @@ test("a portal login whose tunnel never comes up within 30 s is a failed round, 
   }
   expect(waits).toEqual([60000, 60000, 900000]);
   expect(r.calls.filter((c) => c === "wait").length).toBe(6);
-  expect(r.calls.filter((c) => c.startsWith("log:RELOGIN") || c.startsWith("log:GIVEUP"))).toEqual(["log:RELOGIN OK portal, VPN still down after 30 s (no Completed start after the last stop)", "log:GIVEUP after 3 fails, resting 15 min"]);
+  expect(r.calls).not.toContain("restart");
+  expect(r.calls.filter((c) => c.startsWith("log:RELOGIN") || c.startsWith("log:GIVEUP"))).toEqual(["log:RELOGIN_DIRECT FAIL", "log:RELOGIN OK portal, VPN still down after 30 s (no Completed start after the last stop)", "log:GIVEUP after 3 fails, resting 15 min"]);
+});
+
+test("failed direct login after submission stops without retry, redacts portal text, and stays paused", async () => {
+  for (const writable of [true, false]) {
+    let paused = false;
+    const s = { fails: 2 };
+    const r = deps("DOWN", ["FAIL dialog-echo"], {
+      sent: () => true,
+      paused: async () => paused,
+      stop: async (why) => {
+        expect(why).toBe("RELOGIN FAIL");
+        if (!writable) throw new Error("test pause write failure");
+        paused = true;
+      },
+    });
+    await keepTick(options(), s, r.d, MON_10_KST);
+    expect(r.calls.filter((c) => c.startsWith("login:"))).toHaveLength(1);
+    expect(r.calls.filter((c) => c.startsWith("log:")).join("\n")).not.toContain("dialog-echo");
+    expect(r.calls.some((c) => c.startsWith(writable ? "log:STOP " : "log:STOP_NOT_SAVED "))).toBe(true);
+    expect(r.calls).not.toContain("restart");
+    expect(s.fails).toBe(0);
+    const after = deps("DOWN", ["OK"], { paused: async () => paused });
+    await keepTick(options(), s, after.d, MON_10_KST);
+    expect(after.calls).toEqual([]);
+  }
+});
+
+test("a pause raised during the direct attempt prevents fallback", async () => {
+  let paused = false;
+  const r = deps("DOWN", [], {
+    paused: async () => paused,
+    login: async () => { paused = true; return "no login page"; },
+  });
+  await keepTick(options(), { fails: 0 }, r.d, MON_10_KST);
+  expect(r.calls).toContain("log:RELOGIN_DIRECT FAIL");
+  expect(r.calls).not.toContain("restart");
+});
+
+test("preempt stays off by default and never runs for an untracked up tunnel", async () => {
+  const now = new Date("2026-11-02T01:26:00Z");
+  const r = deps("UP", ["OK"]);
+  await keepTick(options(), { fails: 0, lastReloginAt: MON_10_KST.getTime() }, r.d, now);
+  await keepTick(options({ preemptMinutes: 25 }), { fails: 0 }, r.d, now);
+  expect(r.calls).toEqual(["state", "state"]);
+});
+
+test("a preempt attempt runs once per session when due, only inside the unpaused weekday window", async () => {
+  const o = options({ preemptMinutes: 25, days: [1, 6] });
+  const s = { fails: 0, lastReloginAt: MON_10_KST.getTime() };
+  const r = deps(["DOWN", "UP"], ["no login page"]);
+  await keepTick(o, s, deps("UP", [], { paused: async () => true }).d, new Date("2026-11-02T01:25:00Z"));
+  const early = deps("UP", []);
+  await keepTick(o, s, early.d, new Date("2026-11-02T01:24:59Z"));
+  expect(early.calls).toEqual(["state"]);
+  const outside = deps("UP", []);
+  await keepTick(o, s, outside.d, new Date("2026-11-02T11:00:00Z")); // after hours
+  await keepTick(o, s, outside.d, new Date("2026-11-07T01:00:00Z")); // configured Saturday
+  expect(outside.calls).toEqual(["state"]);
+
+  // The old tunnel still reports UP but there is no new Completed line for the attempted refresh.
+  const refresh = { ...r.d, state: async () => "UP" as const };
+  await keepTick(o, s, refresh, new Date("2026-11-02T01:25:00Z"));
+  await keepTick(o, s, refresh, new Date("2026-11-02T01:26:00Z"));
+  expect(r.calls).toEqual(["log:RELOGIN_PREEMPT", "existing-edge", "login:no login page", "log:RELOGIN_DIRECT FAIL", "link", "log:RELOGIN no login page"]);
+  expect(s.fails).toBe(1);
+});
+
+test("a verified preempt starts the timer over from the new RELOGIN OK", async () => {
+  const o = options({ preemptMinutes: 25 });
+  const s = { fails: 0, lastReloginAt: MON_10_KST.getTime() };
+  const verifiedAt = new Date("2026-11-02T01:25:40Z").getTime();
+  const r = deps("UP", ["OK", "OK"], { now: () => verifiedAt });
+  for (const time of ["01:25:00", "01:50:00", "01:50:40"]) {
+    await keepTick(o, s, r.d, new Date(`2026-11-02T${time}Z`));
+  }
+  expect(r.calls.filter((c) => c === "log:RELOGIN_PREEMPT")).toHaveLength(2);
+  expect(r.calls.filter((c) => c === "log:RELOGIN_DIRECT OK")).toHaveLength(2);
 });
 
 // A scripted Secuway portal behind a fake CDP: frames move on after the login and the OTP send buttons are clicked.
-type Page = { otpChoice?: boolean; focus?: Record<string, boolean>; throwOn?: string; holds?: Record<string, number>; noOtpField?: boolean; navError?: string; protocolError?: string };
+type Page = { otpChoice?: boolean; focus?: Record<string, boolean>; throwOn?: string; holds?: Record<string, number>; noOtpField?: boolean; navError?: string; protocolError?: string; stuckAgentCheck?: boolean };
 const fakePortal = (page: Page = {}) => {
   const typed: string[] = [];
   const clicked: string[] = [];
@@ -217,7 +334,7 @@ const fakePortal = (page: Page = {}) => {
   const send = async (method: string, params: Record<string, unknown> = {}): Promise<unknown> => {
     if (page.protocolError === method) throw new Error(`${method}: protocol error`);
     if (method === "Page.navigate") return { result: page.navError ? { errorText: page.navError } : { frameId: "top" } };
-    if (method === "Page.getFrameTree") return { result: { frameTree: frame(stage === "login" ? "https://vpn.example.com/login.jsp" : stage === "cert" ? "https://vpn.example.com/flag3_cert.jsp" : "https://vpn.example.com/bookmark.jsp") } };
+    if (method === "Page.getFrameTree") return { result: { frameTree: frame(page.stuckAgentCheck ? "https://vpn.example.com/activexloading" : stage === "login" ? "https://vpn.example.com/login.jsp" : stage === "cert" ? "https://vpn.example.com/flag3_cert.jsp" : "https://vpn.example.com/bookmark.jsp") } };
     if (method === "Page.createIsolatedWorld") return { result: { executionContextId: 7 } };
     if (method === "Input.insertText") { typed.push(`${focused}=${params["text"]}`); value[focused] = page.holds?.[focused] ?? String(params["text"]).length; return { result: {} }; }
     if (method !== "Runtime.evaluate") return { result: {} };
@@ -245,6 +362,18 @@ const flow = (page: Page) => {
 
 test("the login flow types the account and the MOTP code each into its own focused field and ends OK at the bookmark page", async () => {
   expect(await flow({})).toEqual({ r: "OK", typed: ["userid=the-id", "userpw=the-pw", "usersms=123456"], clicked: ["login", "otp"] });
+});
+
+test("a stuck agent check gives up sooner on the direct path without reading credentials", async () => {
+  for (const [direct, limit] of [[true, 16_000], [false, 90_000]] as const) {
+    const p = fakePortal({ stuckAgentCheck: true });
+    let elapsed = 0;
+    const clock = { ...instant, sleep: async (ms: number) => { elapsed += ms; } };
+    const unexpected = (): never => { throw new Error("credentials must not be read on the agent check page"); };
+    expect(await loginFlow(p.V, "https://vpn.example.com/", unexpected, unexpected, clock, undefined, direct)).toBe("no login page");
+    expect(elapsed).toBe(limit);
+    expect(p.typed).toEqual([]);
+  }
 });
 
 test("a field that is missing, not focused, throws in the page or does not hold the text gets no secret and stops the login", async () => {
