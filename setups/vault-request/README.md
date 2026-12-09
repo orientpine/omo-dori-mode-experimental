@@ -144,6 +144,34 @@ effects, and never return secrets, including transformed or fragmented
 credentials. The wrapper's output filter and direct-path check are backstops,
 not substitutes for that review.
 
+## KakaoTalk (dori-kakao)
+
+The KakaoTalk session stays in the watcher account `dori-kakao`; the lead reaches it only through this wrapper,
+with exactly the commands OkDori's `sudo -u dori-kakao /opt/dori-kakao/bin/kakao` line reaches and no count limits:
+
+| kakao (OkDori) | request | basis |
+|---|---|---|
+| `chat list --all` | `kakao.rooms` | none |
+| `message list <chat> -n N` | `kakao.read` / `kakao.read-asked` | none / owner card for a room in `ask_rooms` |
+| `member list <chat>` | `kakao.members` | none |
+| `message mark-read <chat> <log>` | `kakao.mark-read` | none |
+| `whoami` | `kakao.whoami` | none |
+| `message send` | `kakao.reply <alias> <sha256>` | owner card, or `kakao:<chat>/<log>` name-call |
+| `message upload-tar` | `kakao.send-file <alias> <sha256>.<ext>` | owner card, or `kakao:<chat>/<log>` name-call |
+| `chat leave` | `kakao.leave <alias>` | owner card |
+
+Sends and leaves name a room by alias from the root-owned allow-list `/etc/dori-kakao/reply-rooms.json`
+(`rooms` alias -> chat id and class `standing|confirm`, `confirm_authors`, `ask_rooms`); empty, every send is
+refused. A name-call is a message in that same room at most 30 minutes old that the watcher's proof socket
+(`SO_PEERCRED` = `dori-kakao`) reports with `mentions_self`; each one is spent once. A `confirm` room or a
+name-call by a `confirm_authors` id takes the owner card only. The body goes to
+`/var/lib/dori-kakao-drafts/<sha256>.txt` and a file to `/var/lib/dori-kakao-outbox/<sha256>.<ext>` (both
+`dori-kakao:<lead group> 1730`, written mode 0644), never in argv; `kakao-vault` checks the hash, sends, and
+removes it. `kakao-vault` logs alias, sha256 prefix, size, evidence kind and result to
+`/var/log/dori-vault/dori-kakao/reply.jsonl`, never a body, chat id or link. `root-vault-kakao-reply.py` installs
+it all (shape and parity check first) and rolls it back; okdori's own line is left for a later step.
+The 30-second wrapper bound covers an upload and `chat list --all` too.
+
 ## Tests
 
 ```sh

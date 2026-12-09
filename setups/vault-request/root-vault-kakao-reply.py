@@ -1,0 +1,509 @@
+#!/usr/bin/python3 -I
+"""One owner root line: OkDori's KakaoTalk commands for the lead as fixed vault requests of dori-kakao.
+
+  --install          1 shape: /etc/dori-kakao (names, owner, mode, key names) and /etc/sudoers.d/dori-kakao
+                       (subject, runas, command paths, the subcommands that kakao allows); refuses unless that
+                       command set is exactly PARITY
+                     2 install: kakao-vault, the room allow-list (asked of root), dori-kakao.json, state, the
+                       oriclaw drop-in
+                     3 verify: owner, mode and sha256 of each file, visudo, and a refused probe through the wrapper
+  --rooms            ask the room allow-list again and replace it
+  --token            replace the card reader bot token
+  --test-send ID     one fixed text to owner-self, on the owner's answer message ID (one use)
+  --rollback         remove the drop-in, both JSON files and kakao-vault; ledgers, logs, token and spools stay
+okdori's /etc/sudoers.d/dori-kakao line is only read here; a later step narrows it.
+Every value root types stays off the screen except aliases, classes and counts; no chat id, token or body."""
+from __future__ import annotations
+
+import ast
+import fcntl
+import getpass
+import grp
+import hashlib
+import json
+import os
+import pwd
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+ACCOUNT, ACCOUNT_UID, LEAD = "dori-kakao", 995, "oriclaw"
+KAKAO_BIN = "/opt/dori-kakao/bin/kakao"
+VAULT_BIN = "/opt/dori-kakao/bin/kakao-vault"
+WRAPPER = Path("usr/local/bin/vault-request")
+CARD_CHECKER = Path("usr/local/libexec/dori-vault/check-card-discord")
+KAKAO = Path(KAKAO_BIN[1:])
+HELPER = Path(VAULT_BIN[1:])
+ETC = Path("etc/dori-kakao")
+ROOMS = ETC / "reply-rooms.json"
+OKDORI_SUDO = Path("etc/sudoers.d/dori-kakao")
+SUDO = Path("etc/sudoers.d/dori-kakao-oriclaw")
+VAULT_CFG = Path("etc/dori-vault/dori-kakao.json")
+LEAD_CFG = Path("etc/dori-vault/dori-vault.json")
+VAULT = Path("var/lib/dori-kakao/vault")
+WATCH_ROOMS = Path("var/lib/dori-kakao/state/kakao-rooms.json")
+SPOOLS = (Path("var/lib/dori-kakao-drafts"), Path("var/lib/dori-kakao-outbox"))
+LOGS = Path("var/log/dori-vault/dori-kakao")
+RULE = f"{LEAD} ALL=({ACCOUNT}) NOPASSWD: NOSETENV: /usr/local/bin/vault-request\n"
+TEST_TEXT = "짱돌 카톡 답장 시험 1회"
+PINS = {"kakao-vault": "76a4111a6b00ae7733d043571460520602ccba65b375d5537d02a4eca172c883"}
+LIVE_PINS = {
+    WRAPPER: "2400a2c398905902d1dfcab1fb4e96ab68c1c3423594c0cf5d6d1c620fb7bd91",
+    CARD_CHECKER: "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a",
+    KAKAO: "42502ae7002c39551df37ef9820c28a46ba720905e4e101b4f1915cbd5c375c0",
+}
+# What okdori's sudo line reaches (kakao's own allow-list) -> the vault request that gives the lead the same.
+PARITY = {
+    ("chat", "list"): "kakao.rooms",
+    ("chat", "leave"): "kakao.leave",
+    ("message", "list"): "kakao.read",
+    ("message", "send"): "kakao.reply",
+    ("message", "mark-read"): "kakao.mark-read",
+    ("message", "upload-tar"): "kakao.send-file",
+    ("member", "list"): "kakao.members",
+    ("whoami",): "kakao.whoami",
+}
+USAGE_ONLY = {("help",), ("--help",), ("-h",), ("--version",), ("-V",)}
+CHAT = {"pattern": "[0-9]{1,20}", "max_length": 20}
+ALIAS = {"pattern": "[a-z0-9][a-z0-9-]{0,31}", "max_length": 32}
+
+
+def request(kind: str, argv: list[str], *args: dict) -> dict:
+    return {"kind": kind, "argv": argv, "args": list(args)}
+
+
+REQUESTS = {
+    "kakao.rooms": request("read", [KAKAO_BIN, "chat", "list", "--all"]),
+    "kakao.read": request("read", [VAULT_BIN, "--read", "{0}", "{1}"], CHAT, {"pattern": "[1-9][0-9]{0,2}", "max_length": 3}),
+    "kakao.read-asked": request("write-outside", [VAULT_BIN, "--read-asked", "{0}", "{1}"], CHAT,
+                                {"pattern": "[1-9][0-9]{0,2}", "max_length": 3}),
+    "kakao.members": request("read", [KAKAO_BIN, "member", "list", "{0}"], CHAT),
+    "kakao.mark-read": request("read", [KAKAO_BIN, "message", "mark-read", "{0}", "{1}"], CHAT, CHAT),
+    "kakao.whoami": request("read", [KAKAO_BIN, "whoami"]),
+    "kakao.reply": request("write-outside", [VAULT_BIN, "--send", "{0}", "{1}"], ALIAS,
+                           {"pattern": "[0-9a-f]{64}", "max_length": 64}),
+    "kakao.send-file": request("write-outside", [VAULT_BIN, "--send-file", "{0}", "{1}"], ALIAS,
+                               {"pattern": "[0-9a-f]{64}\\.[a-z0-9]{1,8}", "max_length": 73}),
+    "kakao.leave": request("write-outside", [VAULT_BIN, "--leave", "{0}"], ALIAS),
+}
+SNOWFLAKE = re.compile(r"[1-9][0-9]{16,19}")
+RULE_LINE = re.compile(r"(\S+)\s+\S+\s*=\s*(?:\(([^)]*)\)\s*)?((?:[A-Z_]+:\s*)*)(.*)")
+
+
+class Stop(Exception):
+    """A REFUSE line: nothing further is done."""
+
+
+@dataclass(frozen=True)
+class Ids:
+    kakao_uid: int
+    kakao_gid: int
+    lead_uid: int
+    lead_gid: int
+    root_uid: int = 0
+    root_gid: int = 0
+
+
+def need(ok: bool, why: str) -> None:
+    if not ok:
+        raise Stop(why)
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def name_of(uid: int, gid: int) -> str:
+    try:
+        user = pwd.getpwuid(uid).pw_name
+    except KeyError:
+        user = str(uid)
+    try:
+        group = grp.getgrgid(gid).gr_name
+    except KeyError:
+        group = str(gid)
+    return f"{user}:{group}"
+
+
+def describe(path: Path) -> str:
+    st = path.lstat()
+    kind = ("dir" if stat.S_ISDIR(st.st_mode) else "file" if stat.S_ISREG(st.st_mode)
+            else "symlink" if stat.S_ISLNK(st.st_mode) else "other")
+    return f"{kind} {name_of(st.st_uid, st.st_gid)} {stat.S_IMODE(st.st_mode):04o}"
+
+
+def key_names(path: Path) -> list[str]:
+    """Names only: top-level JSON keys, or the KEY of each KEY=value line."""
+    data = path.read_bytes()[:1 << 20]
+    if path.name.endswith(".json"):
+        try:
+            parsed = json.loads(data)
+        except ValueError:
+            return ["<not json>"]
+        return sorted(parsed) if isinstance(parsed, dict) else [f"<{type(parsed).__name__}>"]
+    return [m[1] for m in re.finditer(r"(?m)^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=", data.decode("utf-8", "replace"))]
+
+
+def sudo_rules(text: str) -> list[tuple[str, str, list[str]]]:
+    rules = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") and not line.startswith("#include"):
+            continue
+        match = RULE_LINE.fullmatch(line)
+        if not match or line.startswith(("Defaults", "#include", "@include")):
+            rules.append((line.split()[0], "-", ["<not a user rule>"]))
+            continue
+        commands = [c.strip() for c in match[4].split(",") if c.strip()]
+        rules.append((match[1], match[2] or "root", commands))
+    return rules
+
+
+def command_shape(command: str) -> str:
+    path, _, args = command.partition(" ")
+    return f"{path}(any args)" if not args else f"{path}(fixed args)"
+
+
+def kakao_commands(source: bytes) -> set[tuple[str, ...]]:
+    """The subcommands kakao.py lets through: ALLOWED pairs, ALONE words, and its upload-tar branch."""
+    tree = ast.parse(source)
+    names: dict[str, object] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            try:
+                names[node.targets[0].id] = ast.literal_eval(node.value)
+            except ValueError:
+                continue
+    commands = {tuple(pair) for pair in names.get("ALLOWED", set())}
+    commands |= {(word,) for word in names.get("ALONE", set())}
+    if b'("message", "upload-tar")' in source:
+        commands.add(("message", "upload-tar"))
+    return commands
+
+
+def shape(root: Path, say: Callable[[str], None]) -> None:
+    etc = root / ETC
+    say(f"SHAPE /{ETC} {describe(etc)}")
+    for path in sorted(etc.iterdir()):
+        line = f"  {path.name} {describe(path)}"
+        if stat.S_ISREG(path.lstat().st_mode):
+            line += " keys=" + (",".join(key_names(path)) or "-")
+        say(line)
+    for sudo in (OKDORI_SUDO, SUDO):
+        path = root / sudo
+        if not os.path.lexists(path):
+            say(f"SHAPE /{sudo} absent")
+            continue
+        say(f"SHAPE /{sudo} {describe(path)}")
+        for subject, runas, commands in sudo_rules(path.read_text()):
+            say(f"  rule subject={subject} runas={runas} commands={','.join(command_shape(c) for c in commands)}")
+
+
+def parity(root: Path, say: Callable[[str], None]) -> None:
+    """okdori's line must reach exactly what PARITY gives the lead, through kakao's own allow-list."""
+    rules = sudo_rules((root / OKDORI_SUDO).read_text())
+    allowed = kakao_commands((root / KAKAO).read_bytes())
+    say("PARITY kakao subcommands: " + ", ".join(" ".join(c) for c in sorted(allowed)))
+    expected = [("okdori", ACCOUNT, [KAKAO_BIN])]
+    problems = []
+    if rules != expected:
+        problems.append(f"sudo rules are {[(s, r, [command_shape(c) for c in cs]) for s, r, cs in rules]}, "
+                        f"expected okdori runas {ACCOUNT} {KAKAO_BIN}(any args)")
+    if extra := allowed - set(PARITY) - USAGE_ONLY:
+        problems.append("the line permits more than the vault requests: " + ", ".join(" ".join(c) for c in sorted(extra)))
+    if missing := set(PARITY) - allowed:
+        problems.append("the vault requests give more than the line: " + ", ".join(" ".join(c) for c in sorted(missing)))
+    for problem in problems:
+        say("REFUSE parity: " + problem)
+    need(not problems, "okdori's command set differs from the vault requests; nothing installed")
+    for command, name in sorted(PARITY.items()):
+        say(f"PASS parity {' '.join(command)} -> {name}")
+
+
+def regular(path: Path, uid: int) -> bytes:
+    st = path.lstat()
+    need(stat.S_ISREG(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o022 and st.st_nlink == 1,
+         f"/{path} is not a plain file owned by {uid}")
+    return path.read_bytes()
+
+
+def put(path: Path, data: bytes, mode: int, uid: int, gid: int) -> None:
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".")
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            os.fchown(out.fileno(), uid, gid)
+            os.fchmod(out.fileno(), mode)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temp, path)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+def directory(path: Path, mode: int, uid: int, gid: int) -> None:
+    if not os.path.lexists(path):
+        path.mkdir(mode=mode)
+        os.chown(path, uid, gid)
+        path.chmod(mode)
+    st = path.lstat()
+    need(stat.S_ISDIR(st.st_mode) and (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (uid, gid, mode),
+         f"/{path} exists with another owner or mode")
+
+
+def keep_file(path: Path, uid: int, gid: int) -> None:
+    """Ledgers and logs: created empty once, never reset."""
+    if not os.path.lexists(path):
+        put(path, b"", 0o600, uid, gid)
+    st = path.lstat()
+    need(stat.S_ISREG(st.st_mode) and st.st_uid == uid and stat.S_IMODE(st.st_mode) == 0o600,
+         f"/{path} exists with another owner or mode")
+
+
+def ask_ids(ask: Callable[[str], str], prompt: str) -> list[str]:
+    answer = ask(prompt).strip()
+    ids = [part.strip() for part in answer.split(",") if part.strip()]
+    need(all(re.fullmatch(r"[0-9]{1,20}", i) for i in ids), "ids are digits only")
+    return ids
+
+
+def ask_rooms(root: Path, ask: Callable[[str], str], say: Callable[[str], None]) -> dict:
+    """D-K1/D-K3: root picks rooms by number from the watcher's room list; names are shown, ids never."""
+    try:
+        known = json.loads((root / WATCH_ROOMS).read_bytes())
+        names = sorted(n for n, v in known.items() if isinstance(v, dict) and re.fullmatch(r"[0-9]{1,20}", str(v.get("id"))))
+    except (OSError, ValueError, AttributeError):
+        names = []
+    say(f"rooms the watcher knows: {len(names)}")
+    for i, name in enumerate(names, 1):
+        say(f"  [{i}] {name}")
+
+    def pick(prompt: str) -> str | None:
+        answer = ask(prompt).strip()
+        if not answer:
+            return None
+        need(answer.isdigit() and 1 <= int(answer) <= len(names), "pick a listed number")
+        return str(known[names[int(answer) - 1]]["id"])
+
+    rooms: dict[str, dict] = {}
+    if (chat := pick("number of the owner's own chat (나와의 채팅) for owner-self [Enter = none]: ")) is not None:
+        rooms["owner-self"] = {"chat": chat, "class": "standing"}
+    while (chat := pick("another room number to allow [Enter = done]: ")) is not None:
+        alias = ask("  alias (a-z 0-9 -): ").strip()
+        need(re.fullmatch(ALIAS["pattern"], alias) is not None and alias not in rooms and not alias.startswith("zz-probe"),
+             "alias must be new and match [a-z0-9][a-z0-9-]{0,31}")
+        kind = ask("  class standing|confirm (confirm = spouse rule, owner card only): ").strip()
+        need(kind in ("standing", "confirm"), "class is standing or confirm")
+        rooms[alias] = {"chat": chat, "class": kind}
+    asked = []
+    while (chat := pick("room number read only on the owner's ask (D-K5) [Enter = done]: ")) is not None:
+        asked.append(chat)
+    authors = ask_ids(ask, "KakaoTalk user ids under the spouse-confirm rule, comma-separated [Enter = none]: ")
+    listed = ", ".join(alias + "=" + entry["class"] for alias, entry in rooms.items()) or "none: every send refused"
+    say(f"allow-list: {len(rooms)} rooms ({listed}), {len(asked)} ask-only rooms, {len(authors)} confirm authors")
+    return {"rooms": rooms, "confirm_authors": authors, "ask_rooms": asked}
+
+
+def card_policy(root: Path, ask: Callable[[str], str], say: Callable[[str], None]) -> dict:
+    try:
+        lead = json.loads((root / LEAD_CFG).read_bytes()).get("discord_card", {})
+        card = {k: lead[k] for k in ("owner_id", "card_bot_id", "allowed_channel_ids")}
+    except (OSError, ValueError, KeyError, AttributeError):
+        card = None
+    if card is not None:
+        say(f"card owner {card['owner_id']}, card bot {card['card_bot_id']}, channels {','.join(card['allowed_channel_ids'])} "
+            "(from dori-vault.json)")
+        if ask("use these for dori-kakao cards? [Y/n] ").strip().lower() in ("", "y", "yes"):
+            return card
+    card = {"owner_id": ask("owner Discord user id: ").strip(), "card_bot_id": ask("card bot user id: ").strip(),
+            "allowed_channel_ids": ask_ids(ask, "card channel ids, comma-separated: ")}
+    need(all(SNOWFLAKE.fullmatch(i) for i in [card["owner_id"], card["card_bot_id"], *card["allowed_channel_ids"]])
+         and card["allowed_channel_ids"], "Discord ids are 17-20 digits")
+    return card
+
+
+def token_env(token: str) -> bytes:
+    if not token:
+        return b"# empty: every Discord card is refused until root sets DISCORD_BOT_TOKEN here (--token)\n"
+    need(re.fullmatch(r"[A-Za-z0-9_.-]{20,200}", token) is not None, "that is not a bot token")
+    return f"DISCORD_BOT_TOKEN={token}\n".encode()
+
+
+def vault_config(card: dict) -> dict:
+    home = "/" + str(VAULT)
+    return {"redact_from": [f"{home}/discord.env"], "card_checker": [VAULT_BIN, "--check"],
+            "discord_card": {**card, "token_env": f"{home}/discord.env", "replay_ledger": f"{home}/discord-replay.log"},
+            "requests": REQUESTS}
+
+
+def apply(root: Path, ids: Ids, helper: bytes, rooms: dict, card: dict, token: str,
+          run: Callable[..., subprocess.CompletedProcess]) -> None:
+    created: list[Path] = []
+    try:
+        directory(root / VAULT, 0o700, ids.kakao_uid, ids.kakao_gid)
+        env = root / VAULT / "discord.env"
+        if token or not os.path.lexists(env):
+            put(env, token_env(token), 0o600, ids.kakao_uid, ids.kakao_gid)
+        for ledger in ("discord-replay.log", "kakao-replay.log"):
+            keep_file(root / VAULT / ledger, ids.kakao_uid, ids.kakao_gid)
+        for spool in SPOOLS:
+            # The lead may create files there but not list them; sticky: it cannot remove another's.
+            directory(root / spool, 0o1730, ids.kakao_uid, ids.lead_gid)
+        directory(root / LOGS, 0o750, ids.root_uid, ids.kakao_gid)
+        for log in ("requests.jsonl", "reply.jsonl"):
+            keep_file(root / LOGS / log, ids.kakao_uid, ids.kakao_gid)
+        for path, data, mode, gid in (
+                (HELPER, helper, 0o755, ids.root_gid),
+                (ROOMS, json.dumps(rooms, indent=2, ensure_ascii=False).encode() + b"\n", 0o640, ids.kakao_gid),
+                (VAULT_CFG, json.dumps(vault_config(card), indent=2).encode() + b"\n", 0o644, ids.root_gid)):
+            put(root / path, data, mode, ids.root_uid, gid)
+            created.append(root / path)
+        staged = root / SUDO.parent / ".dori-kakao-oriclaw.new"
+        put(staged, RULE.encode(), 0o440, ids.root_uid, ids.root_gid)
+        created.append(staged)
+        need(run(["/usr/sbin/visudo", "-cqf", str(staged)]).returncode == 0, "visudo refused the drop-in")
+        os.replace(staged, root / SUDO)
+        created.append(root / SUDO)
+        need(run(["/usr/sbin/visudo", "-cq"]).returncode == 0, "visudo refused the whole sudoers after the drop-in")
+    except BaseException:
+        for path in reversed(created):
+            path.unlink(missing_ok=True)
+        raise
+
+
+def verify(root: Path, ids: Ids, helper_sha: str, run: Callable[..., subprocess.CompletedProcess],
+           say: Callable[[str], None]) -> None:
+    expected = [(HELPER, ids.root_uid, ids.root_gid, 0o755), (ROOMS, ids.root_uid, ids.kakao_gid, 0o640),
+                (VAULT_CFG, ids.root_uid, ids.root_gid, 0o644), (SUDO, ids.root_uid, ids.root_gid, 0o440),
+                (VAULT / "discord.env", ids.kakao_uid, ids.kakao_gid, 0o600),
+                (VAULT / "discord-replay.log", ids.kakao_uid, ids.kakao_gid, 0o600),
+                (VAULT / "kakao-replay.log", ids.kakao_uid, ids.kakao_gid, 0o600),
+                (LOGS / "requests.jsonl", ids.kakao_uid, ids.kakao_gid, 0o600),
+                (LOGS / "reply.jsonl", ids.kakao_uid, ids.kakao_gid, 0o600),
+                (VAULT, ids.kakao_uid, ids.kakao_gid, 0o700), (LOGS, ids.root_uid, ids.kakao_gid, 0o750),
+                *[(spool, ids.kakao_uid, ids.lead_gid, 0o1730) for spool in SPOOLS]]
+    for path, uid, gid, mode in expected:
+        st = (root / path).lstat()
+        ok = (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (uid, gid, mode)
+        digest = f" sha256:{sha((root / path).read_bytes())[:12]}" if stat.S_ISREG(st.st_mode) and path not in (
+            VAULT / "discord.env",) else ""
+        say(f"{'PASS' if ok else 'REFUSE'} /{path} {name_of(st.st_uid, st.st_gid)} {stat.S_IMODE(st.st_mode):04o}{digest}")
+        need(ok, f"/{path} has the wrong owner or mode")
+    need(sha((root / HELPER).read_bytes()) == helper_sha, "installed kakao-vault is not the pinned file")
+    say(f"PASS kakao-vault sha256 {helper_sha}")
+    probe = run(["/" + str(WRAPPER), "kakao.reply", "zz-probe-unlisted", "0" * 64, "--card", "kakao:1/1"],
+                as_kakao=True)
+    last = json.loads((root / LOGS / "reply.jsonl").read_text().splitlines()[-1])
+    ok = probe.returncode == 2 and probe.stderr.strip() == b"card" and last["result"] == "room-not-allowed"
+    say(f"{'PASS' if ok else 'REFUSE'} probe through vault-request: rc {probe.returncode}, "
+        f"checker result {last['result']} (unlisted room, nothing sent)")
+    need(ok, "the wrapper probe did not refuse as expected")
+
+
+def test_send(root: Path, ids: Ids, basis: str, run: Callable[..., subprocess.CompletedProcess],
+              say: Callable[[str], None]) -> None:
+    """D-K3: the owner's answer message is the one-use basis, consumed in the card ledger so no card can reuse it."""
+    need(SNOWFLAKE.fullmatch(basis) is not None, "the basis is a Discord message id")
+    rooms = json.loads(regular(root / ROOMS, ids.root_uid))
+    need("owner-self" in rooms.get("rooms", {}), "owner-self is not in the allow-list (run --rooms)")
+    data = TEST_TEXT.encode()
+    digest = sha(data)
+    args = json.dumps(["owner-self", digest], ensure_ascii=False, separators=(",", ":")).encode()
+    line = f"vault: {ACCOUNT} kakao.reply {sha(args)}"
+    ledger = root / VAULT / "discord-replay.log"
+    fd = os.open(ledger, os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as file:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        need(not any(row.split(b" ", 1)[0] == basis.encode() for row in file.read().splitlines()),
+             f"basis {basis} was already used; nothing sent")
+        row = f"{basis} {sha(line.encode())}\n".encode()
+        need(os.write(fd, row) == len(row), "ledger write failed; nothing sent")
+        os.fsync(fd)
+    draft = root / SPOOLS[0] / f"{digest}.txt"
+    draft.unlink(missing_ok=True)
+    put(draft, data, 0o600, ids.kakao_uid, ids.kakao_gid)
+    result = run([VAULT_BIN if root == Path("/") else str(root / HELPER), "--send", "owner-self", digest], as_kakao=True)
+    say(f"{'PASS' if result.returncode == 0 else 'REFUSE'} test send rc {result.returncode} alias owner-self "
+        f"chars {len(TEST_TEXT)} (basis {basis} now used)")
+    need(result.returncode == 0, "the test send did not succeed; the basis stays used, confirm on the phone first")
+
+
+def rollback(root: Path, run: Callable[..., subprocess.CompletedProcess], say: Callable[[str], None]) -> None:
+    for path in (SUDO, VAULT_CFG, ROOMS, HELPER):
+        existed = os.path.lexists(root / path)
+        (root / path).unlink(missing_ok=True)
+        say(f"PASS /{path} {'removed' if existed else 'already absent'}")
+    need(run(["/usr/sbin/visudo", "-cq"]).returncode == 0, "visudo refused the sudoers after removal")
+    say(f"PASS kept: /{VAULT} (token, ledgers), /{LOGS}, {', '.join('/' + str(s) for s in SPOOLS)}; "
+        f"/{OKDORI_SUDO} untouched")
+
+
+def runner(ids: Ids) -> Callable[..., subprocess.CompletedProcess]:
+    def run(argv: list[str], as_kakao: bool = False) -> subprocess.CompletedProcess:
+        if not as_kakao:
+            return subprocess.run(argv, capture_output=True, timeout=60, check=False)
+        return subprocess.run(argv, user=ids.kakao_uid, group=ids.kakao_gid, extra_groups=[], cwd="/",
+                              env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "SUDO_UID": str(ids.lead_uid)},
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False)
+    return run
+
+
+def main(argv: list[str]) -> None:
+    need(os.geteuid() == 0, "run as root")
+    stage = Path.cwd()
+    st = stage.stat()
+    need(stage.parent == Path("/root") and st.st_uid == 0 and stat.S_IMODE(st.st_mode) == 0o700,
+         "run from a fresh 0700 stage under /root")
+    kakao, lead = pwd.getpwnam(ACCOUNT), pwd.getpwnam(LEAD)
+    need(kakao.pw_uid == ACCOUNT_UID and kakao.pw_dir == "/var/lib/dori-kakao", "dori-kakao is not UID 995")
+    ids = Ids(kakao.pw_uid, kakao.pw_gid, lead.pw_uid, lead.pw_gid)
+    root, run = Path("/"), runner(ids)
+    match argv:
+        case ["--install"]:
+            shape(root, print)
+            parity(root, print)
+            for path, pin in LIVE_PINS.items():
+                need(sha(regular(root / path, 0)) == pin, f"/{path} is not the pinned release")
+            helper = regular(stage / "kakao-vault", 0)
+            need(sha(helper) == PINS["kakao-vault"], "staged kakao-vault is not the pinned file")
+            for path in (HELPER, VAULT_CFG, ROOMS, SUDO):
+                need(not os.path.lexists(root / path), f"/{path} exists: already installed (rollback line first)")
+            card = card_policy(root, input, print)
+            token = getpass.getpass("new read-only Discord bot token for dori-kakao cards (not shown; Enter = later): ")
+            rooms = ask_rooms(root, input, print)
+            apply(root, ids, helper, rooms, card, token.strip(), run)
+            print("PASS installed", flush=True)
+            verify(root, ids, PINS["kakao-vault"], run, print)
+        case ["--rooms"]:
+            regular(root / ROOMS, 0)
+            put(root / ROOMS, json.dumps(ask_rooms(root, input, print), indent=2, ensure_ascii=False).encode() + b"\n",
+                0o640, 0, ids.kakao_gid)
+            print("PASS allow-list replaced")
+        case ["--token"]:
+            token = getpass.getpass("read-only Discord bot token for dori-kakao cards (not shown): ").strip()
+            need(bool(token), "no token typed; nothing changed")
+            put(root / VAULT / "discord.env", token_env(token), 0o600, ids.kakao_uid, ids.kakao_gid)
+            print("PASS token replaced")
+        case ["--test-send", basis]:
+            test_send(root, ids, basis, run, print)
+        case ["--rollback"]:
+            rollback(root, run, print)
+        case _:
+            raise Stop("usage: --install | --rooms | --token | --test-send ID | --rollback")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        main(sys.argv[1:])
+    except Stop as stop:
+        print(f"REFUSE {stop}", flush=True)
+        raise SystemExit(3) from None
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        print(f"REFUSE stopped: {type(error).__name__}", flush=True)
+        raise SystemExit(1) from None

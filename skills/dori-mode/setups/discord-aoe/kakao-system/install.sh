@@ -42,6 +42,7 @@ install_all() {
   install -m 0755 "$bundle/bun" "$OPT.new/bin/bun"
   install -m 0755 "$bundle/src/setups/discord-aoe/kakao-system/kakao.py" "$OPT.new/bin/kakao"
   install -m 0755 "$bundle/src/setups/discord-aoe/kakao-system/kakao-client.py" "$OPT.new/bin/kakao-client"
+  install -m 0755 "$bundle/src/setups/discord-aoe/kakao-system/kakao-vault.py" "$OPT.new/bin/kakao-vault"
   ln -sfn ../lib/node_modules/agent-messenger/dist/src/cli.js "$OPT.new/node/bin/agent-messenger"
   chown -R root:root "$OPT.new"
   chmod -R go-w,a+rX "$OPT.new"
