@@ -53,6 +53,18 @@ test("green check runs, skips and a green commit status merge; a list of skips a
   expect(await mergePr(d, PR)).toMatch(/^MERGED acme\/app#7/);
 });
 
+test("a check re-run after a failure counts by its newest run: green merges, a newer red still refuses", async () => {
+  const w = world();
+  const d = deps(w);
+  await reviewPr(d, PR, { dir: DIR });
+  const at = (c: ReturnType<typeof check>, startedAt: string) => ({ ...c, workflowName: "test", startedAt });
+  w.checks = [at(check("test", "COMPLETED", "SUCCESS"), "2026-12-09T03:00:00Z"), at(check("test", "COMPLETED", "FAILURE"), "2026-12-09T03:10:00Z")];
+  await expect(mergePr(d, PR)).rejects.toThrow("MERGE_REFUSED acme/app#7 checks:not-green (1 of 1 GitHub checks at this head: test=FAILURE;");
+  expect(merges(w)).toEqual([]);
+  w.checks = [at(check("test", "COMPLETED", "SUCCESS"), "2026-12-09T03:20:00Z"), at(check("test", "COMPLETED", "FAILURE"), "2026-12-09T03:10:00Z")];
+  expect(await mergePr(d, PR)).toMatch(/^MERGED acme\/app#7/);
+});
+
 test("a red or running pull_request run refuses the merge; the newest run of each workflow is the one that counts", async () => {
   const w = world();
   const d = deps(w);

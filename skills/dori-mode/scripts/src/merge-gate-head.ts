@@ -8,7 +8,7 @@ import type { Ran } from "./run.ts";
 
 type Prefix = "REVIEW_REFUSED" | "MERGE_REFUSED";
 type WorkflowRun = { readonly id?: unknown; readonly workflow_id?: unknown; readonly name?: unknown; readonly status?: unknown; readonly conclusion?: unknown };
-type Check = { readonly __typename?: unknown; readonly name?: unknown; readonly context?: unknown; readonly status?: unknown; readonly conclusion?: unknown; readonly state?: unknown };
+type Check = { readonly __typename?: unknown; readonly name?: unknown; readonly workflowName?: unknown; readonly context?: unknown; readonly status?: unknown; readonly conclusion?: unknown; readonly state?: unknown; readonly startedAt?: unknown };
 
 const short = (sha: string): string => sha.slice(0, 12);
 
@@ -18,8 +18,13 @@ const listed = (bad: readonly string[]): string => `${bad.slice(0, 3).join(", ")
 
 // GitHub checks at the head (gh's statusCheckRollup: CheckRun and StatusContext entries). A repo without checks merges on
 // the local test run alone; one with checks merges only when every check finished green and at least one passed (a list
-// of skips is no run, as in dori-superagent), so a red, running or queued check refuses the merge.
-const checksNotGreen = (checks: readonly Check[]): string | undefined => {
+// of skips is no run, as in dori-superagent), so a red, running or queued check refuses the merge. The rollup keeps the
+// entries a re-run replaced, so only the newest one of each check counts, as gh pr checks shows them (eliminateDuplicates).
+const checksNotGreen = (all: readonly Check[]): string | undefined => {
+  const key = (c: Check): string => `${String(c.__typename)}\0${String(c.workflowName ?? "")}\0${String(c.name ?? c.context ?? "")}`;
+  const newest = new Map<string, Check>();
+  for (const c of all) if (String(c.startedAt ?? "") >= String(newest.get(key(c))?.startedAt ?? "")) newest.set(key(c), c);
+  const checks = [...newest.values()];
   const state = (c: Check): string => String(c.__typename === "StatusContext" ? c.state : c.status === "COMPLETED" ? c.conclusion : c.status);
   const bad = checks.filter((c) => !GREEN.has(state(c)));
   if (bad.length) return `checks:not-green (${bad.length} of ${checks.length} GitHub checks at this head: ${listed(bad.map((c) => `${String(c.name ?? c.context ?? "?")}=${state(c)}`))}; every check must finish green before dori merge)`;
