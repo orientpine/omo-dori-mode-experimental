@@ -56,7 +56,8 @@ cfg=/etc/dori-gate/config.json
 [[ ! -L $cfg && $(stat -c %u "$cfg") == 0 ]]
 cp --preserve=all "$cfg" "$stage/config.json"
 /usr/bin/python3 -I - "$stage/config.json" "$stage/status" <<'PY'
-import json, os, pathlib, pwd, sys
+import json, os, pathlib, sys
+from pwd import getpwnam, getpwuid
 p, status = map(pathlib.Path, sys.argv[1:])
 c = json.loads(p.read_bytes())
 proof = c["owner_proof"]
@@ -78,20 +79,20 @@ protected = [state, state/"card-receipts.jsonl", token, pathlib.Path("/etc/dori-
 # Check effective access (including ACLs and replaceable parents), not just mode bits.
 pid = os.fork()
 if not pid:
-    account = pwd.getpwnam("oriclaw")
+    account = getpwnam("oriclaw")
     os.initgroups(account.pw_name, account.pw_gid)
     os.setgid(account.pw_gid); os.setuid(account.pw_uid)
     os._exit(int(any(os.access(x, os.W_OK) for f in protected for x in (f, *f.parents))))
 require(os.waitpid(pid, 0)[1] == 0)
 require(all(not x.is_symlink() for f in protected for x in (f, *f.parents)))
-custodians = {0, pwd.getpwnam("dori-gate").pw_uid}
+custodians = {0, getpwnam("dori-gate").pw_uid}
 require(all(x.stat().st_uid in custodians for f in protected for x in (f, *f.parents) if x.exists()))
 proof["intake_picks"] = True
 if 1001 not in c["clients"]:
     c["clients"].append(1001)
 p.write_text(json.dumps(c, indent=2, ensure_ascii=False) + "\n")
 admin = 0 if 0 in c["admins"] else c["admins"][0]
-status.write_text(f'{int(admin)} {pwd.getpwuid(admin).pw_gid} {int(c["listen"]["google"])}\n')
+status.write_text(f'{int(admin)} {getpwuid(admin).pw_gid} {int(c["listen"]["google"])}\n')
 PY
 read -r admin gid port <"$stage/status"
 # Never put configuration or secrets in the publicly traversable fixture directory.
