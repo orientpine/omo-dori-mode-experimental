@@ -211,6 +211,37 @@ right (four of four planted causes, every puzzle answer), Neon xhigh and Carbon 
 Carbon took about five points of the Gemini five-hour quota where Neon and Neon xhigh took one, at two to three times the
 time.
 
+## Second review before a merge (agy-review)
+
+The owner asked for agy as a second reviewer beside `dori review` (1580241675505115208, 2026-12-09: "Agy도 함께 검토로
+쓰게 해줘"). The review harness stays as it is; a lane runs `agy-review.ts` in a gated repo after `dori review` and before it asks
+the lead for the merge:
+
+```bash
+bun skills/dori-mode/setups/agy/agy-review.ts <owner/repo>#<N>; echo "exit=$?"
+```
+
+- It sends the PR's diff with the prompt `dori review` gives its reviewer (`reviewPrompt` in scripts/src/merge-gate.ts) to
+  `dori-agy --task review`. agy cannot open the checkout, so it judges from the diff.
+- `--weight` by diff size for the `review` row above: at most 40 changed lines is `light` (Hydrogen), more is `normal` (Neon).
+- `--data` by a conservative rule: `personal` when a changed path is under `private/`, `people/`, `personal/`, `contacts/`
+  or `family/` or named `*.private.*`, or a changed line holds a resident number, a mobile number or a mail address (not
+  noreply or example); `company` when a changed path names company, corp, confidential, vault, iris, mis or portal, or a
+  changed line is marked confidential (`대외비`, `사내 한정`, `기밀`). Personal wins when both hit.
+- Bounded: agy is cut at 600 s (`--timeout`), the account lock is waited for at most 300 s (`DORI_AGY_LOCK_WAIT`), and
+  the call is killed a minute after both.
+- agy's answer is printed, then one last line:
+  `AGY_REVIEW <pr> head=<sha> verdict=CLEAR|BLOCK conversation=<id> model=<m> review=<CLEAR|BLOCK|none> combined=<CLEAR|BLOCK|none> weight=<w> data=<d>`.
+  `review=` is the `dori review` receipt at that head (`$DORI_HOME/receipts/<owner>__<repo>_<N>@<sha>.json`, `~/.dori-up`
+  when `DORI_HOME` is unset). `combined=` is BLOCK when either says BLOCK.
+- When agy cannot review (not installed, quota, timeout, busy, error, refused material), the line says
+  `verdict=not-reviewed reason="agy 못 봄: <why> (exit N, DORI_AGY_...)"` and `combined=` is the review's verdict alone.
+  Only the exit code and dori-agy's status token are shown, never agy's stderr text or the prompt.
+- Exit 0 combined CLEAR, 1 BLOCK, 3 no combined verdict (no `dori review` receipt at this head yet), 2 usage.
+
+The lane puts the last line in its report; on `combined=BLOCK` it fixes the findings and asks for no merge. The lead runs
+`dori merge` only after a line with `combined=CLEAR` at the PR's current head.
+
 ## Limits
 
 `dori-agy` keeps a prompt from carrying what it should not, and keeps agy from taking more than the prompt: it checks
