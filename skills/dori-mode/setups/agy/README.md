@@ -141,7 +141,7 @@ mobile number is refused, also when it is reached through a link or a relative p
 `light` and anything longer `normal`; `heavy` is only ever asked for. The call goes to the first candidate of its cell
 whose quota group is not stopped (a quota answer itself is never retried: the call that got it ends with exit 8, and the
 next call moves on). Carbon also goes out only while `agy usage` shows at least 40% of the Gemini five-hour quota left
-(`DORI_AGY_CARBON_FLOOR`; the weekly quota is not checked); otherwise the call says `DORI_AGY_SKIP ...` on stderr and
+(`DORI_AGY_CARBON_FLOOR`; the weekly quota is not checked, and a Carbon named with `--model` is not held back); otherwise the call says `DORI_AGY_SKIP ...` on stderr and
 takes the next candidate. Every cell
 ends with Sonnet, from the other quota group on purpose: Neon, Hydrogen and Carbon share one Gemini quota, so a used-up
 Gemini quota stops all three.

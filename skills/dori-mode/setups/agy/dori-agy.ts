@@ -73,7 +73,7 @@ type Task = keyof typeof TASKS;
 const LIGHT_MAX = 600;
 // a Carbon call took about five points of the shared Gemini five-hour quota where Neon took one, so it goes out only while
 // at least this much of that quota is left; under it, or when agy usage does not read, the job goes to the next candidate
-const CARBON_FLOOR = Number(env["DORI_AGY_CARBON_FLOOR"] || 40);
+const CARBON_FLOOR = Number(env["DORI_AGY_CARBON_FLOOR"]?.trim() || 40);
 
 const USAGE = `usage: dori-agy -f <prompt file> --data public|personal|company [--task ${Object.keys(TASKS).join("|")}] [--weight ${WEIGHTS.join("|")}] [--model <slug>] [--conversation <id>] [--timeout <s>] [--raw]`;
 const opts = (() => {
@@ -88,7 +88,6 @@ if (!DATA.includes(opts.data as (typeof DATA)[number])) fail(EXIT.usage, `DORI_A
 if (opts.task !== undefined && !Object.hasOwn(TASKS, opts.task)) fail(EXIT.usage, `DORI_AGY_USAGE --task must be one of ${Object.keys(TASKS).join("|")}\n${USAGE}`);
 if (opts.weight !== undefined && !WEIGHTS.includes(opts.weight as Weight)) fail(EXIT.usage, `DORI_AGY_USAGE --weight must be one of ${WEIGHTS.join("|")}\n${USAGE}`);
 if (opts.weight !== undefined && opts.task === undefined) fail(EXIT.usage, `DORI_AGY_USAGE --weight needs --task\n${USAGE}`);
-if (!(CARBON_FLOOR >= 0 && CARBON_FLOOR <= 100)) fail(EXIT.usage, `DORI_AGY_USAGE DORI_AGY_CARBON_FLOOR must be a percentage from 0 to 100, not ${env["DORI_AGY_CARBON_FLOOR"]}`);
 const BIN = findAgy() ?? fail(EXIT.missing, `DORI_AGY_NOT_INSTALLED no agy here (${env["DORI_AGY_BIN"] ? `DORI_AGY_BIN=${env["DORI_AGY_BIN"]} does not exist` : "not in ~/.local/bin nor on PATH"}): nothing was sent. To connect Antigravity, install it (curl -fsSL https://antigravity.google/cli | bash), log in once with AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy, as skills/dori-mode/setups/agy/README.md says; otherwise go on without agy`);
 mkdirSync(STATE, { recursive: true, mode: 0o700 });
 mkdirSync(ACCOUNT, { recursive: true, mode: 0o700 });
@@ -240,11 +239,14 @@ const task = opts.task as Task | undefined;
 // the weight is the table's: with --model it picks nothing and is not recorded
 const weight: Weight | undefined = opts.model ? undefined : task && ((opts.weight as Weight | undefined) ?? ([...prompt].length <= LIGHT_MAX ? "light" : "normal"));
 const candidates: readonly (string | undefined)[] = opts.model ? [opts.model] : task && weight ? TASKS[task][weight] : [undefined];
+// the floor is the table's: a Carbon named with --model goes out like any other --model
+const tableCarbon = !opts.model && candidates.includes(CARBON);
+if (tableCarbon && !(CARBON_FLOOR >= 0 && CARBON_FLOOR <= 100)) fail(EXIT.usage, `DORI_AGY_USAGE DORI_AGY_CARBON_FLOOR must be a percentage from 0 to 100, not ${env["DORI_AGY_CARBON_FLOOR"]}`);
 // the first candidate whose quota is not stopped (nor Carbon under its floor); when every one is, the refusal names each
 // of them, and a later candidate that goes says on stderr why the ones before it were passed over
 const blocks: string[] = [];
 const model = candidates.find((c) => {
-  const block = quotaBlock(c) ?? carbonBlock(c);
+  const block = quotaBlock(c) ?? (tableCarbon ? carbonBlock(c) : undefined);
   if (block) blocks.push(block);
   return !block;
 });

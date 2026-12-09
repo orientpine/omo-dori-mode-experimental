@@ -111,6 +111,20 @@ test("Carbon goes out only while the Gemini five-hour quota is over the floor; o
   expect(bad.code).toBe(2);
   expect(bad.err).toContain("DORI_AGY_CARBON_FLOOR must be a percentage from 0 to 100");
   expect(calls()).toBe(4);
+  // a blank floor is the default 40, and a bad one stops only the calls that could pick Carbon
+  expect((await finish(run(fake({ geminiFiveLeft: "39%" }), heavy, { DORI_AGY_CARBON_FLOOR: " " }))).err).toContain("has 39% left, under 40%");
+  expect(sentModel()).toBe("gemini-4-neon-xhigh");
+  expect((await finish(run(fake(), [...ask(), "--task", "polish"], { DORI_AGY_CARBON_FLOOR: "abc" }))).code).toBe(0);
+  expect(sentModel()).toBe("gemini-4-hydrogen-high");
+});
+
+test("Carbon named with --model goes out whatever the floor, without asking agy usage", async () => {
+  const asked = (): number => readdirSync(t.fakeDir).filter((f) => f.startsWith("usage.")).length;
+  const r = await finish(run(fake({ geminiFiveLeft: "10%" }), [...ask(), "--task", "design", "--weight", "heavy", "--model", "gemini-4-carbon-high"]));
+  expect(r.code).toBe(0);
+  expect(sentModel()).toBe("gemini-4-carbon-high");
+  expect(r.err).not.toContain("DORI_AGY_SKIP");
+  expect(asked()).toBe(0);
 });
 
 test("a heavy call that lifts a Gemini stop asks agy usage once for both the stop and the Carbon floor", async () => {
