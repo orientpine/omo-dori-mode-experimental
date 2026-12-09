@@ -38,8 +38,9 @@ the list's server total. Nothing else is called: no field is typed into, no butt
 pressed, and a `call` or `search` whose function name suggests a write (save, submit,
 insert, update, delete, remove, approve, confirm, send, exec, register, cancel,
 upload, print) is refused before any tab opens. `menu.arg` must also be a menu id or
-form path that the app's own menu table offers at that moment; otherwise nothing is
-called. Limit: the name check covers only the functions the read calls. A form whose
+form path that the app's own menu table offers at that moment, paired with the call:
+`set_formurl` only with a listed form path, an app open function only with a listed
+menu id; otherwise nothing is called. Limit: the name check covers only the functions the read calls. A form whose
 own `onload` writes would still do so when opened, so root picks only a list form
 from the menu tree (the policy and this choice are root-only).
 
@@ -47,7 +48,10 @@ After each call the list may still show its pre-load state (for example an empty
 dataset whose total is already 0). A list counts as ready only after its own load was
 observed (rows not matching the total, or no total yet) or after it visibly changed
 (a new dataset object, or a different row count or total) since the call; an empty
-list (0 rows, total 0) only after an observed load. The same holds without a menu: a
+list (0 rows, total 0) only after an observed load. A load is also observed when the
+list dataset fires its Nexacro `onload` event: the read adds one handler per dataset
+that only counts loads in a page-side map (its only change to the page), so a search
+that refills the same object with identical rows still counts. The same holds without a menu: a
 plain page whose list shows 0 rows with total 0 at the first look, with no load seen,
 ends as `unavailable` rather than `count: 0`. A load too fast to observe that leaves
 the list unchanged ends as `unavailable`, never as a stale answer.
@@ -59,10 +63,12 @@ probes offer, held again on every read.
 Time bound: `vault-request` runs the request through `capture()`, which SIGKILLs the
 helper's process group 30 s after starting it (any output after that is an
 `execution` refusal). The helper therefore takes one end time when it starts: the
-read (tab open, page, menu, search, list) must finish by start + 20 s, and every wait
-and CDP call is clipped to it. A read with less than 2 s left opens no tab. Past the
-end at most one evaluate (3 s) and the tab close (2 s) remain, so the helper ends by
-about 25 s with its tab closed and answers the fixed `unavailable`. Owner check, VPN
+read (tab open, page, menu, search, list) must finish by start + 20 s. Every wait,
+the tab-open request, the CDP connect and every CDP call (enable, navigate, each page
+evaluation) is clipped to that end and refused once it has passed, and the chained
+steps check it between them. A read with less than 2 s left opens no tab. Past the
+end only the tab close (2 s) remains, so the helper ends by about 22 s with its tab
+closed and the tunnel stopped, and answers the fixed `unavailable`. Owner check, VPN
 check and tunnel run before the read inside the same 20 s.
 
 The read never types, clicks or submits. These end the read with the fixed code

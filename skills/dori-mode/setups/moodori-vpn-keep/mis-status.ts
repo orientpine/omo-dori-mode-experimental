@@ -26,9 +26,9 @@ type Site = {
 // One absolute end time per read: every wait and every CDP call is clipped to it.
 export type Load = { sleep: (ms: number) => Promise<void>; end: number };
 // vault-request's capture() SIGKILLs a helper 30 s after starting it. The read (tab
-// open, page, menu, list) must end by READ_MS after the helper started; past that
-// at most one evaluate (3 s) and the tab close (2 s) remain, so the helper ends near
-// 25 s and the tab is always closed before the kill.
+// open, page, menu, list) must end by READ_MS after the helper started: every CDP
+// call is clipped to that end and refused after it, so past it only the tab close
+// (2 s) remains and the helper ends near 22 s with its tab closed before the kill.
 const READ_MS = 20_000;
 
 const AUTH = "owner_auth_required";
@@ -228,17 +228,25 @@ function menuTree() {
 
 // Serialized: the list dataset's row count and total, and whether this dataset
 // object is new since the last mark (page-side WeakSet; app objects untouched).
+// The first time it sees a dataset it also adds one Nexacro "onload" handler that
+// only counts loads (page-side WeakMap), so a load that refills the same object
+// with identical rows is still observed.
 function listSignal(s: { dataset: string[]; total: string[] }, mark: boolean) {
-  const g = globalThis as unknown as Record<symbol, WeakSet<object> | undefined> & { nexacro: { getApplication(): object } };
-  const key = Symbol.for("dori.mis.seen");
-  const seen = g[key] ??= new WeakSet<object>();
+  const g = globalThis as unknown as Record<symbol, unknown> & { nexacro: { getApplication(): object } };
+  const seen = (g[Symbol.for("dori.mis.seen")] ??= new WeakSet<object>()) as WeakSet<object>;
+  const loads = (g[Symbol.for("dori.mis.loads")] ??= new WeakMap<object, number>()) as WeakMap<object, number>;
   try {
     const at = (path: string[]) => path.reduce<unknown>((o, k) => o == null ? undefined : (o as Record<string, unknown>)[k], g.nexacro.getApplication());
-    const d = at(s.dataset) as { getRowCount?: () => number } | undefined, total = at(s.total);
+    const d = at(s.dataset) as { getRowCount?: () => number; addEventHandler?: (e: string, f: () => void) => unknown } | undefined;
+    const total = at(s.total);
     if (!d || typeof d.getRowCount !== "function") return { has: false };
+    if (!loads.has(d)) {
+      loads.set(d, 0);
+      try { d.addEventHandler?.("onload", () => { loads.set(d, (loads.get(d) ?? 0) + 1); }); } catch { /* no load events: other rules apply */ }
+    }
     const fresh = !seen.has(d);
     if (mark) seen.add(d);
-    return { has: true, fresh, n: d.getRowCount(), total: Number.isSafeInteger(total) ? total as number : null };
+    return { has: true, fresh, n: d.getRowCount(), total: Number.isSafeInteger(total) ? total as number : null, loads: loads.get(d) };
   } catch { return { has: false }; }
 }
 
@@ -313,7 +321,8 @@ export function cleanMenuTree(raw: unknown): MenuTree {
 
 type CdpResult = { result?: { value?: unknown }; errorText?: string; exceptionDetails?: unknown };
 type Tab = { call(method: string, params?: object, ms?: number): Promise<CdpResult>; auth(): boolean; close(): void };
-async function attach(wsUrl: string, maxFrame: number): Promise<Tab> {
+// Every CDP call is clipped to the read's end time and refused once it has passed.
+async function attach(wsUrl: string, maxFrame: number, end: number): Promise<Tab> {
   const ws = new WebSocket(wsUrl);
   let n = 0, auth = false, dead: Error | undefined;
   const waiting = new Map<number, { resolve: (v: CdpResult) => void; reject: (e: Error) => void }>();
@@ -323,7 +332,7 @@ async function attach(wsUrl: string, maxFrame: number): Promise<Tab> {
     waiting.clear();
   };
   await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("unavailable")), 3000);
+    const timer = setTimeout(() => reject(new Error("unavailable")), Math.max(0, Math.min(3000, end - Date.now())));
     ws.onopen = () => { clearTimeout(timer); resolve(); };
     ws.onerror = () => { clearTimeout(timer); reject(new Error("unavailable")); };
   });
@@ -346,9 +355,9 @@ async function attach(wsUrl: string, maxFrame: number): Promise<Tab> {
     if (m.error || m.result?.exceptionDetails) w.reject(new Error("unavailable")); else w.resolve(m.result ?? {});
   };
   return {
-    call: (method, params = {}, ms = 3000) => dead ? Promise.reject(dead) : new Promise((resolve, reject) => {
+    call: (method, params = {}, ms = 3000) => dead ? Promise.reject(dead) : Date.now() >= end ? Promise.reject(new Error("unavailable")) : new Promise((resolve, reject) => {
       const id = ++n;
-      const timer = setTimeout(() => { waiting.delete(id); reject(new Error("unavailable")); }, ms);
+      const timer = setTimeout(() => { waiting.delete(id); reject(new Error("unavailable")); }, Math.min(ms, end - Date.now()));
       waiting.set(id, { resolve: v => { clearTimeout(timer); resolve(v); }, reject: e => { clearTimeout(timer); reject(e); } });
       ws.send(JSON.stringify({ id, method, params }));
     }),
@@ -364,8 +373,10 @@ async function closeTab(sock: string, id: string) {
 
 // Opens a new tab of our own, uses only that target and always closes it. A
 // read whose tab cannot be closed fails rather than leave a tab behind.
-export async function ownTab<T>(sock: string, use: (tab: Tab) => Promise<T>, maxFrame = 1 << 20): Promise<T> {
-  const res = await fetch("http://localhost/json/new?about:blank", { method: "PUT", unix: sock, redirect: "error", signal: AbortSignal.timeout(2000) });
+export async function ownTab<T>(sock: string, end: number, use: (tab: Tab) => Promise<T>, maxFrame = 1 << 20): Promise<T> {
+  if (Date.now() >= end) fail();
+  const res = await fetch("http://localhost/json/new?about:blank", { method: "PUT", unix: sock, redirect: "error",
+    signal: AbortSignal.timeout(Math.max(1, Math.min(2000, end - Date.now()))) });
   if (!res.ok) return fail();
   const t = await res.json() as { id?: unknown; type?: unknown; webSocketDebuggerUrl?: unknown };
   // Known limitation: a target id we cannot validate cannot be closed safely by
@@ -376,7 +387,7 @@ export async function ownTab<T>(sock: string, use: (tab: Tab) => Promise<T>, max
   try {
     if (t.type !== "page" || typeof t.webSocketDebuggerUrl !== "string"
         || new URL(t.webSocketDebuggerUrl).pathname !== `/devtools/page/${id}`) fail();
-    const tab = await attach(pageSocket(t.webSocketDebuggerUrl as string, sock), maxFrame);
+    const tab = await attach(pageSocket(t.webSocketDebuggerUrl as string, sock), maxFrame, end);
     try { result = await use(tab); } finally { tab.close(); }
   } catch (e) {
     await closeTab(sock, id).catch(() => undefined); // the original failure is the answer
@@ -396,14 +407,14 @@ export async function evaluate(tab: Tab, expression: string): Promise<unknown> {
 export async function load(tab: Tab, url: string, check: string, o: Load, loaded?: () => Promise<boolean>) {
   await tab.call("Page.enable");
   await tab.call("Network.enable");
-  const nav = await tab.call("Page.navigate", { url }, left(o, 8000));
+  const nav = await tab.call("Page.navigate", { url }, 8000);
   if (nav.errorText) fail();
   await until(tab, check, o, loaded);
 }
 
 // `loaded`, when given, is consulted on every poll (so it can observe a load in
 // progress) and must also agree before a "ready" page counts.
-const left = (o: Load, cap: number) => Math.max(0, Math.min(cap, o.end - Date.now()));
+const due = (o: Load) => { if (Date.now() > o.end) fail(); };
 
 async function until(tab: Tab, check: string, o: Load, loaded?: () => Promise<boolean>) {
   const end = o.end;
@@ -422,7 +433,7 @@ async function call(tab: Tab, path: string[], arg: string | null) {
   if (await evaluate(tab, `(${invoke.toString()})(${JSON.stringify(path)},${JSON.stringify(arg)})`) !== true) fail();
 }
 
-type Signal = { has: boolean; fresh?: boolean; n?: number; total?: number | null };
+type Signal = { has: boolean; fresh?: boolean; n?: number; total?: number | null; loads?: number };
 const signal = async (tab: Tab, list: { dataset: string[]; total: string[] }, mark: boolean) =>
   await evaluate(tab, `(${listSignal.toString()})(${JSON.stringify(list)},${mark})`) as Signal;
 
@@ -437,17 +448,19 @@ function afterLoad(tab: Tab, list: { dataset: string[]; total: string[] }, befor
     const s = await signal(tab, list, false);
     if (!s.has) return false;
     if (s.total === null || s.n !== s.total) { sawLoad = true; return false; }
-    if (s.n === 0) return sawLoad;
-    return sawLoad || !!s.fresh || !before.has || s.n !== before.n || s.total !== before.total;
+    const loaded = sawLoad || (s.loads ?? 0) > (before.loads ?? 0);
+    if (s.n === 0) return loaded;
+    return loaded || !!s.fresh || !before.has || s.n !== before.n || s.total !== before.total;
   };
 }
 
-// Opens only what the app's own menu offers: the argument must be a menu id or
-// form path in the app's current menu table.
-async function menuOffers(tab: Tab, arg: string, o: Load) {
+// Opens only what the app's own menu offers: a frame's set_formurl only a form path,
+// an app open function only a menu id, from the app's current menu table.
+async function menuOffers(tab: Tab, menu: Menu, o: Load) {
+  const byForm = menu.call.at(-1) === "set_formurl";
   for (const end = o.end; ;) {
     const t = cleanMenuTree(await evaluate(tab, `(${menuTree.toString()})()`));
-    if (t.menus.some(m => m.rows.some(r => r.id === arg || r.form === arg))) return;
+    if (t.menus.some(m => m.rows.some(r => (byForm ? r.form : r.id) === menu.arg))) return;
     if (Date.now() > end) fail();
     await o.sleep(250);
   }
@@ -461,13 +474,16 @@ async function openList(tab: Tab, url: string, list: { dataset: string[]; total:
   if (!menu) return list ? load(tab, url, stateCheck({ url, ...list }), o, afterLoad(tab, list, { has: false }))
     : load(tab, url, stateCheck({ url }), o);
   await load(tab, url, stateCheck({ url }), o);
-  await menuOffers(tab, menu.arg, o);
+  await menuOffers(tab, menu, o);
+  due(o);
   let before: Signal = list ? await signal(tab, list, true) : { has: false };
+  due(o);
   await call(tab, menu.call, menu.arg);
   if (!list) return;
   if (menu.search) {
     await until(tab, stateCheck({ url, dataset: list.dataset }), o);
     before = await signal(tab, list, true);
+    due(o);
     await call(tab, menu.search, null);
   }
   await until(tab, stateCheck({ url, ...list }), o, afterLoad(tab, list, before));
@@ -495,8 +511,9 @@ export async function listRead(site: Site, q: Query, sock: string, o: Load): Pro
   const s = { url, dataset, ownerColumn, ownerValue, idColumn, stateColumn, dateColumn, mapping, total };
   const { kind, key, status, from, to } = q;
   begin(o);
-  return ownTab(sock, async tab => {
+  return ownTab(sock, o.end, async tab => {
     await openList(tab, url, { dataset, total }, site.menu, o);
+    due(o);
     const value = await evaluate(tab, `(${snapshot.toString()})(${JSON.stringify(s)},${JSON.stringify({ kind, key, status, from, to })},${Date.now()})`);
     return project(value, q.kind);
   });
@@ -505,7 +522,7 @@ export async function listRead(site: Site, q: Query, sock: string, o: Load): Pro
 export async function menuTreeRead(url: string, sock: string, o: Load): Promise<MenuTree> {
   if (!httpsUrl(url)) return fail();
   begin(o);
-  return ownTab(sock, async tab => {
+  return ownTab(sock, o.end, async tab => {
     await load(tab, url, stateCheck({ url }), o);
     // The menu table is filled by the app after start-up: keep looking until it is.
     for (const end = o.end; ;) {
@@ -519,7 +536,7 @@ export async function menuTreeRead(url: string, sock: string, o: Load): Promise<
 export async function probeRead(url: string, sock: string, o: Load, menu?: Menu): Promise<Probe> {
   if (!httpsUrl(url) || (menu && !validMenu(menu))) return fail();
   begin(o);
-  return ownTab(sock, async tab => {
+  return ownTab(sock, o.end, async tab => {
     await openList(tab, url, undefined, menu, o);
     // Forms load after the application: keep looking until a list has rows.
     for (const end = o.end; ;) {

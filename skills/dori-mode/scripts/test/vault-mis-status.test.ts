@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runInNewContext } from "node:vm";
+import { createContext, runInContext } from "node:vm";
 import { cleanMenuTree, cleanProbe, guardedRead, listRead, menuTreeRead, probeRead, project } from "../../setups/moodori-vpn-keep/mis-status.ts";
 import { tryEdgeLock } from "../../setups/moodori-vpn-keep/vault-edge.ts";
 
@@ -41,7 +41,7 @@ const url = "https://example.invalid/list";
 const OWNER_TABS = ["owner-mail", "owner-mis"];
 const SECRET = ["Fiction Person", "DOC2026120700002", "20261201", "done-label"] as const;
 type Scenario = { href?: string; password?: boolean; dialog?: boolean; status?: number; total?: number; loadingPolls?: number; hop?: number; spa?: boolean;
-  late?: "rows" | "empty" | "never"; slow?: number; emptyList?: boolean };
+  late?: "rows" | "empty" | "never"; slow?: number; emptyList?: boolean; mute?: boolean; refill?: boolean };
 
 // Fake Edge DevTools on a Unix socket: owner tabs exist, our tab starts blank,
 // navigation and page evaluation run against a fictional Nexacro list.
@@ -53,7 +53,8 @@ function fakeEdge(lock: string, sc: Scenario = {}) {
   ];
   const log = { created: [] as string[], closed: [] as string[], attached: [] as string[], listed: 0, lockHeld: [] as boolean[], cmds: [] as string[], invoked: [] as string[] };
   const held = () => { const r = tryEdgeLock(lock); r?.(); log.lockHeld.push(!r); };
-  const tabs = new Map<string, { href: string }>();
+  // One persistent JS context per tab, like a real page: page-side globals survive between evaluations.
+  const tabs = new Map<string, { href: string; ctx: Record<string, unknown> }>();
   let evals = 0, hops = 0;
   const data = { getRowCount: () => rows.length, getColCount: () => 4,
     getColID: (i: number) => ["owner", "id", "phase", "day"][i],
@@ -67,6 +68,9 @@ function fakeEdge(lock: string, sc: Scenario = {}) {
   // Single-page app: the list form only exists after the app's own navigation opens it.
   const table = (rs: Record<string, string>[]) => ({ getRowCount: () => rs.length, getColCount: () => Object.keys(rs[0]!).length,
     getColID: (i: number) => Object.keys(rs[0]!)[i], getColumn: (r: number, c: string) => rs[r]?.[c] });
+  // Nexacro-style load events: the fake's search can refill the same object and fire them.
+  const onloads: (() => void)[] = [];
+  Object.assign(data, { addEventHandler: (e: string, f: () => void) => { if (e === "onload") onloads.push(f); } });
   const empty = { ...data, getRowCount: () => 0 };
   // late: the opened form first shows an empty list with total 0 (rows) or no total
   // yet (empty); its own server load lands three evaluations later.
@@ -77,7 +81,11 @@ function fakeEdge(lock: string, sc: Scenario = {}) {
     return {
       get ds_list() { return !sc.late || (landed() && sc.late === "rows") ? current : empty; },
       get cnt() { return !sc.late ? rows.length : landed() ? (sc.late === "rows" ? rows.length : 0) : sc.late === "rows" ? 0 : undefined; },
-      fn_search() { log.invoked.push("fn_search"); current = { ...data }; }, fn_save() { log.invoked.push("fn_save"); },
+      fn_search() {
+        log.invoked.push("fn_search");
+        if (sc.refill) for (const f of onloads) f(); else current = { ...data };
+      },
+      fn_save() { log.invoked.push("fn_save"); },
     };
   };
   const frame: Record<string, unknown> = { form: {}, set_formurl(u: string) { log.invoked.push(`set_formurl ${u}`); frame["form"] = listForm(); } };
@@ -99,7 +107,7 @@ function fakeEdge(lock: string, sc: Scenario = {}) {
         held();
         const id = `own-${log.created.length + 1}`;
         log.created.push(id);
-        tabs.set(id, { href: "about:blank" });
+        tabs.set(id, { href: "about:blank", ctx: createContext({}) });
         return Response.json({ id, type: "page", url: "about:blank", webSocketDebuggerUrl: `ws://localhost/devtools/page/${id}` });
       }
       const close = u.pathname.match(/^\/json\/close\/(.+)$/);
@@ -122,12 +130,13 @@ function fakeEdge(lock: string, sc: Scenario = {}) {
       }
       if (p.method !== "Runtime.evaluate") { reply({}); return; }
       if (sc.slow) await Bun.sleep(sc.slow);
+      if (sc.mute) return;
       evals++;
       const win = {}; Object.assign(win, { top: win });
       const href = sc.hop && hops < sc.hop ? (hops++, "https://sso.example.invalid/ticket") : tab.href;
-      const value = runInNewContext(p.params.expression, { window: win, location: { href },
+      const value = runInContext(p.params.expression, Object.assign(tab.ctx, { window: win, location: { href },
         document: { readyState: "complete", querySelector: (q: string) => sc.password && q === "input[type=password]" ? {} : null },
-        nexacro: { getApplication: () => sc.spa ? spa : app } });
+        nexacro: { getApplication: () => sc.spa ? spa : app } }));
       reply({ result: { value } });
     } },
   });
@@ -319,6 +328,43 @@ test.skipIf(process.platform === "win32")("policy calls are held to the probes' 
     expect(edge.log.created).toEqual([]);
   } finally { await edge.stop(); }
 });
+
+test.skipIf(process.platform !== "linux")("a page that never answers ends by the end time plus the tab close, tab closed and tunnel stopped", async () => {
+  const lock = lockFile();
+  const edge = fakeEdge(lock, { spa: true, mute: true });
+  let stopped = false;
+  try {
+    const o = budget(2100), at = Date.now();
+    await expect(guardedRead(lock, () => true, async () => "UP", async () => {
+      try { return await listRead(spaSite, q, edge.sock, o); } finally { stopped = true; }
+    })).rejects.toThrow("unavailable");
+    expect(Date.now()).toBeLessThan(o.end + 5000);
+    expect(Date.now() - at).toBeGreaterThanOrEqual(2000);
+    expect([edge.log.created, edge.log.closed, stopped]).toEqual([["own-1"], ["own-1"], true]);
+  } finally { await edge.stop(); }
+});
+
+test.skipIf(process.platform === "win32")("a search that refills the same list object with identical rows still counts as a load", async () => {
+  const edge = fakeEdge(lockFile(), { spa: true, refill: true });
+  try {
+    const menu = { call: ["mainframe", "gfn_openMenu"], arg: "M100", search: ["mainframe", "frame", "form", "fn_search"] };
+    expect(await listRead({ ...spaSite, menu }, q, edge.sock, budget(2100))).toEqual({ status: "completed", date: "2026-12-01" });
+    expect(edge.log.invoked).toEqual(["open M100", "fn_search"]);
+  } finally { await edge.stop(); }
+});
+
+async function mismatched(menu: { call: string[]; arg: string }) {
+  const edge = fakeEdge(lockFile(), { spa: true });
+  try {
+    await expect(listRead({ ...spaSite, menu }, q, edge.sock, budget(2100))).rejects.toThrow("unavailable");
+    expect(edge.log.invoked).toEqual([]);
+    expect(edge.log.closed).toEqual(edge.log.created);
+  } finally { await edge.stop(); }
+}
+test.skipIf(process.platform === "win32")("set_formurl takes only a listed form path, not a menu id",
+  () => mismatched({ call: ["mainframe", "frame", "set_formurl"], arg: "M100" }));
+test.skipIf(process.platform === "win32")("an app open function takes only a listed menu id, not a form path",
+  () => mismatched({ call: ["mainframe", "gfn_openMenu"], arg: "work::ext_list.xfdl" }));
 
 test("menu-tree output is rebuilt outside the page: control characters, long or non-form values, bad paths and write calls dropped", () => {
   const ok = { id: "M1", label: "list", form: "work::a.xfdl" };
