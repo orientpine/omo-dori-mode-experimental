@@ -195,7 +195,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             "clients": [os.getuid()], "admins": [], "owner_id": "1", "owner_guild": "10",
             "owner_emails": ["owner@example.com"],
             "owner_proof": {"token_file": str(self.state / "bot"), "max_age_hours": 24, "gateway_url": "",
-                            "tap_wait_seconds": 0.2},
+                            "tap_wait_seconds": 0.2, "card_wait_seconds": 0.2},
             "owner_order": {"api_base": self.base, "token_file": str(self.state / "dashboard"),
                             "owner_logins": ["owner@example.com"], "max_age_hours": 24},
             "owner_todo": {"api_base": self.base, "token_file": str(self.state / "dashboard"), "max_age_hours": 24},
@@ -458,6 +458,15 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             writer.close()
             await writer.wait_closed()
 
+    async def basis(self, origin="20/100", proof=True, headers=None, **_request):
+        """What the gate makes of a cited basis, through its real proof(): the web window needs one that holds, and a
+        write keeps one that holds in its journal row (owner Q850: a write in his own accounts needs none)."""
+        values = {**({"x-dori-owner-message": origin} if proof else {}), **{k.lower(): v for k, v in (headers or {}).items()}}
+        try:
+            return 200, (await self.service.proof(values)).encode()
+        except gate.Refused as error:
+            return error.status, gate.json_bytes({"error": error.reason})
+
     def approval(self):
         self.config["approval"] = {"channel_id": "20", "poll_seconds": 20}
 
@@ -487,14 +496,41 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("foreign", self.seen[-1][1])
         self.assertEqual(self.seen[-1][2]["authorization"], "Bearer access-secret")
 
-    async def test_write_without_owner_proof_is_refused(self):
-        status, _ = await self.request(proof=False)
-        self.assertEqual(status, 403)
-        self.assertFalse(self.writes())
+    async def test_a_write_in_the_owners_accounts_needs_no_owner_command(self):
+        # Owner Q850 pick 2 (2026-12-09, "근거 없이 짱돌 판단으로 쓰기(바깥 발송만 카드)"): no owner message, or
+        # one that does not hold, and the write still goes, journaled with who, what and when, never its body.
+        self.author = "2"
+        for name, proof in (("no basis cited", False), ("a basis that does not hold", True)):
+            with self.subTest(name):
+                status, _ = await self.request(proof=proof, data={"summary": "Seminar", "description": "fixture-body-words"})
+                self.assertEqual(status, 200)
+        self.assertEqual(len(self.writes()), 2)
+        rows = self.changes()
+        self.assertEqual([(r["uid"], r["op"], r["owner_message"]) for r in rows],
+                         [(os.getuid(), "events.insert", gate.WRITE_WITHOUT_COMMAND)] * 2)
+        self.assertTrue(all(r["ts"] and r["path"] for r in rows))
+        self.assertNotIn("fixture-body-words", (self.state / "changes.jsonl").read_text())
+
+    async def test_outbound_writes_still_park_on_their_card_without_an_owner_command(self):
+        # Owner ledger approval-two-only / outbound-all-cards: what reaches outside people waits for his card.
+        self.approval()
+        for name, path, data in (
+                ("an outside invite", "/www.googleapis.com/calendar/v3/calendars/primary/events",
+                 {"attendees": [{"email": "outside@example.net"}]}),
+                ("a new share", "/www.googleapis.com/drive/v3/files/f/permissions",
+                 {"type": "user", "role": "reader", "emailAddress": "outside@example.net"})):
+            with self.subTest(name):
+                status, body = await self.request(path=path, data=data, proof=False)
+                self.assertEqual((status, json.loads(body)["status"]), (202, "pending_approval"))
+        self.assertEqual(self.writes(), [])
+        self.assertEqual([p["owner_message"] for p in self.service.pending()], [gate.WRITE_WITHOUT_COMMAND] * 2)
+        status, body = await self.request("POST", "/gmail.googleapis.com/gmail/v1/users/me/messages/send", proof=False)
+        self.assertEqual((status, json.loads(body)["error"]), (403, "mail-send-not-here"))
+        self.assertEqual(self.writes(), [])
 
     async def test_foreign_author_proof_is_refused(self):
         self.author = "2"
-        status, _ = await self.request()
+        status, _ = await self.basis()
         self.assertEqual(status, 403)
         self.assertFalse(self.writes())
 
@@ -586,7 +622,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                     self.config["owner_proof"]["kakao_relay"] = config
                 identity = relay["id"]
                 self.card_answers[identity] = relay
-                status, body = await self.request(origin="20/" + identity)
+                status, body = await self.basis(origin="20/" + identity)
                 self.assertEqual((status, json.loads(body)["error"]), (403, "owner-message-required"))
                 self.assertFalse(self.writes())
 
@@ -656,7 +692,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         status, _ = await self.request(origin="20/" + post["id"])
         self.assertEqual(status, 200)
         post["edited_timestamp"] = dt.datetime.now(dt.timezone.utc).isoformat()  # after the call, cache kept
-        status, body = await self.request(origin="20/" + post["id"])
+        status, body = await self.basis(origin="20/" + post["id"])
         self.assertEqual((status, json.loads(body)["error"]), (403, "owner-message-required"))
         self.assertEqual(len(self.kat_requests), 2)
 
@@ -726,7 +762,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 if setup:
                     setup(self.config["owner_proof"].get("owner_call"))
                 self.service.cache.clear()
-                status, body = await self.request(origin="20/" + post["id"])
+                status, body = await self.basis(origin="20/" + post["id"])
                 self.assertEqual((status, json.loads(body)["error"]), (403, "owner-message-required"))
                 self.assertFalse(self.writes())
 
@@ -745,14 +781,14 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_old_proof_is_refused(self):
         self.proof_time = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=25)).isoformat()
-        self.assertEqual((await self.request())[0], 403)
+        self.assertEqual((await self.basis())[0], 403)
 
     async def test_foreign_guild_proof_is_refused(self):
         original = self.service.channel_allowed
         async def foreign(channel, authorization, dm=True):
             return False if not dm else await original(channel, authorization, dm)
         with patch.object(self.service, "channel_allowed", foreign):
-            self.assertEqual((await self.request())[0], 403)
+            self.assertEqual((await self.basis())[0], 403)
 
     def owner_webhook(self, posted_by="77"):
         """Webhook 77 is registered for channel 20; the proof message came from posted_by."""
@@ -768,18 +804,18 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_another_webhook_is_refused(self):
         self.owner_webhook(posted_by="78")
-        self.assertEqual((await self.request())[0], 403)
+        self.assertEqual((await self.basis())[0], 403)
         self.assertFalse(self.writes())
 
     async def test_the_registered_webhook_is_refused_in_another_channel(self):
         self.owner_webhook()
-        self.assertEqual((await self.request(origin="23/100"))[0], 403)
+        self.assertEqual((await self.basis(origin="23/100"))[0], 403)
         self.assertFalse(self.writes())
 
     async def test_the_registered_webhook_is_refused_after_24_hours(self):
         self.owner_webhook()
         self.proof_time = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=25)).isoformat()
-        self.assertEqual((await self.request())[0], 403)
+        self.assertEqual((await self.basis())[0], 403)
         self.assertFalse(self.writes())
 
     async def test_an_author_with_the_webhook_id_but_no_webhook_mark_is_refused(self):
@@ -788,7 +824,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(author=author, webhook=webhook):
                 self.owner_webhook()
                 self.author, self.webhook = author, webhook
-                self.assertEqual((await self.request())[0], 403)
+                self.assertEqual((await self.basis())[0], 403)
         self.assertFalse(self.writes())
 
     async def test_a_webhook_is_refused_without_the_full_registration(self):
@@ -799,7 +835,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 self.config["owner_proof"].pop("owner_webhook_channel", None)
                 self.config["owner_proof"].update(settings)
                 self.author = self.webhook = "77"
-                self.assertEqual((await self.request())[0], 403)
+                self.assertEqual((await self.basis())[0], 403)
         self.assertFalse(self.writes())
 
     async def test_the_owner_still_counts_with_a_webhook_registered(self):
@@ -886,7 +922,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 self.seen.clear()
                 self.service.cache.clear()
                 self.answer_card(receipt=False, **fields)
-                status, body = await self.request(origin=f"20/{CARD}")
+                status, body = await self.basis(origin=f"20/{CARD}")
                 self.assertEqual((status, json.loads(body)["error"]), (403, "owner-message-required"))
                 self.assertFalse(self.writes())
         # Review 6 of #370 / challenge: the card's text proves nothing; only the gate's own receipt of the owner's tap.
@@ -898,12 +934,12 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 self.service.cache.clear()
                 self.answer_card(receipt=False)
                 setup()
-                status, body = await self.request(origin=f"20/{CARD}")
+                status, body = await self.basis(origin=f"20/{CARD}")
                 self.assertEqual((status, json.loads(body)["error"]), (403, "owner-message-required"))
 
     async def test_a_question_card_outside_the_owners_guild_is_refused(self):
         self.answer_card(channel_id="99")
-        self.assertEqual((await self.request(origin=f"99/{CARD}"))[0], 403)
+        self.assertEqual((await self.basis(origin=f"99/{CARD}"))[0], 403)
         self.assertFalse(self.writes())
 
     async def test_a_card_answer_keeps_the_outbound_card_and_the_write_limit(self):
@@ -1195,13 +1231,13 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.tap_update(interaction="557"))[0], 400)
         self.assertEqual([r["message"] for r in self.service.records("card-receipts.jsonl")], [CARD])
         self.answer_card(other, receipt=False)
-        status, body = await self.request(origin=f"20/{other}")
+        status, body = await self.basis(origin=f"20/{other}")
         self.assertEqual((status, json.loads(body)["error"]), (403, "owner-message-required"))
 
     async def test_calendar_insert_from_legacy_owner_card_receipt(self):
         # Pre-intake rows have no interaction field. Exercise the original on-disk schema, not a new writer.
         self.answer_card(receipt=False)
-        self.assertEqual((await self.request(origin=f"20/{CARD}"))[0], 403)
+        self.assertEqual((await self.basis(origin=f"20/{CARD}"))[0], 403)
         row = dict(ts=gate.utc(), channel="20", message=CARD, qid="Q13", answer="fixture choice", user="1")
         (self.state / "card-receipts.jsonl").write_text(json.dumps(row) + "\n")
         status, _ = await self.request(origin=f"20/{CARD}")
@@ -1241,16 +1277,13 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             fake.parent.mkdir()
             fake.write_text(json.dumps(dict(id="Q13", messageId=CARD, channel="20", answer="forged")))
             with patch.dict(os.environ, DORI_TOOLS_STATE=intake):
-                status, body = await self.request(origin=f"20/{CARD}")
-                self.assertEqual((status, json.loads(body)["error"]), (403, "verified-card-pick-required"))
+                status, body = await self.basis(origin=f"20/{CARD}")
+                self.assertEqual((status, json.loads(body)["error"]), (403, "owner-message-required"))
         for wrong in (dict(member={"user": {"id": "9"}}), dict(guild_id="11"), dict(application_id="8"),
                       dict(type=5), dict(data={"component_type": 2, "custom_id": "q:Q13:other"}),
-                      dict(message={**event["message"], "edited_timestamp": gate.utc()}),
                       dict(message={**event["message"], "webhook_id": "7"}),
                       dict(message={**event["message"], "channel_id": "22"})):
             self.service.saw_interaction({**event, **wrong, "id": dispatch()}, "7")
-        with patch.dict(parts[1]["components"][0], content="**1.** https://unapproved.example/test"):
-            self.service.saw_interaction({**event, "id": dispatch()}, "7")
         self.assertFalse(self.service.records("card-receipts.jsonl"))
         self.assertFalse(self.writes())
         self.service.saw_interaction(event, "7")
@@ -1265,6 +1298,76 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.request(origin=f"20/{CARD}"))[0], 200)
         self.assertFalse(any("/interactions/" in path for _, path, *_ in self.seen))
 
+    async def test_any_owner_answer_on_a_card_is_recorded_and_only_its_text_needs_the_unedited_card(self):
+        # Lead decision 2026-12-09: a button or form answer counts once the answering user is the owner. Option text
+        # that the card no longer proves (edited, or naming an outside site) is kept out; the pick number stays.
+        self.config["owner_proof"]["intake_picks"] = True
+        dispatch = self.pick_clock()
+        cases = (("an edited card", {"edited_timestamp": "2026-12-09T00:00:00+00:00"}, None, "q:Q13:0", "1"),
+                 ("an outside link in the option", {}, "**1.** https://unapproved.example/test", "q:Q13:0", "1"),
+                 ("the owner's form answer", {}, None, "m:Q13", "내일 오전에 https://example.net/x"))
+        for number, (name, change, option, custom_id, answer) in enumerate(cases):
+            with self.subTest(name):
+                message = str(int(CARD) + number + 1)
+                self.open_card(message)
+                card = self.card_answers[message]
+                card.update(change)
+                if option:
+                    card["components"][0]["components"][1]["components"][0]["content"] = option
+                card["components"][0]["components"][0]["content"] = "<@1> **Q13** fixture question"
+                form = [{"type": 1, "components": [{"type": 4, "custom_id": "answer", "value": " " + answer + " "}]}]
+                event = dict(id=dispatch(), application_id="7", type=5 if custom_id[0] == "m" else 3, guild_id="10",
+                             channel_id="20", member={"user": {"id": "1"}}, message=card,
+                             data={"custom_id": custom_id, **({"components": form} if custom_id[0] == "m" else
+                                                              {"component_type": 2})})
+                self.service.saw_interaction({**event, "member": {"user": {"id": "9"}}}, "7")
+                self.service.saw_interaction({**event, "id": dispatch()}, "7")
+                row = self.service.records("card-receipts.jsonl")[-1]
+                self.assertEqual((row["message"], row["user"], row["answer"]), (message, "1", answer))
+        self.assertEqual(len(self.service.records("card-receipts.jsonl")), 3)
+
+    async def test_a_card_bots_answer_message_from_the_owners_interaction_is_owner_basis(self):
+        # Cards ZzangDori's app posts: Discord's own interaction_metadata names who answered; the bot cannot set it.
+        self.config["owner_proof"]["card_bots"] = ["55"]
+        answer = snowflake(dt.timedelta(minutes=5))
+        base = {"id": answer, "channel_id": "20", "author": {"id": "55", "bot": True}, "webhook_id": "55",
+                "content": "✅ Q13", "interaction_metadata": {"id": "9", "type": 3, "user": {"id": "1"},
+                                                           "interacted_message_id": CARD}}
+        for name, change in (("a button press", {}),
+                             ("a form submit", {"interaction_metadata": {**base["interaction_metadata"], "type": 5}}),
+                             ("the gate bot's own follow-up", {"author": {"id": "7", "bot": True}, "webhook_id": "7"})):
+            with self.subTest(name):
+                self.service.cache.clear()
+                self.card_answers[answer] = {**base, **change}
+                self.assertEqual(await self.basis(origin=f"20/{answer}"),
+                                 (200, f"https://discord.com/channels/10/20/{answer}".encode()))
+        refused = (("another user answered", {"interaction_metadata": {**base["interaction_metadata"], "user": {"id": "2"}}}),
+                   ("a slash command, not an answer", {"interaction_metadata": {**base["interaction_metadata"], "type": 2}}),
+                   ("no interaction metadata", {"interaction_metadata": None}),
+                   ("a bot not listed", {"author": {"id": "56", "bot": True}, "webhook_id": "56"}),
+                   ("a webhook that is not the app", {"webhook_id": "57"}),
+                   ("not a bot", {"author": {"id": "55", "bot": False}}),
+                   ("card answers off", {}))
+        for name, change in refused:
+            with self.subTest(name):
+                self.service.cache.clear()
+                self.card_answers[answer] = {**base, **change}
+                self.config["owner_proof"]["card_answers"] = name != "card answers off"
+                self.assertEqual(await self.basis(origin=f"20/{answer}"),
+                                 (403, gate.json_bytes({"error": "owner-message-required"})))
+
+    async def test_a_cited_open_card_is_held_until_the_owners_answer_arrives(self):
+        # Lead decision 2026-12-09: the citation waits for the receipt (card_wait_seconds), not Discord's 3 s ACK.
+        self.config["owner_proof"].update(intake_picks=True, card_wait_seconds=30, card_bots=["55"])
+        self.open_card(CARD)
+        self.card_answers[CARD]["author"] = {"id": "55", "bot": True}
+        asking = asyncio.create_task(self.basis(origin=f"20/{CARD}"))
+        while ("20", CARD) not in self.service.receipt_waits:
+            await asyncio.sleep(0)
+        self.assertFalse(asking.done())
+        self.service.card_receipt(dict(channel="20", message=CARD, qid="Q13", answer="fixture choice", user="1"))
+        self.assertEqual(await asyncio.wait_for(asking, 5), (200, f"https://discord.com/channels/10/20/{CARD}".encode()))
+
     async def test_full_client_cutover_retains_reads_but_not_write_authority(self):
         self.config["clients"] = [1005, 1001]
         self.config["owner_proof"]["pick_clients"] = [1001]
@@ -1274,9 +1377,10 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                                                raw=b"", proof=False)
                 self.assertEqual(status, 403 if uid == 1006 else 200)
                 status, body = await self.request(proof=False)
-                self.assertEqual((status, json.loads(body)["error"]),
-                                 (403, "client-uid-required" if uid == 1006 else "owner-message-required"))
-        self.assertFalse(self.writes())
+                self.assertEqual(status, 403 if uid == 1006 else 200)
+                if uid == 1006:
+                    self.assertEqual(json.loads(body)["error"], "client-uid-required")
+        self.assertEqual([r["uid"] for r in self.changes()], [1001, 1005])
 
     async def test_retired_pick_client_has_no_access(self):
         self.config["clients"] = []
@@ -1370,14 +1474,14 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         # Review 3 of #370: a later edit of the bot's own message moves edited_timestamp, never the id's time.
         old = snowflake(dt.timedelta(hours=25))
         self.answer_card(old)
-        status, body = await self.request(origin=f"20/{old}")
+        status, body = await self.basis(origin=f"20/{old}")
         self.assertEqual((status, json.loads(body)["error"]), (403, "owner-message-required"))
         self.assertFalse(self.writes())
 
     async def test_card_answers_off_refuses_a_stored_card_answer_and_keeps_typed_messages(self):
         self.answer_card()
         self.config["owner_proof"]["card_answers"] = False
-        self.assertEqual((await self.request(origin=f"20/{CARD}"))[0], 403)
+        self.assertEqual((await self.basis(origin=f"20/{CARD}"))[0], 403)
         self.assertEqual((await self.request())[0], 200)
 
     async def run_dispatches(self, frames):
@@ -1418,13 +1522,13 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("incomplete fixture", log.getvalue())
         self.assertIn(later["id"], self.service.taps)
         self.assertEqual(path.read_text(), "{incomplete fixture\n")
-        self.assertEqual((await self.request(origin=f"20/{CARD}"))[0], 403)
+        self.assertEqual((await self.basis(origin=f"20/{CARD}"))[0], 403)
         self.assertFalse(self.writes())
 
     async def test_dashboard_button_is_not_a_question_pick(self):
         self.config["owner_proof"]["intake_picks"] = True
         self.answer_card(receipt=False, components=[{"type": 1, "components": [{"type": 2, "custom_id": "todo:42"}]}])
-        status, body = await self.request(origin=f"20/{CARD}")
+        status, body = await self.basis(origin=f"20/{CARD}")
         self.assertEqual((status, json.loads(body)["error"]), (403, "owner-message-required"))
 
     async def test_intake_profile_refuses_proxied_type_seven_fold(self):
@@ -1469,8 +1573,8 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(msg["author"]["id"], self.bot_id)
         cid = msg["components"][0]["components"][1]["accessory"]["custom_id"]
         self.assertEqual(cid, "q:QG835:0")
-        status, raw = await self.request(origin=f"{channel}/{CARD}")
-        self.assertEqual((status, json.loads(raw)["error"]), (403, "verified-card-pick-required"))
+        status, raw = await self.basis(origin=f"{channel}/{CARD}")
+        self.assertEqual((status, json.loads(raw)["error"]), (403, "owner-message-required"))
         async def press(user):
             d = {"id": snowflake(dt.timedelta(milliseconds=50)), "application_id": self.bot_id, "type": 3, "guild_id": "10",
                  "channel_id": channel, "member": {"user": {"id": user}}, "message": msg, "token": "fixture",
@@ -1490,12 +1594,13 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             delivered.assert_awaited_once()
         callbacks = [json.loads(body)["type"] for method, path, _, body in self.seen if "/interactions/" in path and method == "POST"]
         self.assertEqual(callbacks, [4, 7, 4])
-        self.assertEqual((await self.request(origin=f"{channel}/{CARD}"))[0], 200)
+        self.assertEqual((await self.basis(origin=f"{channel}/{CARD}"))[0], 200)
         self.service.ask_ready = True
-        # Two failed freshness checks and one successful post have consumed three slots.
+        # No per-minute card limit (lead decision 2026-12-09): only a used question id is refused.
         self.assertEqual((await post(request))[0], 409)
-        self.assertEqual((await post(request))[0], 409)
-        self.assertEqual((await post({**request, "qid": "QG837"}))[0], 429)
+        with patch.object(self.service, "answer_worker", return_value=b"OK\n"):
+            for qid in range(837, 845):
+                self.assertEqual((await post({**request, "qid": f"QG{qid}"}))[0], 200)
 
     async def test_ask_clients_do_not_claim_an_ordinary_intake_card(self):
         self.config["owner_proof"].update(ask_clients=[os.getuid()], ask_app_id="7", intake_picks=True)
@@ -1517,23 +1622,43 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         await self.run_dispatches(frames)
         self.assertTrue(await self.service.owner_tap(event["id"], [self.ANSWER]))
 
-    async def test_lost_owner_callback_response_marks_ask_uncertain_without_minting_receipt(self):
+    async def test_a_late_or_lost_owner_press_on_a_gate_card_is_still_the_answer(self):
+        # Lead decision 2026-12-09: Discord's 3 s ACK only decides callback or card edit; the owner's press is the answer.
         self.config["owner_proof"].update(ask_app_id="7", ask_channels=["20"])
         self.open_card(CARD)
         path = self.state / "ask-QG13.json"
-        path.write_text(json.dumps(dict(id="QG13", question="Proceed?", options=["Yes"], channel="20", messageId=CARD)))
-        event = {"id": snowflake(dt.timedelta(milliseconds=100)), "type": 3, "application_id": "7", "guild_id": "10",
-                 "channel_id": "20", "message": self.card_answers[CARD], "member": {"user": {"id": "1"}},
-                 "token": "fixture", "data": {"component_type": 2, "custom_id": "q:QG13:0"}}
-        with patch.object(self.service, "fetch", side_effect=TimeoutError), contextlib.redirect_stderr(io.StringIO()) as log:
-            await self.service.ask_click(event, "7")
-        card = json.loads(path.read_bytes())
-        self.assertEqual((card["uncertain"]["interaction"], card["uncertain"]["pick"]), (event["id"], 1))
-        self.assertNotIn("answer", card)
-        self.assertIn("GATE_ASK callback-uncertain QG13", log.getvalue().splitlines())
-        await self.service.ask_click(event, "7")
-        self.assertEqual(json.loads(self.seen[-1][3])["type"], 4)
-        self.assertFalse(self.service.records("card-receipts.jsonl"))
+        real = self.service.fetch
+
+        def press(user, ago):
+            return {"id": snowflake(ago), "type": 3, "application_id": "7", "guild_id": "10", "channel_id": "20",
+                    "message": self.card_answers[CARD], "member": {"user": {"id": user}}, "token": "fixture",
+                    "data": {"component_type": 2, "custom_id": "q:QG13:0"}}
+        for name, ago, lose, fold in (("pressed after the ACK window", dt.timedelta(seconds=40), False, True),
+                                      ("the callback answer lost", dt.timedelta(milliseconds=100), True, True),
+                                      ("the callback and the edit both lost", dt.timedelta(seconds=40), True, False)):
+            with self.subTest(name):
+                path.write_text(json.dumps(dict(id="QG13", question="Proceed?", options=["Yes"], channel="20", messageId=CARD)))
+                (self.state / "card-receipts.jsonl").unlink(missing_ok=True)
+                self.seen.clear()
+
+                async def fetch(method, url, *args, **kwargs):
+                    if lose and ("/interactions/" in url or not fold):
+                        raise TimeoutError
+                    return await real(method, url, *args, **kwargs)
+                with (patch.object(self.service, "fetch", side_effect=fetch),
+                      patch.object(self.service, "answer_worker", new_callable=AsyncMock) as delivered,
+                      contextlib.redirect_stderr(io.StringIO()) as log):
+                    await self.service.ask_click(press("9", ago), "7")
+                    self.assertFalse(self.service.records("card-receipts.jsonl"))
+                    await self.service.ask_click(press("1", ago), "7")
+                delivered.assert_awaited_once()
+                [row] = self.service.records("card-receipts.jsonl")
+                self.assertEqual((row["message"], row["answer"], row["user"]), (CARD, "Yes", "1"))
+                self.assertIn("answer", json.loads(path.read_bytes()))
+                self.assertEqual([p for m, p, *_ in self.seen if m == "PATCH"],
+                                 [f"/api/v10/channels/20/messages/{CARD}"] if fold else [])
+                self.assertEqual("GATE_ASK fold-failed QG13" in log.getvalue(), not fold)
+                self.assertFalse(any("/interactions/" in p for _, p, *_ in self.seen))
 
     async def test_failed_worker_leaves_answer_and_receipt_without_redelivery(self):
         self.config["owner_proof"].update(ask_app_id="7", ask_channels=["20"])
@@ -2327,13 +2452,14 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                                            "link": "https://docs.google.com/forms/d/f/edit"})
         self.assertEqual(json.loads((self.state / row["snapshot"]).read_text())["items"][0]["itemId"], "qr")
 
-    async def test_a_form_edit_needs_the_owners_message(self):
+    async def test_a_form_edit_in_the_owners_drive_needs_no_owner_message(self):
+        # Owner Q850 pick 2: a write inside his own accounts goes on ZzangDori's judgment, journaled.
         self.file_mime = gate.FORM_MIME
         status, _ = await self.request(path="/forms.googleapis.com/v1/forms/f:batchUpdate", proof=False,
                                        data={"requests": [{"deleteItem": {"location": {"index": 0}}}]})
-        self.assertEqual(status, 403)
-        self.assertFalse(self.forms_seen())
-        self.assertFalse(self.changes())
+        self.assertEqual(status, 200)
+        self.assertTrue(self.forms_seen())
+        self.assertEqual(self.changes()[-1]["owner_message"], gate.WRITE_WITHOUT_COMMAND)
 
     async def test_a_form_that_is_not_the_owners_alone_is_refused_read_and_write_without_a_card(self):
         self.approval()
@@ -3047,6 +3173,9 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         return await self.request(proof=False, headers={"x-dori-owner-order": order, **kwargs.pop("headers", {})},
                                   **kwargs)
 
+    async def order_basis(self, order="17", **kwargs):
+        return await self.basis(proof=False, headers={"x-dori-owner-order": order})
+
     def order_reads(self):
         return [r for r in self.seen if r[1].startswith("/api/orders/")]
 
@@ -3093,7 +3222,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         for name, (change, order) in cases.items():
             with self.subTest(name):
                 self.order = {**original, **change}
-                status, body = await self.order_request(order)
+                status, body = await self.order_basis(order)
                 self.assertEqual((status, json.loads(body)["error"]), (403, "owner-message-required" if not order
                                                                       else "owner-order-required"))
         self.assertEqual(self.writes(), [])
@@ -3104,7 +3233,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.config["owner_order"]["owner_devices"] = ["nLAPTOP11CNTRL", "NPHONE11CNTRL"]
         self.assertEqual((await self.order_request(path="/tasks.googleapis.com/tasks/v1/lists/l/tasks"))[0], 200)
         self.order = {**self.order, "device": "nSERVER11CNTRL"}  # the board called it owner-device, the gate list disagrees
-        status, body = await self.order_request(path="/tasks.googleapis.com/tasks/v1/lists/l/tasks")
+        status, body = await self.order_basis(path="/tasks.googleapis.com/tasks/v1/lists/l/tasks")
         self.assertEqual((status, json.loads(body)["error"]), (403, "owner-order-required"))
         self.assertEqual(len(self.writes()), 1)
         self.assertEqual(self.changes()[0]["owner_order"]["device"], "nPHONE11CNTRL")
@@ -3112,7 +3241,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
     async def test_malformed_order_number_never_reaches_the_dashboard(self):
         for order in ("../17", "017", "o17", "17/use", "17%2Fuse", "1" * 10, "-17"):
             with self.subTest(order):
-                status, body = await self.order_request(order)
+                status, body = await self.order_basis(order)
                 self.assertEqual((status, json.loads(body)["error"]), (403, "owner-order-required"))
         self.assertEqual(self.order_reads(), [])
         self.assertEqual(self.writes(), [])
@@ -3120,9 +3249,9 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
     async def test_dashboard_order_needs_the_setting_and_its_token(self):
         self.order_reply = None
         (self.state / "dashboard").write_text("wrong")
-        self.assertEqual(json.loads((await self.order_request())[1])["error"], "owner-order-required")
+        self.assertEqual(json.loads((await self.order_basis())[1])["error"], "owner-order-required")
         del self.config["owner_order"]
-        self.assertEqual(json.loads((await self.order_request())[1])["error"], "owner-order-required")
+        self.assertEqual(json.loads((await self.order_basis())[1])["error"], "owner-order-required")
         self.assertEqual(self.order_reads()[0][2]["x-pb-gate-token"], "wrong")
         self.assertNotIn("authorization", self.order_reads()[0][2])
         self.assertEqual(len(self.order_reads()), 1)
@@ -3134,13 +3263,13 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         for name, answer in replies.items():
             with self.subTest(name):
                 self.order_reply = answer
-                self.assertEqual((await self.order_request())[0], 403)
+                self.assertEqual((await self.order_basis())[0], 403)
         self.order_reply = None
         with socket.socket() as unused:
             unused.bind(("127.0.0.1", 0))
             self.config["owner_order"]["api_base"] = "http://127.0.0.1:%d" % unused.getsockname()[1]
         with self.subTest("dashboard down"):
-            self.assertEqual(json.loads((await self.order_request())[1])["error"], "owner-order-required")
+            self.assertEqual(json.loads((await self.order_basis())[1])["error"], "owner-order-required")
         self.assertEqual(self.writes(), [])
 
     async def test_dashboard_that_cannot_record_the_use_refuses_the_write(self):
@@ -3148,7 +3277,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                              "not json": (200, b"<html>")}.items():
             with self.subTest(name):
                 self.use_reply = answer
-                self.assertEqual(json.loads((await self.order_request())[1])["error"], "owner-order-required")
+                self.assertEqual(json.loads((await self.order_basis())[1])["error"], "owner-order-required")
         self.assertEqual(len(self.order_uses()), 3)
         self.assertEqual(self.writes(), [])
 
@@ -3162,7 +3291,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.order_request(path="/tasks.googleapis.com/tasks/v1/lists/l/tasks"))[0], 200)
         self.assertEqual((len(self.writes()), len(self.order_uses()), self.service.pending()), (4, 4, []))
         self.order = {**self.order, "created_at": (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=25)).isoformat()}
-        status, body = await self.order_request(path="/tasks.googleapis.com/tasks/v1/lists/l/tasks")
+        status, body = await self.order_basis(path="/tasks.googleapis.com/tasks/v1/lists/l/tasks")
         self.assertEqual((status, json.loads(body)["error"]), (403, "owner-order-required"))
         self.assertEqual(len(self.writes()), 4)
         status, _ = await self.request(path="/tasks.googleapis.com/tasks/v1/lists/l/tasks")
@@ -3190,6 +3319,9 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
     async def todo_request(self, todo=TODO, **kwargs):
         return await self.request(proof=False, headers={"x-dori-owner-todo": todo, **kwargs.pop("headers", {})},
                                   **kwargs)
+
+    async def todo_basis(self, todo=TODO, **kwargs):
+        return await self.basis(proof=False, headers={"x-dori-owner-todo": todo})
 
     def todo_reads(self):
         return [r for r in self.seen if r[1].startswith("/api/todos/")]
@@ -3220,7 +3352,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("dashboard-secret", output.getvalue() + (self.state / "changes.jsonl").read_text())
         # never cached: the next write asks again and sees the todo finished
         self.todo = {**self.todo, "status": "완료"}
-        status, body = await self.todo_request()
+        status, body = await self.todo_basis()
         self.assertEqual((status, json.loads(body)["error"]), (403, "owner-todo-required"))
         self.assertEqual((len([r for r in self.todo_reads() if r[0] == "GET"]), len(self.writes())), (2, 1))
 
@@ -3245,7 +3377,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 self.todo = {**opened, **change}
                 if reactions is not None:
                     self.reactions = reactions
-                status, body = await self.todo_request()
+                status, body = await self.todo_basis()
                 self.assertEqual((status, json.loads(body)["error"]), (403, "owner-todo-required"))
         self.assertEqual((len(self.writes()), len(self.todo_uses())), (2, 2))
 
@@ -3264,7 +3396,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         for name, change in cases.items():
             with self.subTest(name):
                 self.todo = {**original, **change}
-                status, body = await self.todo_request()
+                status, body = await self.todo_basis()
                 self.assertEqual((status, json.loads(body)["error"]), (403, "owner-todo-required"))
         self.assertEqual((self.writes(), self.changes(), self.todo_uses()), ([], [], []))
 
@@ -3276,43 +3408,43 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         for name, reactions in cases.items():
             with self.subTest(name):
                 self.reactions = {("3001", quote(emoji)): users for emoji, users in reactions.items()}
-                status, body = await self.todo_request()
+                status, body = await self.todo_basis()
                 self.assertEqual((status, json.loads(body)["error"]), (403, "owner-todo-required"))
         self.reactions = {("3001", quote("✅")): [owner]}
         with self.subTest("card outside the owner's guild"):
             self.todo = {**self.todo, "card": {"channel_id": "99", "message_id": "3001"}}
-            self.assertEqual(json.loads((await self.todo_request())[1])["error"], "owner-todo-required")
+            self.assertEqual(json.loads((await self.todo_basis())[1])["error"], "owner-todo-required")
         self.assertEqual((self.writes(), self.todo_uses()), ([], []))
 
     async def test_malformed_todo_id_never_reaches_the_dashboard(self):
         for todo in ("pb-0123456789ab", "pb-0123456789AB-1", "pb-0123456789ab-0", "pb-0123456789ab-01", "../x",
                      f"{TODO}/use", f"{TODO}%2Fuse", "pb-0123456789ab-12345", "pb-0123456789abc-1", "17"):
             with self.subTest(todo):
-                status, body = await self.todo_request(todo)
+                status, body = await self.todo_basis(todo)
                 self.assertEqual((status, json.loads(body)["error"]), (403, "owner-todo-required"))
-        status, body = await self.todo_request("")
+        status, body = await self.todo_basis("")
         self.assertEqual((status, json.loads(body)["error"]), (403, "owner-message-required"))
         self.assertEqual((self.todo_reads(), self.writes()), ([], []))
 
     async def test_todo_proof_needs_the_setting_the_token_and_an_answer(self):
         (self.state / "dashboard").write_text("wrong")
-        self.assertEqual(json.loads((await self.todo_request())[1])["error"], "owner-todo-required")
+        self.assertEqual(json.loads((await self.todo_basis())[1])["error"], "owner-todo-required")
         self.assertEqual(self.todo_reads()[0][2]["x-pb-gate-token"], "wrong")
         (self.state / "dashboard").write_text("dashboard-secret\n")
         for name, answer in {"server error": (500, b'{"error":"x"}'), "not json": (200, b"<html>"),
                              "not an object": (200, b"[1]")}.items():
             with self.subTest(name):
                 self.todo_reply = answer
-                self.assertEqual(json.loads((await self.todo_request())[1])["error"], "owner-todo-required")
+                self.assertEqual(json.loads((await self.todo_basis())[1])["error"], "owner-todo-required")
         self.todo_reply = None
         settings = self.config.pop("owner_todo")
-        self.assertEqual(json.loads((await self.todo_request())[1])["error"], "owner-todo-required")
+        self.assertEqual(json.loads((await self.todo_basis())[1])["error"], "owner-todo-required")
         self.config["owner_todo"] = settings
         with socket.socket() as unused:
             unused.bind(("127.0.0.1", 0))
             settings["api_base"] = "http://127.0.0.1:%d" % unused.getsockname()[1]
         with self.subTest("dashboard down"):
-            self.assertEqual(json.loads((await self.todo_request())[1])["error"], "owner-todo-required")
+            self.assertEqual(json.loads((await self.todo_basis())[1])["error"], "owner-todo-required")
         self.assertEqual((len(self.todo_reads()), self.todo_uses(), self.writes()), (4, [], []))
 
     async def test_dashboard_that_cannot_record_the_todo_use_refuses_the_write(self):
@@ -3320,7 +3452,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                              "not json": (200, b"<html>")}.items():
             with self.subTest(name):
                 self.todo_use_reply = answer
-                self.assertEqual(json.loads((await self.todo_request())[1])["error"], "owner-todo-required")
+                self.assertEqual(json.loads((await self.todo_basis())[1])["error"], "owner-todo-required")
         self.assertEqual((len(self.todo_uses()), self.writes(), self.changes()), (3, [], []))
 
     async def test_todo_cannot_skip_the_outbound_card(self):
@@ -3353,7 +3485,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             status, _ = await self.request("DELETE", card + suffix, port="discord",
                                            headers={"authorization": "Bot MTIz.fake.fake"})
             self.assertEqual(status, 200)
-        self.assertEqual(json.loads((await self.todo_request())[1])["error"], "owner-todo-required")
+        self.assertEqual(json.loads((await self.todo_basis())[1])["error"], "owner-todo-required")
 
     async def test_a_todo_backed_batch_keeps_the_todo_in_its_journal_after_a_restart(self):
         self.approval()
@@ -4655,10 +4787,11 @@ class NodeGateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.pc.pending(), [])
         self.assertIsNone(self.pc.approval_task)
 
-    async def test_a_forwarded_write_without_owner_proof_is_refused_by_the_node(self):
-        status, body = await self.request(proof=False, port="pc")
-        self.assertEqual((status, json.loads(body)["error"]), (403, "owner-message-required"))
-        self.assertEqual(self.service.records("denials.jsonl")[-1]["reason"], "owner-message-required")
+    async def test_a_forwarded_write_without_owner_proof_is_decided_by_the_node(self):
+        status, _ = await self.request(proof=False, port="pc")
+        self.assertEqual(status, 200)
+        self.assertEqual(self.service.records()[-1]["owner_message"], gate.WRITE_WITHOUT_COMMAND)
+        self.assertEqual(self.pc.records(), [])
         self.assertEqual(self.pc.records("denials.jsonl"), [])
 
     async def test_the_node_gate_out_of_reach_is_a_clear_refusal_and_never_a_direct_call(self):

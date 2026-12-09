@@ -32,6 +32,8 @@
     "card_answers": true,
     "gateway_url": "wss://gateway.discord.gg/?v=10&encoding=json",
     "tap_wait_seconds": 2.5,
+    "card_bots": ["REPLACE_WITH_CARD_BOT_USER_ID"],
+    "card_wait_seconds": 600,
     "kakao_relay": {
       "bot_id": "REPLACE_WITH_RELAY_BOT_ID",
       "owner_ids": ["REPLACE_WITH_OWNER_KAKAO_ID"],
