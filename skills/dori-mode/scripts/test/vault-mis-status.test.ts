@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
-import { cleanProbe, guardedRead, listRead, probeRead, project } from "../../setups/moodori-vpn-keep/mis-status.ts";
+import { cleanProbe, guardedRead, listRead, menuTreeRead, probeRead, project } from "../../setups/moodori-vpn-keep/mis-status.ts";
 import { tryEdgeLock } from "../../setups/moodori-vpn-keep/vault-edge.ts";
 
 const dirs: string[] = [];
@@ -40,7 +40,7 @@ test("second projection discards upstream secrets and refuses unrecognized statu
 const url = "https://example.invalid/list";
 const OWNER_TABS = ["owner-mail", "owner-mis"];
 const SECRET = ["Fiction Person", "DOC2026120700002", "20261201", "done-label"] as const;
-type Scenario = { href?: string; password?: boolean; dialog?: boolean; status?: number; total?: number; loadingPolls?: number; hop?: number };
+type Scenario = { href?: string; password?: boolean; dialog?: boolean; status?: number; total?: number; loadingPolls?: number; hop?: number; spa?: boolean };
 
 // Fake Edge DevTools on a Unix socket: owner tabs exist, our tab starts blank,
 // navigation and page evaluation run against a fictional Nexacro list.
@@ -50,7 +50,7 @@ function fakeEdge(lock: string, sc: Scenario = {}) {
     { owner: "other", id: SECRET[1], phase: "unknown", day: "20260101" },
     { owner: SECRET[0], id: SECRET[1], phase: SECRET[3], day: SECRET[2] },
   ];
-  const log = { created: [] as string[], closed: [] as string[], attached: [] as string[], listed: 0, lockHeld: [] as boolean[], cmds: [] as string[] };
+  const log = { created: [] as string[], closed: [] as string[], attached: [] as string[], listed: 0, lockHeld: [] as boolean[], cmds: [] as string[], invoked: [] as string[] };
   const held = () => { const r = tryEdgeLock(lock); r?.(); log.lockHeld.push(!r); };
   const tabs = new Map<string, { href: string }>();
   let evals = 0, hops = 0;
@@ -63,6 +63,21 @@ function fakeEdge(lock: string, sc: Scenario = {}) {
       cache: { [SECRET[1]]: { n: rows.length } }, [SECRET[0]]: 7 } },
     get total() { return evals <= (sc.loadingPolls ?? 0) ? undefined : sc.total ?? rows.length; },
   };
+  // Single-page app: the list form only exists after the app's own navigation opens it.
+  const table = (rs: Record<string, string>[]) => ({ getRowCount: () => rs.length, getColCount: () => Object.keys(rs[0]!).length,
+    getColID: (i: number) => Object.keys(rs[0]!)[i], getColumn: (r: number, c: string) => rs[r]?.[c] });
+  const listForm = () => ({ ds_list: data, cnt: rows.length,
+    fn_search() { log.invoked.push("fn_search"); }, fn_save() { log.invoked.push("fn_save"); } });
+  const frame: Record<string, unknown> = { form: {}, set_formurl(u: string) { log.invoked.push(`set_formurl ${u}`); frame["form"] = listForm(); } };
+  const spa = { mainframe: {
+    frame,
+    gfn_openMenu(id: string) { log.invoked.push(`open ${id}`); frame["form"] = listForm(); },
+    fn_menuDelete() { log.invoked.push("delete"); },
+    ds_menu: table([{ MENU_ID: "M100", MENU_NM: "외부활동 신청 목록", MENU_URL: "work::ext_list.xfdl" },
+      { MENU_ID: "M200", MENU_NM: "결재함", MENU_URL: "work::appr.xfdl" }, { MENU_ID: "M900", MENU_NM: "폴더", MENU_URL: "" },
+      { MENU_ID: "M300", MENU_NM: "공지", MENU_URL: "board::notice.xfdl" }]),
+    ds_user: table([{ USER_NM: SECRET[0], USER_URL: "work::x.xfdl", MENU_ID: SECRET[1] }]),
+  } };
   const server = Bun.serve({
     unix: sock,
     fetch(req, srv) {
@@ -99,7 +114,7 @@ function fakeEdge(lock: string, sc: Scenario = {}) {
       const href = sc.hop && hops < sc.hop ? (hops++, "https://sso.example.invalid/ticket") : tab.href;
       const value = runInNewContext(p.params.expression, { window: win, location: { href },
         document: { readyState: "complete", querySelector: (q: string) => sc.password && q === "input[type=password]" ? {} : null },
-        nexacro: { getApplication: () => app } });
+        nexacro: { getApplication: () => sc.spa ? spa : app } });
       reply({ result: { value } });
     } },
   });
@@ -174,7 +189,53 @@ test.skipIf(process.platform === "win32")("structure probe prints paths, column 
       id, type: "STRING", size: 32, first: { t: "string", len: ["other", SECRET[1]!, "unknown", "20260101"][i]!.length } })) }]);
     expect(p.grids).toEqual([{ path: ["mainframe", "form", "grid"], binds: "ds_list" }]);
     expect(p.totals).toEqual([{ path: ["total"], rows_of: [0] }]);
+    expect(p.calls).toEqual([]);
     expect(edge.log.closed).toEqual(["own-1"]);
+  } finally { await edge.stop(); }
+});
+
+const listMenu = { call: ["mainframe", "frame", "set_formurl"], arg: "work::ext_list.xfdl" };
+const spaSite = { ...site, dataset: ["mainframe", "frame", "form", "ds_list"], total: ["mainframe", "frame", "form", "cnt"], menu: listMenu };
+
+test.skipIf(process.platform === "win32")("a single-page app opens the list form through its own navigation, then reads it", async () => {
+  const edge = fakeEdge(lockFile(), { spa: true });
+  try {
+    expect(await listRead(spaSite, q, edge.sock, now)).toEqual({ status: "completed", date: "2026-12-01" });
+    expect(await listRead({ ...spaSite, menu: { call: ["mainframe", "gfn_openMenu"], arg: "M100", search: ["mainframe", "frame", "form", "fn_search"] } }, q, edge.sock, now))
+      .toEqual({ status: "completed", date: "2026-12-01" });
+    expect(edge.log.invoked).toEqual(["set_formurl work::ext_list.xfdl", "open M100", "fn_search"]);
+    expect(edge.log.closed).toEqual(edge.log.created);
+  } finally { await edge.stop(); }
+});
+
+test.skipIf(process.platform === "win32")("a write-named navigation or search function is refused before any tab opens", async () => {
+  const edge = fakeEdge(lockFile(), { spa: true });
+  try {
+    for (const menu of [{ call: ["mainframe", "fn_menuDelete"], arg: "M100" },
+      { ...listMenu, search: ["mainframe", "frame", "form", "fn_save"] }, { call: ["mainframe", "__proto__"], arg: "x" }]) {
+      await expect(listRead({ ...spaSite, menu }, q, edge.sock, now)).rejects.toThrow("unavailable");
+      await expect(probeRead(url, edge.sock, now, menu)).rejects.toThrow("unavailable");
+    }
+    expect(edge.log.created).toEqual([]);
+    expect(edge.log.invoked).toEqual([]);
+  } finally { await edge.stop(); }
+});
+
+test.skipIf(process.platform === "win32")("menu-tree probe prints menu rows and navigation paths only; the opened form's probe lists its search", async () => {
+  const edge = fakeEdge(lockFile(), { spa: true });
+  try {
+    const t = await menuTreeRead(url, edge.sock, now);
+    expect(t).toEqual({ menus: [{ path: ["mainframe", "ds_menu"], rows: [
+      { id: "M100", label: "외부활동 신청 목록", form: "work::ext_list.xfdl" }, { id: "M200", label: "결재함", form: "work::appr.xfdl" },
+      { id: "M300", label: "공지", form: "board::notice.xfdl" }] }],
+      calls: [["mainframe", "frame", "set_formurl"], ["mainframe", "gfn_openMenu"]] });
+    expect(JSON.stringify(t)).not.toContain(SECRET[0]);
+    const p = await probeRead(url, edge.sock, now, listMenu);
+    expect(p.datasets.map(d => d.path)).toContainEqual(["mainframe", "frame", "form", "ds_list"]);
+    expect(JSON.stringify(p)).not.toContain(SECRET[0]);
+    expect(p.calls).toEqual([["mainframe", "frame", "form", "fn_search"]]);
+    expect(edge.log.invoked).toEqual(["set_formurl work::ext_list.xfdl"]);
+    expect(edge.log.closed).toEqual(["own-1", "own-2"]);
   } finally { await edge.stop(); }
 });
 
@@ -188,6 +249,7 @@ test("probe output is rebuilt outside the page: values, data-shaped names and ex
     ],
     grids: [{ path: ["form", "grid"], binds: SECRET[0] }, { path: [SECRET[1]], binds: "ds" }],
     totals: [{ path: ["form", "cache", SECRET[1], "n"], rows_of: [0] }, { path: ["form", "cnt"], rows_of: [0], n: 1 }],
+    calls: [["form", "fn_search"], ["form", "fn_save"], ["form", SECRET[1]]],
   };
   const p = cleanProbe(hostile);
   for (const s of SECRET) expect(JSON.stringify(p)).not.toContain(s);
@@ -197,5 +259,6 @@ test("probe output is rebuilt outside the page: values, data-shaped names and ex
       { id: "STAT", type: "STRING", size: null, first: null }] }],
     grids: [],
     totals: [{ path: ["form", "cnt"], rows_of: [0] }],
+    calls: [["form", "fn_search"]],
   });
 });

@@ -12,12 +12,19 @@ from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
 OWNER = runpy.run_path(str(HERE / "mis-owner-read"))
-INSTALL = runpy.run_path(str(HERE / "root-vault-mis-status-v2.py"))
+INSTALL = runpy.run_path(str(HERE / "root-vault-mis-status-v2-1.py"))
 PROBE = {
     "datasets": [{"path": ["mainframe", "form", "ds_list"], "rows": 2, "columns": [
         {"id": c, "type": "STRING", "size": 32, "first": {"t": "string", "len": 8}} for c in ("OWNER", "DOC", "STAT", "DAY")]}],
     "grids": [{"path": ["mainframe", "form", "grid"], "binds": "ds_list"}],
     "totals": [{"path": ["mainframe", "form", "cnt"], "rows_of": [0]}],
+    "calls": [["mainframe", "form", "fn_search"]],
+}
+TREE = {
+    "menus": [{"path": ["mainframe", "ds_menu"], "rows": [
+        {"id": "M100", "label": "ext list", "form": "work::ext_list.xfdl"},
+        {"id": "M200", "label": "approval box", "form": "work::appr.xfdl"}]}],
+    "calls": [["mainframe", "frame", "set_formurl"], ["mainframe", "gfn_openMenu"]],
 }
 
 SRC = HERE.parents[1] / "skills/dori-mode/setups/moodori-vpn-keep"
@@ -234,16 +241,28 @@ class MisStatus(unittest.TestCase):
                 self.assertFalse((s.state / "pause").exists())
                 self.assert_untouched(s)
 
+    def test_menu_is_chosen_from_the_tree_and_confirmed(self):
+        def run(answers):
+            replies = iter(answers)
+            return INSTALL["choose_menu"](TREE, lambda _: next(replies), lambda _: None)
+
+        self.assertEqual(run(["ext", "0", "0", "y"]), {"call": ["mainframe", "frame", "set_formurl"], "arg": "work::ext_list.xfdl"})
+        self.assertEqual(run(["", "1", "1", "y"]), {"call": ["mainframe", "gfn_openMenu"], "arg": "M200"})
+        self.assertIsNone(run(["", ""]))
+        with self.assertRaisesRegex(RuntimeError, "menu not confirmed"):
+            run(["ext", "0", "0", "n"])
+        self.assertIsNone(INSTALL["choose_menu"]({"menus": [], "calls": []}, None, lambda _: None))
+
     def test_policy_is_written_only_from_confirmed_probe_columns(self):
         with tempfile.TemporaryDirectory() as temp:
             target = Path(temp) / "mis-status.json"
             target.write_text(json.dumps({"guild": "1" * 18, "target": "old", "stamp": ["x"], "queries": {"a" * 32: {"kind": "count"}}}))
             shown = []
 
-            def run(answers, owner="self-value"):
+            def run(answers, owner="self-value", menu=None):
                 replies = iter(answers)
                 return INSTALL["write_policy"](PROBE, "https://example.invalid/list", target, lambda _: next(replies),
-                                               lambda _: owner, shown.append, os.getgid())
+                                               lambda _: owner, shown.append, os.getgid(), menu)
 
             before = target.read_bytes()
             self.assertFalse(run(["0", "0", "OWNER", "DOC", "STAT", "DAY", "done", "completed", "", "n"]))
@@ -261,3 +280,8 @@ class MisStatus(unittest.TestCase):
                 "dateColumn": "DAY", "ownerValue": "self-value", "mapping": {"done": "completed"},
                 "queries": {"a" * 32: {"kind": "count"}}})
             self.assertFalse(any("self-value" in line for line in shown))
+            menu = {"call": ["mainframe", "gfn_openMenu"], "arg": "M100"}
+            self.assertTrue(run(["0", "0", "OWNER", "DOC", "STAT", "DAY", "done", "completed", "", "", "y"], menu=menu))
+            self.assertEqual(json.loads(target.read_text())["menu"], menu)
+            self.assertTrue(run(["0", "0", "OWNER", "DOC", "STAT", "DAY", "done", "completed", "", "0", "y"], menu=menu))
+            self.assertEqual(json.loads(target.read_text())["menu"], {**menu, "search": ["mainframe", "form", "fn_search"]})

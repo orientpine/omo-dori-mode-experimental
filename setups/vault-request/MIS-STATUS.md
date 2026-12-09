@@ -29,6 +29,16 @@ to report its server total, reads the configured columns and closes that tab
 tab, so the owner's own tabs are untouched. Freshness is this load; no
 auto-refreshing tab is needed.
 
+In a single-page app (Nexacro: one URL for every screen) the policy `menu` opens the
+list after the app has loaded: the read calls the app's own navigation function, or a
+frame's standard `set_formurl`, at the private property path `menu.call` with
+`menu.arg`, waits for the list dataset and, only if `menu.search` is set (default
+off), calls that no-argument search function of the opened form before waiting for
+the list's server total. Nothing else is called: no field is typed into, no button is
+pressed, and a `call` or `search` whose function name suggests a write (save, submit,
+insert, update, delete, remove, approve, confirm, send, exec, register, cancel,
+upload, print) is refused before any tab opens.
+
 The read never types, clicks or submits. These end the read with the fixed code
 `owner_auth_required` and close the tab: a fully loaded page other than the exact list
 URL that persists for four polls (about 1 s; a transient SSO hop that returns to the
@@ -53,7 +63,8 @@ shows it after loading), `dataset` and `total` (arrays of property names from th
 Nexacro application to the list dataset and to its server-reported total),
 `ownerColumn`, `ownerValue`, `idColumn`, `stateColumn`, `dateColumn`, `mapping`
 (site state label to draft/pending/in_progress/completed/returned/withdrawn),
-`queries` (map keyed by random references). For `kind:"document"`, set `key` to the
+`menu` (optional, see above: `{"call": [...property path], "arg": "menu id or form
+path", "search": [...property path]}`), `queries` (map keyed by random references). For `kind:"document"`, set `key` to the
 exact request ID and `owner_text` to the expected owner instruction. For
 `kind:"count"`, use `status` and inclusive `from`/`to` ISO business dates instead of
 `key`. Counts apply to the configured list only; describe its scope and dates in
@@ -66,28 +77,44 @@ identifiers or real fixtures in the fork.
 
 ### Structure probe (root/vault only)
 
-`mis-status.ts --probe <url>` runs only as the vault UID (the request allowlist admits
-only a 32-hex reference first, so a lane cannot reach it). Under the same lock it
-opens its own tab, loads the URL with the same sign-in refusal, and prints only:
+`mis-status.ts --menu-tree <url>` and `mis-status.ts --probe <url> [<call> <arg>]` run
+only as the vault UID (the request allowlist admits only a 32-hex reference first, so
+a lane cannot reach them). Under the same lock each opens its own tab and loads the
+URL with the same sign-in refusal.
+
+`--menu-tree` prints the app's menu: the rows of tables that have a menu id, a menu
+label and a form column, keeping only rows whose form value names a Nexacro form
+(labels are UI names), and the property paths that can open a form: frames with
+`set_formurl` and app functions named like open/menu/move/goto/link (write-named ones
+dropped). Root picks the list's row and how to open it from this output.
+
+`--probe`, given the chosen `<call>` (dot-joined path) and `<arg>`, first opens that
+form the same way the read will, then prints only:
 dataset property paths with row counts; column IDs with declared type and size and
 the **type and length** of the first row's value; grid-to-dataset bindings; paths of
-integer properties that equal a dataset's row count (`rows_of`, never the value).
+integer properties that equal a dataset's row count (`rows_of`, never the value);
+paths of search-like functions (search/retrieve/inquire/select/query, write-named ones
+dropped) for the optional `menu.search`.
 Property names that are not identifiers or contain five or more digits are dropped,
 and the output is rebuilt outside the page from those shapes only. No cell value,
 name, document ID or URL is printed.
 
 ## Owner root line
 
-The installer `root-vault-mis-status-v2.py` does everything in one line: install,
-restart the keeper, probe (output saved root-only 0600 as `mis-probe.json` in the
-private stage) and write the policy after the owner picks the dataset, total and
-four columns from the printed column map, types his own owner-column value (not
-echoed) and the state labels, and confirms with `y`. Existing `guild` and `queries`
+The installer `root-vault-mis-status-v2-1.py` (replaces v2, which was never installed)
+does everything in one line: install, restart the keeper, run the menu-tree probe
+(saved root-only 0600 as `mis-menu-tree.json`), let the owner filter the menu by label,
+pick the list's row and the opening call and confirm it with `y` (a frame's
+`set_formurl` gets the row's form path, an app open function its menu id), run the
+structure probe on that form (`mis-probe.json`, 0600), then write the policy after the
+owner picks the dataset, total and four columns from the printed column map, types his own owner-column value (not
+echoed), the state labels and optionally a search call (default none), and confirms
+with `y`. Answering nothing at the menu prompt keeps the page itself as the list. Existing `guild` and `queries`
 are kept. Run it on a weekday inside the keep window while the VPN is up; otherwise
 it stops after installing and prints the `--probe` line to run later.
 
 ```sh
-sudo bash -c 'set -e; c=<merged commit>; g="git -c safe.directory=* -C /home/oriclaw/.dori/src"; d=$(mktemp -d /root/mis-v2.XXXXXX); cd "$d"; for f in setups/vault-request/{root-vault-mis-status-v2.py,mis-request.json,mis-owner-read} skills/dori-mode/setups/moodori-vpn-keep/{keep.ts,vault-edge.ts,mis-status.ts}; do $g show "$c:$f" > "${f##*/}"; done; $g show "$c:setups/vault-request/mis-status-v2.sha256" | sha256sum -c; echo "<installer sha256>  root-vault-mis-status-v2.py" | sha256sum -c; /usr/bin/python3 -I ./root-vault-mis-status-v2.py --install --url "<exact MIS list URL>"'
+sudo bash -c 'set -e; c=<merged commit>; g="git -c safe.directory=* -C /home/oriclaw/.dori/src"; d=$(mktemp -d /root/mis-v2-1.XXXXXX); cd "$d"; for f in setups/vault-request/{root-vault-mis-status-v2-1.py,mis-request.json,mis-owner-read} skills/dori-mode/setups/moodori-vpn-keep/{keep.ts,vault-edge.ts,mis-status.ts}; do $g show "$c:$f" > "${f##*/}"; done; $g show "$c:setups/vault-request/mis-status-v2-1.sha256" | sha256sum -c; echo "<installer sha256>  root-vault-mis-status-v2-1.py" | sha256sum -c; /usr/bin/python3 -I ./root-vault-mis-status-v2-1.py --install --url "<exact MIS app or list URL>"'
 ```
 
 What it checks and does, in order:
@@ -115,11 +142,12 @@ What it checks and does, in order:
    restores the snapshot, restarts the previous keeper and reports both outcomes:
    `install failed: <why>; files restored; previous keeper restart: ok` or
    `... FAILED (<why>); run: systemctl restart dori-vault-vpn-keep.service`.
-5. Wait up to 3 minutes for the keeper's readiness permit, run the probe as the vault
-   user, save it, then run the policy writer.
+5. Wait up to 3 minutes for the keeper's readiness permit, then run the menu-tree
+   probe, the menu choice, the structure probe on the chosen form (both probes as the
+   vault user, saved 0600) and the policy writer.
 
 Re-run the probe and policy writer alone (pins of the installed files are checked):
-`/usr/bin/python3 -I ./root-vault-mis-status-v2.py --probe --url "<exact MIS list URL>"`
+`/usr/bin/python3 -I ./root-vault-mis-status-v2-1.py --probe --url "<exact MIS app or list URL>"`
 from the same stage. After installation the first operator check should select the
 owner's specified external-activity application in private; do not paste the real
 ID/result into the PR.

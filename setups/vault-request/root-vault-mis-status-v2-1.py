@@ -1,7 +1,8 @@
 #!/usr/bin/python3 -I
-"""One owner root line: install the MIS status read, probe the list structure
-with every value masked, then write the root-only site policy after the owner
-confirms the column map. Read-only toward the portal: no draft, no submit."""
+"""One owner root line: install the MIS status read, probe the app's menu tree and
+the chosen list form's structure (every value masked), then write the root-only site
+policy after the owner confirms the menu and the column map. Read-only toward the
+portal: no draft, no submit."""
 import getpass
 import hashlib
 import json
@@ -34,7 +35,7 @@ BASE_CHECKER = "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a
 FILES = ("vault-edge.ts", "mis-status.ts", "mis-owner-read", "keep.ts")
 PINS = {
     "vault-edge.ts": "6becb6c18e14a4f8593f674443f28894484d893a0b8badf838db93f0c50cd047",
-    "mis-status.ts": "77b28015e59afba9d863083474980ae02a56452c2951576f2f217b2328cc672f",
+    "mis-status.ts": "89be84f8cd9dfaba61eb0761b49c9827ddcec63e7b5ff5294bdde2908d74ffd6",
     "mis-owner-read": "ccad72b54988270d026bc58c30511248238fee2b2c4a0bc01f4669364549d6e6",
     "keep.ts": "d095ff954a86d9079b9a147279231029557f5e133428249330b982dff64367ad",
     "mis-request.json": "11430f85beedad5cb668650f073f3a552e30f1dbcdaa442bae3d47141ea6480d",
@@ -175,7 +176,33 @@ def show_probe(probe, say):
         say(f"[t{i}] total {'.'.join(t['path'])} equals rows of {t['rows_of']}")
 
 
-def write_policy(probe, url, target, ask, secret, say, group):
+def choose_menu(tree, ask, say):
+    rows = [r for m in tree["menus"] for r in m["rows"]]
+    if not rows:
+        say("no menu table found: the list must load with the page itself")
+        return None
+    want = ask("menu label contains (empty = list all): ").strip()
+    shown = [r for r in rows if want in r["label"]]
+    for i, r in enumerate(shown):
+        say(f"[{i}] {r['label']}  id={r['id']}  form={r['form']}")
+    pick = ask("menu number (empty = no menu): ").strip()
+    if not pick:
+        return None
+    row = shown[int(pick)]
+    calls = tree["calls"]
+    need(calls)
+    for i, c in enumerate(calls):
+        say(f"({i}) {'.'.join(c)}")
+    call = calls[int(ask("open it with call number: "))]
+    # A frame's set_formurl takes the form path; the app's own open function the menu id.
+    arg = row["form"] if call[-1] == "set_formurl" else row["id"]
+    say(f"menu: {row['label']} -> {'.'.join(call)}({arg})")
+    if ask("use this menu? [y/N] ").strip() != "y":
+        raise RuntimeError("menu not confirmed; policy not written")
+    return {"call": call, "arg": arg}
+
+
+def write_policy(probe, url, target, ask, secret, say, group, menu=None):
     show_probe(probe, say)
     ds = probe["datasets"]
     i = int(ask("dataset number: "))
@@ -201,14 +228,23 @@ def write_policy(probe, url, target, ask, secret, say, group):
         need(state in STATES and len(label) <= 200)
         mapping[label] = state
     need(mapping)
+    if menu and probe.get("calls"):
+        for j, c in enumerate(probe["calls"]):
+            say(f"  ({j}) {'.'.join(c)}")
+        pick = ask("search call the list needs after opening (empty = none, the default): ").strip()
+        if pick:
+            menu = {**menu, "search": probe["calls"][int(pick)]}
     old = json.loads(target.read_bytes()) if target.exists() else {}
     guild = old.get("guild") or ask("owner guild id: ").strip()
     need(re.fullmatch(r"[1-9]\d{16,19}", guild))
     policy = {"guild": guild, "url": url, "dataset": ds[i]["path"], "total": total, **picked,
-              "ownerValue": owner_value, "mapping": mapping, "queries": old.get("queries", {})}
+              "ownerValue": owner_value, "mapping": mapping, **({"menu": menu} if menu else {}),
+              "queries": old.get("queries", {})}
     say(f"list {'.'.join(policy['dataset'])}, total {'.'.join(total)}, columns "
         + ", ".join(f"{k}={v}" for k, v in picked.items())
-        + f", {len(mapping)} state labels, {len(policy['queries'])} queries kept")
+        + f", {len(mapping)} state labels, {len(policy['queries'])} queries kept"
+        + (f", menu {'.'.join(menu['call'])}({menu['arg']}), search {'.'.join(menu['search']) if 'search' in menu else 'none'}"
+           if menu else ", no menu"))
     if ask(f"write {target}? [y/N] ").strip() != "y":
         say("policy not written")
         return False
@@ -314,29 +350,31 @@ def wait_ready(seconds):
     return False
 
 
-def probe(url, stage):
+def vault_json(args, stage, name):
     vault = pwd.getpwuid(VAULT_UID)
-    p = subprocess.run([BUN, str(Path("/") / KEEP / "mis-status.ts"), "--probe", url], user=VAULT_UID, group=VAULT_UID,
+    p = subprocess.run([BUN, str(Path("/") / KEEP / "mis-status.ts"), *args], user=VAULT_UID, group=VAULT_UID,
                        extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": vault.pw_dir, "USER": vault.pw_name,
                                              "LANG": "C.UTF-8"}, cwd=vault.pw_dir, stdin=subprocess.DEVNULL,
                        capture_output=True, timeout=120)
     need(len(p.stdout) <= 1 << 20)
     out = json.loads(p.stdout)
-    replace(stage / "mis-probe.json", p.stdout, 0o600)
+    replace(stage / name, p.stdout, 0o600)
     if p.returncode != 0 or "error" in out:
         code = out.get("error") if isinstance(out, dict) and out.get("error") in (
             "keeper_busy", "vpn_unavailable", "owner_auth_required") else "unavailable"
-        raise RuntimeError("probe " + code)
+        raise RuntimeError(args[0].lstrip("-") + " " + code)
     return out
 
 
 def probe_and_policy(url, stage):
     if not wait_ready(180):
         sys.exit("INSTALLED; probe deferred: keeper not ready (outside the keep window or VPN down). Later run: "
-                 "python3 -I ./root-vault-mis-status-v2.py --probe --url '<same URL>'")
-    result = probe(url, stage)
+                 "python3 -I ./root-vault-mis-status-v2-1.py --probe --url '<same URL>'")
+    tree = vault_json(["--menu-tree", url], stage, "mis-menu-tree.json")
+    menu = choose_menu(tree, input, print)
+    result = vault_json(["--probe", url, *([".".join(menu["call"]), menu["arg"]] if menu else [])], stage, "mis-probe.json")
     group = pwd.getpwuid(VAULT_UID).pw_gid
-    write_policy(result, url, Path("/") / POLICY, input, getpass.getpass, print, group)
+    write_policy(result, url, Path("/") / POLICY, input, getpass.getpass, print, group, menu)
 
 
 def main(argv):
@@ -371,4 +409,4 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception as e:
-        sys.exit("mis-status v2 stopped: " + reason(e))
+        sys.exit("mis-status v2.1 stopped: " + reason(e))

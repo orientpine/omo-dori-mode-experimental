@@ -13,10 +13,15 @@ const states = ["draft", "pending", "in_progress", "completed", "returned", "wit
 type State = typeof states[number];
 type Answer = { status: State; date: string } | { count: number; date: string };
 type Query = { kind: "document" | "count"; key: string; status: State; from: string; to: string; owner_text: string };
+// In a single-page app the list is a form opened inside the app: `call` is the
+// property path of the app's own navigation function (or a frame's set_formurl),
+// called with `arg`; `search` is an optional no-argument search function of the
+// opened form. Both are chosen privately by root from the menu-tree probe.
+type Menu = { call: string[]; arg: string; search?: string[] };
 type Site = {
   url: string; dataset: string[]; total: string[]; ownerColumn: string; ownerValue: string;
   idColumn: string; stateColumn: string; dateColumn: string; mapping: Record<string, State>;
-  queries: Record<string, Query>;
+  menu?: Menu; queries: Record<string, Query>;
 };
 export type Load = { sleep: (ms: number) => Promise<void>; deadlineMs: number };
 const realLoad: Load = { sleep: ms => Bun.sleep(ms), deadlineMs: 12_000 };
@@ -29,6 +34,11 @@ const day = (value: unknown): value is string => typeof value === "string" && /^
 const ident = /^[A-Za-z_]\w{0,63}$/;
 const propPath = (path: unknown): path is string[] => Array.isArray(path) && path.length > 0 && path.length <= 24
   && path.every(k => typeof k === "string" && ident.test(k) && !["__proto__", "prototype", "constructor"].includes(k));
+// Read-only: a function whose name suggests a write is never called.
+const WRITES = /save|submit|insert|update|delete|remove|approv|confirm|send|exec|regist|cancel|upload|print/i;
+const safeCall = (path: unknown): path is string[] => propPath(path) && !WRITES.test(path[path.length - 1]!);
+const validMenu = (m: Menu) => safeCall(m.call) && typeof m.arg === "string" && m.arg.length > 0 && m.arg.length <= 400
+  && (m.search === undefined || safeCall(m.search));
 
 export function project(raw: unknown, kind: Query["kind"]): Answer {
   if (!raw || typeof raw !== "object" || !("date" in raw) || !day(raw.date)) return fail();
@@ -54,11 +64,13 @@ export function pageState(s: { url: string; dataset?: string[]; total?: string[]
   if (g.document.readyState !== "complete") return "wait";
   if (g.location.href !== s.url) return "off";
   if (typeof g.nexacro?.getApplication !== "function") return "wait";
-  if (!s.dataset || !s.total) return "ready";
+  if (!s.dataset) return "ready";
   try {
     const app = g.nexacro.getApplication();
     const at = (path: string[]) => path.reduce<unknown>((o, k) => o == null ? undefined : (o as Record<string, unknown>)[k], app);
-    const d = at(s.dataset) as { getRowCount?: () => number } | undefined, total = at(s.total);
+    const d = at(s.dataset) as { getRowCount?: () => number } | undefined;
+    if (!s.total) return typeof d?.getRowCount === "function" ? "ready" : "wait";
+    const total = at(s.total);
     return typeof d?.getRowCount === "function" && Number.isSafeInteger(total) && d.getRowCount() === total ? "ready" : "wait";
   } catch { return "wait"; }
 }
@@ -107,6 +119,7 @@ function structure() {
   const datasets: { path: string[]; rows: number; columns: unknown[] }[] = [];
   const grids: { path: string[]; binds: string }[] = [];
   const numbers: { path: string[]; n: number }[] = [];
+  const calls: string[][] = [];
   const seen = new Set<object>();
   let budget = 20000;
   const walk = (o: Record<string, unknown>, path: string[]) => {
@@ -141,6 +154,7 @@ function structure() {
       try { v = o[k]; } catch { continue; }
       if (k === "binddataset" && safe(v)) grids.push({ path, binds: v });
       else if (typeof v === "number" && Number.isSafeInteger(v)) numbers.push({ path: [...path, k], n: v });
+      else if (typeof v === "function" && /search|retriev|inquir|select|query/i.test(k)) calls.push([...path, k]);
       else if (v && typeof v === "object") walk(v as Record<string, unknown>, [...path, k]);
     }
   };
@@ -149,22 +163,88 @@ function structure() {
   // its value is never emitted, only which datasets it matches.
   const totals = numbers.map(x => ({ path: x.path, rows_of: datasets.flatMap((d, i) => d.rows === x.n && d.rows > 0 ? [i] : []) }))
     .filter(x => x.rows_of.length).slice(0, 200);
-  return { datasets, grids: grids.slice(0, 200), totals };
+  return { datasets, grids: grids.slice(0, 200), totals, calls: calls.slice(0, 100) };
+}
+
+// Serialized into our own tab for the one-time menu-tree probe. Emits the rows of
+// tables that look like the app's menu (a menu id, label and form column, and only
+// rows whose form value names a Nexacro form), plus property paths of navigation
+// functions and of frames that can load a form. Menu labels are UI names.
+function menuTree() {
+  const g = globalThis as unknown as { nexacro: { getApplication(): object } };
+  const name = /^[A-Za-z_]\w{0,63}$/;
+  const writes = /save|submit|insert|update|delete|remove|approv|confirm|send|exec|regist|cancel|upload|print/i;
+  type Ds = { getRowCount(): number; getColCount(): number; getColID(i: number): unknown; getColumn(r: number, c: string): unknown };
+  const menus: { path: string[]; rows: { id: string; label: string; form: string }[] }[] = [];
+  const calls: string[][] = [];
+  const seen = new Set<object>();
+  let budget = 20000;
+  const walk = (o: Record<string, unknown>, path: string[]) => {
+    if (seen.has(o) || --budget < 0 || path.length > 12) return;
+    seen.add(o);
+    if (typeof o["getRowCount"] === "function" && typeof o["getColCount"] === "function" && typeof o["getColID"] === "function") {
+      const d = o as unknown as Ds;
+      const ids: string[] = [];
+      for (let i = 0; i < Math.min(d.getColCount(), 200); ++i) {
+        const c = d.getColID(i);
+        if (typeof c === "string") ids.push(c);
+      }
+      const col = (re: RegExp) => ids.find(c => re.test(c));
+      const id = col(/(MENU|MNU).*(ID|CD)/i), label = col(/(MENU|MNU).*(NM|NAME)|TITLE/i), form = col(/URL|PATH|PGM|FORM|SCRN/i);
+      if (!id || !label || !form) return;
+      const rows = [];
+      for (let r = 0; r < Math.min(d.getRowCount(), 3000); ++r) {
+        const f = d.getColumn(r, form);
+        if (typeof f === "string" && /::|\.xfdl\b/i.test(f)) rows.push({ id: String(d.getColumn(r, id)), label: String(d.getColumn(r, label)), form: f });
+      }
+      if (rows.length >= 3) menus.push({ path, rows });
+      return;
+    }
+    if ("nodeType" in o) return;
+    if (typeof o["set_formurl"] === "function") calls.push([...path, "set_formurl"]);
+    let keys: string[];
+    try { keys = Object.keys(o); } catch { return; }
+    for (const k of keys.slice(0, 500)) {
+      if (!name.test(k) || /\d{5}/.test(k)) continue;
+      let v: unknown;
+      try { v = o[k]; } catch { continue; }
+      if (typeof v === "function") { if (/open|menu|move|goto|link/i.test(k) && !writes.test(k)) calls.push([...path, k]); }
+      else if (v && typeof v === "object") walk(v as Record<string, unknown>, [...path, k]);
+    }
+  };
+  walk(g.nexacro.getApplication() as Record<string, unknown>, []);
+  return { menus: menus.slice(0, 8), calls: calls.slice(0, 100) };
+}
+
+// Serialized: calls the function at `path` (from the application object) on its
+// owner, with `arg` or with no argument. False when it is not a function.
+function invoke(path: string[], arg: string | null) {
+  const app = (globalThis as unknown as { nexacro: { getApplication(): object } }).nexacro.getApplication();
+  const owner = path.slice(0, -1).reduce<unknown>((o, k) => o == null ? undefined : (o as Record<string, unknown>)[k], app) as
+    Record<string, unknown> | undefined;
+  const fn = owner?.[path[path.length - 1]!];
+  if (typeof fn !== "function") return false;
+  if (arg === null) fn.call(owner); else fn.call(owner, arg);
+  return true;
 }
 
 export type Probe = {
   datasets: { path: string[]; rows: number; columns: { id: string | null; type?: string | null; size?: number | null; first?: { t: string; len: number | null } | null }[] }[];
   grids: { path: string[]; binds: string }[];
   totals: { path: string[]; rows_of: number[] }[];
+  calls: string[][];
 };
+const cleanName = (v: unknown) => typeof v === "string" && ident.test(v) && !/\d{5}/.test(v) ? v : null;
+const cleanPath = (p: unknown) => propPath(p) && p.every(k => cleanName(k)) ? [...p] : null;
+const cleanCalls = (calls: unknown) => (Array.isArray(calls) ? calls : fail()).slice(0, 100)
+  .flatMap(c => { const p = cleanPath(c); return p && safeCall(p) ? [p] : []; });
 // Rebuilt from scratch outside the page: only identifier-shaped names, small
 // integers and typeof names survive, whatever the page returned.
 export function cleanProbe(raw: unknown): Probe {
-  const r = raw as { datasets?: unknown; grids?: unknown; totals?: unknown } | null;
+  const r = raw as { datasets?: unknown; grids?: unknown; totals?: unknown; calls?: unknown } | null;
   if (!r || typeof r !== "object" || !Array.isArray(r.datasets) || !Array.isArray(r.grids) || !Array.isArray(r.totals)) return fail();
-  const name = (v: unknown) => typeof v === "string" && ident.test(v) && !/\d{5}/.test(v) ? v : null;
+  const name = cleanName, path = cleanPath;
   const int = (v: unknown, max: number) => Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= max ? v as number : null;
-  const path = (p: unknown) => propPath(p) && p.every(k => name(k)) ? [...p] : null;
   const kinds = ["string", "number", "boolean", "undefined", "object", "null", "bigint"];
   return {
     datasets: r.datasets.slice(0, 64).flatMap((d: { path: unknown; rows: unknown; columns: unknown }) => !path(d.path) ? [] : [{
@@ -180,6 +260,26 @@ export function cleanProbe(raw: unknown): Probe {
     grids: r.grids.slice(0, 200).flatMap((g: { path: unknown; binds: unknown }) => name(g.binds) && path(g.path) ? [{ path: path(g.path)!, binds: name(g.binds)! }] : []),
     totals: r.totals.slice(0, 200).flatMap((t: { path: unknown; rows_of: unknown }) => !path(t.path) ? [] : [{ path: path(t.path)!,
       rows_of: (Array.isArray(t.rows_of) ? t.rows_of : fail()).slice(0, 64).map(i => int(i, 63) ?? fail()) }]),
+    calls: cleanCalls(r.calls),
+  };
+}
+
+export type MenuTree = { menus: { path: string[]; rows: { id: string; label: string; form: string }[] }[]; calls: string[][] };
+export function cleanMenuTree(raw: unknown): MenuTree {
+  const r = raw as { menus?: unknown; calls?: unknown } | null;
+  if (!r || typeof r !== "object" || !Array.isArray(r.menus)) return fail();
+  const text = (v: unknown, max: number) => typeof v === "string" && v.length > 0 && v.length <= max && !/[\u0000-\u001f\u007f]/.test(v) ? v : null;
+  return {
+    menus: r.menus.slice(0, 8).flatMap((m: { path?: unknown; rows?: unknown }) => {
+      const p = cleanPath(m?.path);
+      if (!p || !Array.isArray(m.rows)) return [];
+      const rows = m.rows.slice(0, 3000).flatMap((x: { id?: unknown; label?: unknown; form?: unknown } | null) => {
+        const id = text(x?.id, 100), label = text(x?.label, 100), form = text(x?.form, 300);
+        return id && label && form && /^[\w:/.\-?=&]+$/.test(form) ? [{ id, label, form }] : [];
+      });
+      return [{ path: p, rows }];
+    }),
+    calls: cleanCalls(r.calls),
   };
 }
 
@@ -270,6 +370,10 @@ export async function load(tab: Tab, url: string, check: string, o: Load) {
   await tab.call("Network.enable");
   const nav = await tab.call("Page.navigate", { url }, 8000);
   if (nav.errorText) fail();
+  await until(tab, check, o);
+}
+
+async function until(tab: Tab, check: string, o: Load) {
   const end = Date.now() + o.deadlineMs;
   for (let off = 0; ;) {
     const st = await evaluate(tab, check);
@@ -281,9 +385,33 @@ export async function load(tab: Tab, url: string, check: string, o: Load) {
   }
 }
 
+async function call(tab: Tab, path: string[], arg: string | null) {
+  if (await evaluate(tab, `(${invoke.toString()})(${JSON.stringify(path)},${JSON.stringify(arg)})`) !== true) fail();
+}
+
+const stateCheck = (s: { url: string; dataset?: string[]; total?: string[] }) => `(${pageState.toString()})(${JSON.stringify(s)})`;
+
+// Loads the page; in a single-page app opens the list form through the app's own
+// navigation and, when configured, its own search, then waits for the list.
+async function openList(tab: Tab, url: string, list: { dataset?: string[]; total?: string[] }, menu: Menu | undefined, o: Load) {
+  if (!menu) return load(tab, url, stateCheck({ url, ...list }), o);
+  await load(tab, url, stateCheck({ url }), o);
+  await call(tab, menu.call, menu.arg);
+  if (!list.dataset) return;
+  if (menu.search) {
+    await until(tab, stateCheck({ url, dataset: list.dataset }), o);
+    await call(tab, menu.search, null);
+  }
+  await until(tab, stateCheck({ url, ...list }), o);
+}
+
+const httpsUrl = (url: string) => {
+  const u = new URL(url);
+  return u.protocol === "https:" && !u.username && !u.password && url.length <= 2048;
+};
+
 function validSite(site: Site) {
-  const u = new URL(site.url);
-  return u.protocol === "https:" && !u.username && !u.password && site.url.length <= 2048
+  return httpsUrl(site.url) && (site.menu === undefined || validMenu(site.menu))
     && propPath(site.dataset) && propPath(site.total) && !!site.ownerValue
     && [site.ownerColumn, site.idColumn, site.stateColumn, site.dateColumn].every(c => typeof c === "string" && ident.test(c))
     && Object.values(site.mapping ?? {}).every(v => states.includes(v));
@@ -296,17 +424,29 @@ export async function listRead(site: Site, q: Query, sock: string, o: Load = rea
   const s = { url, dataset, ownerColumn, ownerValue, idColumn, stateColumn, dateColumn, mapping, total };
   const { kind, key, status, from, to } = q;
   return ownTab(sock, async tab => {
-    await load(tab, url, `(${pageState.toString()})(${JSON.stringify({ url, dataset, total })})`, o);
+    await openList(tab, url, { dataset, total }, site.menu, o);
     const value = await evaluate(tab, `(${snapshot.toString()})(${JSON.stringify(s)},${JSON.stringify({ kind, key, status, from, to })},${Date.now()})`);
     return project(value, q.kind);
   });
 }
 
-export async function probeRead(url: string, sock: string, o: Load = realLoad): Promise<Probe> {
-  const u = new URL(url);
-  if (u.protocol !== "https:" || u.username || u.password || url.length > 2048) return fail();
+export async function menuTreeRead(url: string, sock: string, o: Load = realLoad): Promise<MenuTree> {
+  if (!httpsUrl(url)) return fail();
   return ownTab(sock, async tab => {
-    await load(tab, url, `(${pageState.toString()})(${JSON.stringify({ url })})`, o);
+    await load(tab, url, stateCheck({ url }), o);
+    // The menu table is filled by the app after start-up: keep looking until it is.
+    for (const end = Date.now() + o.deadlineMs; ;) {
+      const t = cleanMenuTree(await evaluate(tab, `(${menuTree.toString()})()`));
+      if (t.menus.length || Date.now() > end) return t;
+      await o.sleep(250);
+    }
+  });
+}
+
+export async function probeRead(url: string, sock: string, o: Load = realLoad, menu?: Menu): Promise<Probe> {
+  if (!httpsUrl(url) || (menu && !validMenu(menu))) return fail();
+  return ownTab(sock, async tab => {
+    await openList(tab, url, {}, menu, o);
     // Forms load after the application: keep looking until a list has rows.
     for (const end = Date.now() + o.deadlineMs; ;) {
       const p = cleanProbe(await evaluate(tab, `(${structure.toString()})()`));
@@ -330,13 +470,14 @@ export async function guardedRead<T>(lock: string, allowed: () => boolean, vpn: 
 if (import.meta.main) {
   try {
     const [first, second, ...extra] = process.argv.slice(2);
-    if (process.geteuid?.() !== 994 || !first || !second || extra.length) fail();
-    // `--probe` is reachable only by root/vault directly: the vault-request
-    // allowlist admits only a 32-hex reference in the first position.
-    const probe = first === "--probe";
-    if (!probe && (!/^[a-f0-9]{32}$/.test(first!) || !/^[1-9]\d{16,19}\/[1-9]\d{16,19}$/.test(second!))) fail();
+    // `--probe` and `--menu-tree` are reachable only by root/vault directly: the
+    // vault-request allowlist admits only a 32-hex reference in the first position.
+    const probe = first === "--probe", tree = first === "--menu-tree";
+    if (process.geteuid?.() !== 994 || !first || !second || extra.length !== (probe && extra.length === 2 ? 2 : 0)) fail();
+    if (!probe && !tree && (!/^[a-f0-9]{32}$/.test(first!) || !/^[1-9]\d{16,19}\/[1-9]\d{16,19}$/.test(second!))) fail();
     let read: () => Promise<unknown>;
-    if (probe) read = () => probeRead(second!, socketPath);
+    if (tree) read = () => menuTreeRead(second!, socketPath);
+    else if (probe) read = () => probeRead(second!, socketPath, realLoad, extra.length ? { call: extra[0]!.split("."), arg: extra[1]! } : undefined);
     else {
       const profile = readFileSync("/etc/dori-vault/mis-status.json");
       const digest = createHash("sha256").update(profile).digest("hex");
