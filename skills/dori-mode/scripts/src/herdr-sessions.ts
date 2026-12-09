@@ -8,7 +8,7 @@ import { agentPath, herdrAgentArgv } from "./aoe.ts";
 import { agentLine, herdrAgentPid, herdrRead, herdrSessions, herdrShellPid, HerdrShellError, paneRef, paneRuntime, requireHerdrPwsh } from "./herdr.ts";
 import { reasonOf } from "./runtime/herdr/exec.ts";
 import type { Clock, Runner } from "./run.ts";
-import { splitModel } from "./model-ref.ts";
+import { ModelTemplateError, splitModel } from "./model-ref.ts";
 import { agentArgv, argvSessionId, descendants, ENV_FILE, flagValue, hasSessionSelector, launchSessionId, type Proc, procEnv, procTable, resolveSession, sessionDirFor } from "./session-id.ts";
 
 // A herdr server that stops ends every agent in its panes and gives back the same pane ids with fresh shells (herdr 0.9.5,
@@ -210,7 +210,13 @@ export const reviveHerdr = async (run: Runner, clock: Clock, config: Pick<DoriCo
     const log = rec.log && existsSync(rec.log) ? rec.log : argvSessionLog(config.agentCommand, config.sessionsDir, rec.cwd, rec.session);
     const chosen = lane?.model || config.defaultModel;
     const { base, thinking } = chosen ? splitModel((log ? sessionModel(log) : undefined) || rec.model || chosen) : { base: undefined, thinking: undefined };
-    const argv = herdrAgentArgv(config.agentCommand, base, thinking, rec.session);
+    let argv: string[];
+    try {
+      argv = herdrAgentArgv(config.agentCommand, base, thinking, rec.session);
+    } catch (error) {
+      if (error instanceof ModelTemplateError) return `REVIVE_FAIL ${pane}: ${error.message}`;
+      throw error;
+    }
     // the screen is cleared first, so a ❯ the ended agent left there is gone before the new one draws
     const clear = process.platform === "win32" ? "Clear-Host; " : UNIX_CLEAR;
     const failed = await paneRuntime(run, pane).start(paneRef(pane), `${clear}${agentLine(argv, { ...selectedHome, PATH: agentPath(tool) })}`).then(() => undefined, (e: unknown) => reasonOf(e));

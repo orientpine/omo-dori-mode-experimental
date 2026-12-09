@@ -7,6 +7,7 @@ import { readHerdrSessions, recordHerdrSession } from "../src/herdr-sessions.ts"
 import { laneModel, leadModel, resolveLeadModel, withThinking } from "../src/lane-model.ts";
 import { reviveTarget } from "../src/lane-revive.ts";
 import { launchLane } from "../src/launch.ts";
+import { ModelTemplateError, withoutModel } from "../src/model-ref.ts";
 import type { Lane } from "../src/registry.ts";
 import type { Runner } from "../src/run.ts";
 import { depsFor, fakeClock, newWorld, type World } from "./fakes.ts";
@@ -115,6 +116,26 @@ test("with no model chosen a new herdr or aoe session drops the template's --mod
   expect(herdrAgentArgv(["omo", "--model={model}", "--thinking", "low"], undefined, "high").slice(3)).toEqual(["--thinking", "low"]);
   expect(herdrAgentArgv(["omo", "{prompt}"]).slice(3)).toEqual([]);
   expect(herdrAgentArgv(["omo", "{prompt}"], "p/m", "high").slice(3)).toEqual(["--model", "p/m", "--thinking", "high"]);
+});
+
+test("withoutModel drops only an argument that is exactly {model} (with the option before it) or --x={model}; a {model} inside a larger argument refuses the template", () => {
+  expect(withoutModel(["omo", "--model", "{model}", "{prompt}"])).toEqual(["omo", "{prompt}"]);
+  expect(withoutModel(["omo", "-m", "{model}", "--model={model}", "-x=keep", "{prompt}"])).toEqual(["omo", "-x=keep", "{prompt}"]);
+  expect(withoutModel(["run", "{model}", "{prompt}"])).toEqual(["run", "{prompt}"]);
+  for (const t of [["sh", "-c", "omo --model {model} {prompt}"], ["omo", "--model", "p/{model}"], ["omo", "--model=x-{model}"]]) {
+    expect(() => withoutModel(t)).toThrow(ModelTemplateError);
+    expect(() => withoutModel(t)).toThrow(/^AGENT_COMMAND_MODEL_EMBEDDED agentCommand argument ".*\{model\}.*" holds \{model\} inside it/);
+  }
+});
+
+test("launch with no model chosen refuses an agentCommand whose {model} sits inside a larger argument, before any tab opens", async () => {
+  const brief = join(dir, "brief.md");
+  await Bun.write(brief, "# brief\n");
+  const deps = omo({ agentCommand: ["sh", "-c", "omo --model {model} {prompt}"] });
+  const failure = await launchLane({ ...deps, readGoal: async () => ({ status: "active" }) }, { noThread: "QA", key: "embedded", title: "embedded", brief, done: "file /x", cwd: "/tmp" }).catch((e: unknown) => e);
+  expect(failure).toBeInstanceOf(ModelTemplateError);
+  expect(world.calls.some((c) => c[1] === "tab" && c[2] === "create")).toBe(false);
+  expect(await deps.registry.read("embedded")).toBeNull();
 });
 
 test("the lead's model of now is its recorded one; an aoe lead with none recorded has none", async () => {

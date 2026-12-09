@@ -64,7 +64,7 @@ Dori는 사용자의 말투를 따라갑니다. 짧고 편하게, 소문자로 �
 | `laneWorkspace` | 새 레인 탭이 열릴 herdr workspace. aoe에서는 쓰지 않습니다 |
 | `ignorePanes`, `workspaces` | 감시에서 제외할 pane과 workspace 필터. aoe에서는 tmux 세션 이름과 프로필 이름을 쓰며, `workspaces`는 비워 둬도 됩니다 |
 | `defaultCwd` | 레인이 시작하는 디렉터리이자, 레인이 worktree를 만드는 저장소 |
-| `agentCommand` | 에이전트 실행 명령. `{model}`, `{prompt}`가 들어간 argv 목록 |
+| `agentCommand` | 에이전트 실행 명령. `{prompt}`가 들어간 argv 목록. 모델을 고르지 않으면(`dori launch --model`이나 `defaultModel`) 모델을 붙이지 않고, omo 자체 설정이 모델과 thinking을 정한다 |
 | `hooks.threadReply`, `hooks.threadDone` | 메신저 CLI를 `{thread}`, `{text}`가 들어간 argv 목록으로. 레인을 닫을 때 정리 글을 올리고 완료 표시를 할 때 씁니다. |
 | `discord.statusStyle` | 디스코드 상태 표시를 `"words"`(기본값) 또는 `"emoji"`로 설정 |
 | `discord.autoUnEye` | `true`(기본값)면 봇이 그 채널이나 스레드에 글을 쓸 때 `dori inbound discord`가 소유자의 앞선 메시지에서 눈 리액션을 지움. `false`면 그대로 둠 |
@@ -80,7 +80,7 @@ Dori는 사용자의 말투를 따라갑니다. 짧고 편하게, 소문자로 �
 {
   "backend": "aoe",
   "leadPane": "aoe_Dori_0a1b2c3d",
-  "agentCommand": ["omo", "--model", "{model}", "{prompt}"],
+  "agentCommand": ["omo", "{prompt}"],
   "workspaces": [],
   "discord": { "statusStyle": "emoji" }
 }

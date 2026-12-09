@@ -11,7 +11,7 @@ import { frozenPanes, handoverRunning } from "./frozen.ts";
 import { closeHerdrSession, HerdrStartupError, isHerdrPane, openHerdrSession } from "./herdr.ts";
 import { laneHomeEnv } from "./home-env.ts";
 import { laneModel } from "./lane-model.ts";
-import { splitModel } from "./model-ref.ts";
+import { ModelTemplateError, splitModel } from "./model-ref.ts";
 import { sendVerified, submitToPane } from "./panes.ts";
 import type { Question } from "./messenger/discord-cards.ts";
 import { recordMove, withLaneLifecycle } from "./lane-lifecycle.ts";
@@ -72,7 +72,13 @@ export const reviveGoneLane = async (deps: FlowDeps, lane: Lane, prompt: string,
     const log = argvSessionLog(config.agentCommand, config.sessionsDir, cwd, session);
     const chosen = laneModel(config, now);
     const { base, thinking } = chosen ? splitModel((log ? sessionModel(log) : undefined) || chosen) : { base: undefined, thinking: undefined };
-    const argv = herdrAgentArgv(config.agentCommand, base, thinking, session);
+    let argv: string[];
+    try {
+      argv = herdrAgentArgv(config.agentCommand, base, thinking, session);
+    } catch (error) {
+      if (error instanceof ModelTemplateError) return fail(`${error.message}; nothing was opened`);
+      throw error;
+    }
     const env = { ...laneEnv(config.launchEnv, now.useGpu), ...home, PATH: agentPath(config.agentCommand[0] ?? "omo") };
     let published: string | undefined;
     let left: readonly Question[] = [];

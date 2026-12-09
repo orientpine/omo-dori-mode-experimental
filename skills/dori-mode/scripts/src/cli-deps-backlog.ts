@@ -57,11 +57,11 @@ export const makeBacklogDeps = (cli: Pick<Cli, "config" | "deps" | "discordToken
       return { pane: r.lane.pane ?? "?", startup: r.startup };
     },
     limited: async () => {
-      // the provider a backlog lane will run on: a configured defaultModel's, else omo's pick, which the lead runs on too
+      // the provider a backlog lane will run on: a configured defaultModel's, else omo's pick, which the lead runs on too;
+      // none known (an aoe lead records no model): no quota to check, and launch needs no model, so the start goes on
       const chosen = config.defaultModel || (await resolveLeadModel(deps.run, config).catch(() => undefined));
-      if (!chosen) return `LAUNCH_LEAD_MODEL_MISSING ${config.leadPane || "<unset>"}: no defaultModel and no lead model in its session log or herdr-sessions record, so no provider quota to check`;
-      const provider = chosen.split("/")[0] ?? "";
-      return poolFree(config.sessionsDir, provider, Date.now()) ? undefined : `usage limit: no ${provider} account is free in omo's credential pool`;
+      const provider = chosen?.split("/")[0] ?? "";
+      return !provider || poolFree(config.sessionsDir, provider, Date.now()) ? undefined : `usage limit: no ${provider} account is free in omo's credential pool`;
     },
     host: { dir: config.backlog.hostDir, user: userInfo().username, instance: instanceOf(config.stateDir), max: config.backlog.hostMaxLanes },
     intake: async (sweep) => {

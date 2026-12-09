@@ -31,12 +31,12 @@ If the owner already runs agents with aoe (agent-of-empires), lanes can be aoe s
 {
   "backend": "aoe",
   "leadPane": "<your own tmux session, from: tmux display-message -p '#S'>",
-  "agentCommand": ["omo", "--model", "{model}", "{prompt}"],
+  "agentCommand": ["omo", "{prompt}"],
   "ignorePanes": ["<the owner's own sessions the sweeps should skip>"]
 }
 ```
 
-With aoe, `agentCommand[0]` is the aoe tool name and the model goes in through `--extra-args`; `laneWorkspace` and `workspaces` are not used. How lanes differ under aoe: `references/sessions.md`, "The aoe backend".
+With aoe, `agentCommand[0]` is the aoe tool name and a chosen model (`launch --model`, `defaultModel`) goes in through `--extra-args`; with none, omo's settings pick; `laneWorkspace` and `workspaces` are not used. How lanes differ under aoe: `references/sessions.md`, "The aoe backend".
 
 ## 2. Messenger
 

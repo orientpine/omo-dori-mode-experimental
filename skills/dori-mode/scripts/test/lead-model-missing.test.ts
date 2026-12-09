@@ -78,6 +78,16 @@ test("the backlog checks the quota of a configured defaultModel's provider, else
   expect(await configured.backlogDeps().limited()).toBeUndefined();
 });
 
+test("with no defaultModel and no lead model (an aoe lead records none) the backlog checks no quota and does not hold the start", async () => {
+  writeFileSync(join(dir, "credential-pool-state.json"), JSON.stringify({ providers: { "anthropic-subscription": { lanes: { a: { slots: { s: { blockedUntil: Date.now() + 3_600_000 } } } } } } }));
+  for (const backend of ["aoe", "herdr"] as const) {
+    const deps = omo({ backend, leadPane: "w2:p2", sessionsDir: join(dir, "sessions") });
+    expect(deps.config.defaultModel).toBeUndefined();
+    const { backlogDeps } = makeBacklogDeps({ config: deps.config, deps, discordToken: undefined });
+    expect(await backlogDeps().limited()).toBeUndefined();
+  }
+});
+
 test.if(readsLogs)("a /model reaches the lead's record within 10 minutes though owner-row session reads keep rewriting its time", async () => {
   const id = "11111111-2222-4333-8444-555555555555";
   const patch = { backend: "herdr" as const, leadPane: "w1:p1", leadReviveMin: 5, sessionsDir: dir };

@@ -7,11 +7,8 @@
   "defaultCwd": "~/code/my-project",
   "agentCommand": [
     "omo",
-    "--model",
-    "{model}",
     "{prompt}"
   ],
-  "defaultModel": "anthropic/claude-opus-5-5",
   "launchKeywords": "ulw set goal and work",
   "launchEnv": {},
   "sessionsDir": "~/.omo/agent/sessions",

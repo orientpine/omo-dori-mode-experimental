@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { ModelCheckError } from "./reviewer-models.ts";
+import { ModelTemplateError } from "./model-ref.ts";
 import { parseArgs } from "node:util";
 import { CheckpointError } from "./checkpoints.ts";
 import { LessonError } from "./lessons.ts";
@@ -188,6 +189,6 @@ try {
   }
 } catch (e) {
   if (e instanceof HeavyAdmissionError) die(e.message); // https://github.com/sisyphuslabs/dori-superagent/pull/264
-  if (e instanceof LeadError || e instanceof LaunchError || e instanceof UnsafeMessageError || e instanceof MessengerError || e instanceof TranscriptionError || e instanceof QuestionError || e instanceof ThreadRefError || e instanceof LaneStateError || e instanceof ModelCheckError || e instanceof GateRefusal || e instanceof HeavyJobError || e instanceof CheckpointError || e instanceof LessonError || e instanceof WorklogError || e instanceof ReportError || e instanceof TokenFileError) die(e.message);
+  if (e instanceof LeadError || e instanceof LaunchError || e instanceof UnsafeMessageError || e instanceof MessengerError || e instanceof TranscriptionError || e instanceof QuestionError || e instanceof ThreadRefError || e instanceof LaneStateError || e instanceof ModelCheckError || e instanceof ModelTemplateError || e instanceof GateRefusal || e instanceof HeavyJobError || e instanceof CheckpointError || e instanceof LessonError || e instanceof WorklogError || e instanceof ReportError || e instanceof TokenFileError) die(e.message);
   throw e;
 }

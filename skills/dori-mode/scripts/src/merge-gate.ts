@@ -326,9 +326,9 @@ export const reviewPr = async (deps: FlowDeps, pr: PrRef, opts: ReviewOptions): 
   const diff = await prDiff(deps, pr, root, sha);
   if (diff.code !== 0) throw new GateRefusal(`REVIEW_REFUSED cannot read the diff of ${pr.id}: ${why(diff)}`);
   await still("after reading the diff");
-  const own = runningModel(deps.config, opts.lane) ?? ""; // "": no model chosen, logged or recorded, so no family is left out
-  const candidates = own ? reviewers(own, opts.model ? [opts.model] : deps.config.reviewers.models) : [...(opts.model ? [opts.model] : deps.config.reviewers.models)]; // always another family, --model too
-  if (!candidates.length) throw new GateRefusal(opts.model ? `REVIEW_REFUSED --model ${opts.model} is of the lane's own family (${familyOf(own)}); pick another family` : `REVIEW_REFUSED no reviewer in reviewers.models is of another family than ${own} (${familyOf(own)})`);
+  const own = runningModel(deps.config, opts.lane);
+  const candidates = own ? reviewers(own, opts.model ? [opts.model] : deps.config.reviewers.models) : []; // always another family, --model too; an unknown family is never guessed
+  if (!candidates.length) throw new GateRefusal(!own ? `REVIEW_REFUSED lane model unknown: ${pr.id} has no lane model chosen (--model), none in its session log, no defaultModel and no lead model recorded, so no reviewer of another family can be picked; launch the lane with --model or set defaultModel` : opts.model ? `REVIEW_REFUSED --model ${opts.model} is of the lane's own family (${familyOf(own)}); pick another family` : `REVIEW_REFUSED no reviewer in reviewers.models is of another family than ${own} (${familyOf(own)})`);
   const dir = join(deps.config.stateDir, "receipts", "reviews");
   mkdirSync(dir, { recursive: true });
   const diffFile = join(dir, `${stem(pr)}@${sha}.diff`);
@@ -361,7 +361,7 @@ export const reviewPr = async (deps: FlowDeps, pr: PrRef, opts: ReviewOptions): 
     await still("after the review");
     const at = iso(deps.clock);
     const file = join(dir, `${stem(pr)}@${sha}-${at.replace(/[:.]/g, "-")}.md`);
-    await Bun.write(file, [`# Review of ${pr.id} at ${sha}`, "", `- At: ${at}`, `- Reviewer: ${c.call} (${familyOf(c.call)}); lane model ${own || "unknown"}`, `- Checkout: ${root}`, "", r.out.trim(), ""].join("\n"));
+    await Bun.write(file, [`# Review of ${pr.id} at ${sha}`, "", `- At: ${at}`, `- Reviewer: ${c.call} (${familyOf(c.call)}); lane model ${own}`, `- Checkout: ${root}`, "", r.out.trim(), ""].join("\n"));
     const path = await writeReceipt(deps.config.stateDir, pr, { pr: pr.id, sha, kind: "review", at, verdict, reviewer: c.call, file });
     log(`REVIEW ${pr.id} head=${sha} verdict=${verdict} reviewer=${c.call} receipt=${path}`);
     for (const f of failures) lines.push(`REVIEW_SKIP ${f}`);
