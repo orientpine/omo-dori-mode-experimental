@@ -1,5 +1,6 @@
 [Unit]
 Description=Deliver one gate-owned owner answer
+PartOf=dori-gate-answer.socket
 [Service]
 User=@INTAKE_USER@
 WorkingDirectory=@TOOLS_DIR@

@@ -1,13 +1,15 @@
 // Runs as the intake UID, never as the gate. Only dori-gate can open the systemd socket.
-import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 try {
   const card = JSON.parse(await Bun.stdin.text());
   const check = Object.hasOwn(card, "check_qid");
   const id = check ? card.check_qid : card.id;
-  if (typeof id !== "string" || !/^Q[1-9][0-9]{0,8}$/.test(id)) throw Error();
-  const dir = join(process.env.DORI_TOOLS_STATE, "fork-answers");
+  if (typeof id !== "string" || !/^QG[1-9][0-9]{0,8}$/.test(id)) throw Error();
+  const root = process.env.DORI_TOOLS_STATE;
+  if (!root || !statSync(root).isDirectory()) throw Error();
+  const dir = join(root, "fork-answers");
   const file = join(dir, `${id}.json`);
   if (check) {
     process.stdout.write(lstatSync(file, { throwIfNoEntry: false }) ? "USED\n" : "OK\n");

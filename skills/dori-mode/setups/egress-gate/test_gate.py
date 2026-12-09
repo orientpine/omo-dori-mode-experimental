@@ -1442,7 +1442,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.service.ask_ready = True
         self.callback_status = 204
         self.config["owner_proof"].update(ask_clients=[os.getuid()], intake_picks=True, ask_app_id=self.bot_id, ask_channels=[channel])
-        request = dict(channel_id=channel, qid="Q835", text="Proceed?", options=["Yes", "No"])
+        request = dict(channel_id=channel, qid="QG835", text="Proceed?", options=["Yes", "No"])
         async def post(payload):
             return await self.request("POST", "/_gate/ask", port="discord", proof=False, data=payload)
         with patch.object(gate, "caller_uid", return_value=999999):
@@ -1451,21 +1451,26 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 status, raw = await self.request(method, route, port="discord")
                 self.assertEqual((status, json.loads(raw)["error"]), (403, "ask-client-required"))
         self.assertEqual((await post({**request, "channel_id": "99"}))[0], 403)
+        with patch.object(self.service, "answer_worker") as worker:
+            for qid in ("Q835", "QG0", "QG012", "QG1234567890"):
+                self.assertEqual((await post({**request, "qid": qid}))[0], 400)
+            worker.assert_not_awaited()
         for wrong in ({"options": ["A"] * 6}, {"token": "fixture"}, {"text": "x" * 301}):
             self.assertEqual((await post({**request, **wrong}))[0], 400)
         with patch.object(self.service, "answer_worker", return_value=b"USED\n"):
             self.assertEqual((await post(request))[0], 409)
-        self.service.append("card-receipts.jsonl", dict(ts="2020-01-01T00:00:00+00:00", qid="Q836"))
+        self.service.append("card-receipts.jsonl", dict(ts="2020-01-01T00:00:00+00:00", qid="QG836"))
         with patch.object(self.service, "answer_worker", return_value=b"OK\n"):
-            self.assertEqual((await post({**request, "qid": "Q836"}))[0], 409)
+            self.assertEqual((await post({**request, "qid": "QG836"}))[0], 409)
             self.assertFalse(self.card_answers)
             status, raw = await post(request)
         self.assertEqual((status, json.loads(raw)), (200, {"message_id": CARD}))
         msg = self.card_answers[CARD]
         self.assertEqual(msg["author"]["id"], self.bot_id)
         cid = msg["components"][0]["components"][1]["accessory"]["custom_id"]
-        self.assertEqual(cid, "q:Q835:0")
-        self.assertEqual((await self.request(origin=f"{channel}/{CARD}"))[0], 403)
+        self.assertEqual(cid, "q:QG835:0")
+        status, raw = await self.request(origin=f"{channel}/{CARD}")
+        self.assertEqual((status, json.loads(raw)["error"]), (403, "verified-card-pick-required"))
         async def press(user):
             d = {"id": snowflake(dt.timedelta(milliseconds=50)), "application_id": self.bot_id, "type": 3, "guild_id": "10",
                  "channel_id": channel, "member": {"user": {"id": user}}, "message": msg, "token": "fixture",
@@ -1479,15 +1484,18 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             await press("1")
             self.assertIn("GATE_PICK recorded", log.getvalue().splitlines())
             delivered.assert_awaited_once()
-            self.assertEqual(delivered.await_args.args[0]["answer"], f"[ANSWER card=Q835 q=Proceed? pick=1 Yes by=owner msg={CARD}]")
+            self.assertEqual(delivered.await_args.args[0]["answer"], f"[ANSWER card=QG835 q=Proceed? pick=1 Yes by=owner msg={CARD}]")
+            self.assertEqual(json.loads((self.state / "ask-QG835.json").read_bytes())["delivery"], "ok")
             await press("1")
             delivered.assert_awaited_once()
         callbacks = [json.loads(body)["type"] for method, path, _, body in self.seen if "/interactions/" in path and method == "POST"]
         self.assertEqual(callbacks, [4, 7, 4])
         self.assertEqual((await self.request(origin=f"{channel}/{CARD}"))[0], 200)
-        self.service.ask_times = [time.monotonic()] * 5
         self.service.ask_ready = True
-        self.assertEqual((await post({**request, "qid": "Q836"}))[0], 429)
+        # Two failed freshness checks and one successful post have consumed three slots.
+        self.assertEqual((await post(request))[0], 409)
+        self.assertEqual((await post(request))[0], 409)
+        self.assertEqual((await post({**request, "qid": "QG837"}))[0], 429)
 
     async def test_ask_clients_do_not_claim_an_ordinary_intake_card(self):
         self.config["owner_proof"].update(ask_clients=[os.getuid()], ask_app_id="7", intake_picks=True)
@@ -1512,20 +1520,39 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
     async def test_lost_owner_callback_response_marks_ask_uncertain_without_minting_receipt(self):
         self.config["owner_proof"].update(ask_app_id="7", ask_channels=["20"])
         self.open_card(CARD)
-        path = self.state / "ask-Q13.json"
-        path.write_text(json.dumps(dict(id="Q13", question="Proceed?", options=["Yes"], channel="20", messageId=CARD)))
+        path = self.state / "ask-QG13.json"
+        path.write_text(json.dumps(dict(id="QG13", question="Proceed?", options=["Yes"], channel="20", messageId=CARD)))
         event = {"id": snowflake(dt.timedelta(milliseconds=100)), "type": 3, "application_id": "7", "guild_id": "10",
                  "channel_id": "20", "message": self.card_answers[CARD], "member": {"user": {"id": "1"}},
-                 "token": "fixture", "data": {"component_type": 2, "custom_id": "q:Q13:0"}}
+                 "token": "fixture", "data": {"component_type": 2, "custom_id": "q:QG13:0"}}
         with patch.object(self.service, "fetch", side_effect=TimeoutError), contextlib.redirect_stderr(io.StringIO()) as log:
             await self.service.ask_click(event, "7")
         card = json.loads(path.read_bytes())
         self.assertEqual((card["uncertain"]["interaction"], card["uncertain"]["pick"]), (event["id"], 1))
         self.assertNotIn("answer", card)
-        self.assertIn("GATE_ASK callback-uncertain Q13", log.getvalue().splitlines())
+        self.assertIn("GATE_ASK callback-uncertain QG13", log.getvalue().splitlines())
         await self.service.ask_click(event, "7")
         self.assertEqual(json.loads(self.seen[-1][3])["type"], 4)
         self.assertFalse(self.service.records("card-receipts.jsonl"))
+
+    async def test_failed_worker_leaves_answer_and_receipt_without_redelivery(self):
+        self.config["owner_proof"].update(ask_app_id="7", ask_channels=["20"])
+        self.open_card(CARD)
+        self.callback_status = 204
+        path = self.state / "ask-QG8.json"
+        path.write_text(json.dumps(dict(id="QG8", question="Proceed?", options=["Yes"], channel="20", messageId=CARD)))
+        event = dict(id=snowflake(dt.timedelta(milliseconds=50)), type=3, application_id="7", guild_id="10",
+                     channel_id="20", message=self.card_answers[CARD], member={"user": {"id": "1"}},
+                     token="fixture", data={"component_type": 2, "custom_id": "q:QG8:0"})
+        with patch.object(self.service, "answer_worker", side_effect=OSError) as worker:
+            await self.service.ask_click(event, "7")
+            await self.service.ask_click(event, "7")
+            worker.assert_awaited_once()
+        card = json.loads(path.read_bytes())
+        self.assertEqual(card["delivery"], "failed")
+        self.assertIn("pick=1 Yes", card["answer"])
+        receipt, = self.service.records("card-receipts.jsonl")
+        self.assertEqual((receipt["qid"], receipt["interaction"]), ("QG8", event["id"]))
 
     async def test_the_gateway_session_identifies_and_records_each_tap(self):
         # A fake Discord gateway: HELLO, then READY and one INTERACTION_CREATE after the gate identifies.

@@ -89,7 +89,8 @@ KAT_API = "https://api.katcloud.kr"
 GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 WS_CAP = 8 * 1024 * 1024
-ASK_PICK = re.compile(r"q:(Q[1-9][0-9]{0,8}):([0-4])")
+ASK_QID = re.compile(r"QG[1-9][0-9]{0,8}")
+ASK_PICK = re.compile(rf"q:({ASK_QID.pattern}):([0-4])")
 TAP_KEEP_SECONDS = 900
 
 
@@ -1702,7 +1703,7 @@ class Gate:
             return (isinstance(value, str) and 0 < len(value) <= limit and value == value.strip()
                     and value.isprintable() and not any(c in value for c in "[]<>@`*|~\\")
                     and not URL.search(value))
-        if (not isinstance(qid, str) or not re.fullmatch(r"Q[1-9][0-9]{0,8}", qid) or not plain(text, 300)
+        if (not isinstance(qid, str) or not ASK_QID.fullmatch(qid) or not plain(text, 300)
                 or not isinstance(options, list) or not 1 <= len(options) <= 5 or not all(plain(o, 100) for o in options)):
             raise Refused("invalid-ask", 400)
         path = self.state / ("ask-" + qid + ".json")
@@ -1710,9 +1711,9 @@ class Gate:
         self.ask_times = [at for at in self.ask_times if at > now - 60]
         if len(self.ask_times) >= 5:
             raise Refused("ask-rate-limit", 429)
+        self.ask_times.append(now)  # Failed freshness and delivery checks also consume the probe budget.
         if path.exists() or qid in self.ask_busy:
             raise Refused("ask-qid-already-used", 409)
-        self.ask_times.append(now)
         self.ask_busy.add(qid)
         try:
             # The intake UID owns fork-answers; the gate must not need access to its state.
@@ -1818,7 +1819,13 @@ class Gate:
                         qid=qid, custom_id=data["custom_id"], answer=answer, application=app, guild=event["guild_id"],
                         user=str(self.config["owner_id"])))
             print("GATE_PICK recorded", file=sys.stderr, flush=True)
-            await self.answer_worker(card)
+            delivery = "failed"
+            try:
+                await self.answer_worker(card)
+                delivery = "ok"
+            finally:
+                card["delivery"] = delivery
+                private_write(path, json_bytes(card))
         finally:
             if accept:
                 self.ask_busy.discard(qid)
@@ -2053,7 +2060,9 @@ class Gate:
             item = pending.pop()
             if not isinstance(item, dict):
                 continue
-            if item.get("type") == 2 and re.fullmatch(r"q:Q[1-9][0-9]*:(?:[0-8]|other)", str(item.get("custom_id"))):
+            custom_id = str(item.get("custom_id"))
+            if item.get("type") == 2 and (ASK_PICK.fullmatch(custom_id)
+                    or re.fullmatch(r"q:Q[1-9][0-9]*:(?:[0-8]|other)", custom_id)):
                 return True
             if isinstance(item.get("components"), list):
                 pending.extend(item["components"])
