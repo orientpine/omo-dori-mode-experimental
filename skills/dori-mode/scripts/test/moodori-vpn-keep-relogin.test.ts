@@ -21,7 +21,6 @@ const deps = (state: "UP" | "DOWN", logins: string[], link: (since: number) => P
     state: async () => { calls.push("state"); return state; },
     link: (since) => { calls.push("link"); return link(since); },
     wait: async () => {},
-    now: () => MON_10_KST.getTime(),
     ensureAgents: async (mode) => { calls.push(mode ?? "agents"); },
     login: async () => { const r = logins.shift() ?? "FAIL"; calls.push(`login:${r}`); return r; },
     sent: () => sent,
@@ -81,7 +80,7 @@ test("a round that failed before the login button stays failed, and the next che
   const s = { fails: 0 };
   const failed = deps("DOWN", ["ERR no MOTP choice", "ERR no MOTP choice"]);
   expect(await keepTick(o, s, failed.d, MON_10_KST)).toBe(60000);
-  expect({ logs: failed.calls.filter((c) => c.startsWith("log:")), logins: failed.calls.filter((c) => c.startsWith("login:")).length, links: failed.calls.filter((c) => c === "link").length, fails: s.fails }).toEqual({ logs: ["log:DOWN", "log:RELOGIN_DIRECT FAIL", "log:AGENT_RESTART", "log:RELOGIN ERR no MOTP choice"], logins: 2, links: 1, fails: 1 });
+  expect({ logs: failed.calls.filter((c) => c.startsWith("log:")), logins: failed.calls.filter((c) => c.startsWith("login:")).length, links: failed.calls.filter((c) => c === "link").length, fails: s.fails }).toEqual({ logs: ["log:DOWN", "log:RELOGIN_DIRECT FAIL", "log:RELOGIN ERR no MOTP choice"], logins: 2, links: 1, fails: 1 });
   const again = deps("DOWN", ["OK"]);
   await keepTick(o, s, again.d, MON_10_KST);
   expect(again.calls.slice(0, 4)).toEqual(["state", "log:DOWN", "existing-edge", "login:OK"]);

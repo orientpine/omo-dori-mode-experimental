@@ -14,7 +14,6 @@
   "intervalMs": 60000,
   "maxFails": 3,
   "restMs": 900000,
-  "preemptMinutes": 0,
   "pauseFile": "~/.dori/vpn-keep.pause",
   "inbox": "~/.dori/state/discord/inbox.jsonl"
 }

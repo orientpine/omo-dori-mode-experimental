@@ -27,7 +27,6 @@ export type KeepOptions = {
   readonly intervalMs: number;
   readonly maxFails: number;
   readonly restMs: number;
-  readonly preemptMinutes: number;
   readonly pauseFile: string;
   readonly inbox: string; // the Dori's inbox: a stop appends one vpn-keep-stop row there for the lead
 };
@@ -59,8 +58,6 @@ export const keepConfig = (raw: unknown, home: string = homedir(), env: Record<s
   if (!Array.isArray(hours) || hours.length !== 2 || !hours.every((h) => Number.isInteger(h) && h >= 0 && h <= 24) || hours[0] >= hours[1]) throw new Error("hours must be [from, to) with 0 <= from < to <= 24");
   const timeZone = str(doc, "timeZone", "Asia/Seoul");
   new Intl.DateTimeFormat("en-US", { timeZone }); // throws on an unknown zone
-  const preemptMinutes = doc["preemptMinutes"] === undefined ? 0 : doc["preemptMinutes"];
-  if (typeof preemptMinutes !== "number" || !Number.isSafeInteger(preemptMinutes) || preemptMinutes < 0) throw new Error("preemptMinutes must be a non-negative integer");
   return {
     on: true,
     options: {
@@ -79,7 +76,6 @@ export const keepConfig = (raw: unknown, home: string = homedir(), env: Record<s
       intervalMs: num(doc, "intervalMs", 60_000),
       maxFails: num(doc, "maxFails", 3),
       restMs: num(doc, "restMs", 15 * 60_000),
-      preemptMinutes,
       pauseFile: tilde(str(doc, "pauseFile", "/tmp/moodori-vpn-keep.pause"), home),
       // the same default as the other inbox writers (kakao-watch, upstream-watch)
       inbox: tilde(str(doc, "inbox", env["DORI_DISCORD_INBOX"] || join(env["DORI_STATE_DIR"] || join(home, ".dori", "state"), "discord", "inbox.jsonl")), home),
@@ -142,7 +138,7 @@ export const credsFrom = (out: string): [string, string] | null => {
 };
 
 // stopped: a stop whose pauseFile could not be written; it holds for as long as this keep runs (review 1 of #519)
-export type KeepState = { fails: number; stopped?: boolean; lastReloginAt?: number; preemptTried?: boolean; pcUnreachable?: boolean };
+export type KeepState = { fails: number; stopped?: boolean; pcUnreachable?: boolean };
 export type KeepDeps = {
   readonly paused: () => Promise<boolean>;
   readonly state: () => Promise<VpnState>;
@@ -154,7 +150,6 @@ export type KeepDeps = {
   readonly restartAgent: () => Promise<void>;
   readonly restartEdge: () => Promise<void>;
   readonly wait: (ms: number) => Promise<void>;
-  readonly now: () => number;
   readonly log: (line: string) => void;
 };
 
@@ -172,6 +167,11 @@ const linkBack = async (d: KeepDeps, since: number, sent: boolean): Promise<Link
   return link;
 };
 
+// Only messages constructed from trusted keeper text (not remote output) may reach the log.
+class KeeperLoginError extends Error {}
+const loginError = (error: unknown, fallback: string): string =>
+  `ERR ${error instanceof KeeperLoginError ? error.message : fallback}`;
+
 // One check; returns how long to wait before the next. A login that throws counts as a failed attempt, so a broken
 // path (tunnel, page) still stops at maxFails instead of trying the account every minute.
 export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: Date): Promise<number> {
@@ -187,34 +187,25 @@ export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: D
     d.log("PC_REACHABLE");
     delete s.pcUnreachable;
   }
-  const preempt = state === "UP" && o.preemptMinutes > 0 && s.lastReloginAt !== undefined && !s.preemptTried &&
-    now.getTime() - s.lastReloginAt >= o.preemptMinutes * 60_000 &&
-    inWindow(now, { ...o, days: o.days.filter((day) => day >= 1 && day <= 5) });
-  if (state === "UP" && !preempt) {
-    // A failed refresh does not become a success just because the old tunnel is still up.
-    if (s.preemptTried) return o.intervalMs;
+  if (state === "UP") {
     if (s.fails) d.log(`UP after ${s.fails} failed round${s.fails > 1 ? "s" : ""}`);
     s.fails = 0; // a recovery (by hand too) ends the run of failed rounds
     return o.intervalMs;
   }
   const direct = state !== "NOLOG";
-  if (preempt) {
-    s.preemptTried = true; // consume this session's opportunity even if no account was sent
-    d.log("RELOGIN_PREEMPT");
-  } else {
-    delete s.lastReloginAt;
-    delete s.preemptTried;
-    d.log(state);
-  }
+  d.log(state);
   const attempt = async (prepare?: () => Promise<void>, shortWait = false): Promise<string> => {
     try {
       await prepare?.();
+    } catch (error) {
+      return loginError(error, "Windows preparation failed");
+    }
+    try {
       const result = await d.login(shortWait);
       // Portal dialogs can echo what was typed. Only carry their result category into logs and pauseFile.
       return result.startsWith("FAIL ") ? "FAIL" : result.startsWith("no cert ") ? "no cert" : result;
-    } catch {
-      // CDP errors can include page-supplied text, including values from the login form.
-      return "ERR login path";
+    } catch (error) {
+      return loginError(error, "CDP/page failure");
     }
   };
   let r = await attempt(() => d.ensureAgents(direct ? "existing-edge" : undefined), direct);
@@ -223,31 +214,27 @@ export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: D
   const canRetry = () => r !== "OK" && !d.sent();
   if (direct) {
     if (!canRetry()) link = await verify();
-    if (link && "unreachable" in link) return unreachable();
+    if (link && "unreachable" in link && !d.sent()) return unreachable();
     d.log(`RELOGIN_DIRECT ${link?.up ? "OK" : "FAIL"}`);
   }
-  if (!preempt && canRetry() && (direct || r === "no login page") && !(await d.paused())) {
-    // Previously only an initial "no login page" allowed three portal calls; other pre-submit errors allowed two.
-    const edgeRetry = r === "no login page";
+  if (r === "no login page" && canRetry() && !(await d.paused())) {
     d.log("AGENT_RESTART");
     r = await attempt(async () => { await d.restartAgent(); if (direct) await d.ensureAgents("after-agent-restart"); });
     // An Edge that was open before the drop keeps its portal tab on the agent check page (activexloading) after the
     // agent restart; only that Edge started again moves on to login.jsp. Once a round, so maxFails still bounds it.
-    if (edgeRetry && r === "no login page" && canRetry() && !(await d.paused())) {
+    if (r === "no login page" && canRetry() && !(await d.paused())) {
       d.log("VPN_EDGE_RESTART");
       r = await attempt(d.restartEdge);
     }
-  } else if (!direct && canRetry() && !(await d.paused())) r = await attempt();
-  const failedAfterSend = r !== "OK" && d.sent();
+  } else if (canRetry() && !(await d.paused())) r = await attempt(direct ? () => d.ensureAgents() : undefined);
   link ??= await verify();
-  if ("unreachable" in link) return unreachable();
+  const verificationLost = "unreachable" in link;
+  const failedAfterSend = d.sent() && (r !== "OK" || verificationLost);
+  if (verificationLost && !failedAfterSend) return unreachable();
   if (link.up) r = r === "OK" ? "OK" : `OK connected ${new Date(link.at).toISOString()} (portal flow: ${r.trim()})`;
+  else if ("unreachable" in link) r = `${r === "OK" ? "ERR portal OK" : r} (PC unreachable during link verification)`;
   else if (r === "OK") r = `OK portal, VPN still down after ${(UP_CHECKS * UP_EVERY_MS) / 1000} s (${link.why})`;
   d.log(`RELOGIN ${r}`);
-  if (link.up) {
-    s.lastReloginAt = d.now();
-    delete s.preemptTried; // a fresh Completed line is a new session, including after preempt
-  }
   // The portal got the account (or the MOTP code) and the round still failed: maybe a wrong password or code, which the
   // portal counts toward locking the account. So no check logs in again until someone looked and removed pauseFile.
   if (failedAfterSend && !link.up) {
@@ -278,23 +265,23 @@ export const evalIn = async (send: Send, contextId: number, expression: string):
 };
 const world = async (send: Send, frame: Frame): Promise<number> => {
   const id = (await send("Page.createIsolatedWorld", { frameId: frame.id }))?.result?.executionContextId;
-  if (typeof id !== "number") throw new Error("no script context in the login frame");
+  if (typeof id !== "number") throw new KeeperLoginError("no script context in the login frame");
   return id;
 };
 // Types text only into the named field once it is found, emptied and focused, then checks the field holds that many
 // characters; any miss throws before (or right after) typing, so a secret never goes into another field or the next step.
 export const typeInto = async (send: Send, contextId: number, name: string, text: string): Promise<void> => {
   const focused = await evalIn(send, contextId, `(()=>{const e=document.querySelector('[name=${name}]');if(!e)return false;e.value='';e.focus();return document.activeElement===e&&e.value===''})()`);
-  if (focused !== true) throw new Error(`${name} field not found or not focused`);
+  if (focused !== true) throw new KeeperLoginError(`${name} field not found or not focused`);
   await send("Input.insertText", { text });
   const length = await evalIn(send, contextId, `(()=>{const e=document.querySelector('[name=${name}]');return e&&document.activeElement===e?e.value.length:-1})()`);
   // no length in the message: the log would keep the secret's length (and a field cut short at its maxlength, nearly it)
-  if (length === -1) throw new Error(`${name} field lost focus while typing`);
-  if (length !== text.length) throw new Error(`${name} field holds other text than was typed`);
+  if (length === -1) throw new KeeperLoginError(`${name} field lost focus while typing`);
+  if (length !== text.length) throw new KeeperLoginError(`${name} field holds other text than was typed`);
 };
 const clickIn = async (send: Send, contextId: number, what: string, find: string): Promise<void> => {
   const found = await evalIn(send, contextId, `(()=>{const e=${find};if(!e)return false;setTimeout(()=>e.click(),0);return true})()`);
-  if (found !== true) throw new Error(`${what} not found`);
+  if (found !== true) throw new KeeperLoginError(`${what} not found`);
 };
 
 // login.jsp loads a dozen scripts before its form, and its onload (change_select('1');init()) sets the choice back to
@@ -302,14 +289,12 @@ const clickIn = async (send: Send, contextId: number, what: string, find: string
 // 1.5 s wait chose too early right after an agent restart (vpn-keep.log 2026-11-24T23:43:05Z).
 const LOGIN_READY = `(()=>{const r=document.readyState,e=document.querySelector("input[name=vxs][value='2']");return r==="complete"&&e?"ready":r+(e?"":", no MOTP choice")})()`;
 const loginPage = async (send: Send, frame: Frame, clock: Clock): Promise<number> => {
-  let seen = "";
   for (let i = 0; i < 30; i++) {
     await clock.sleep(500);
     const c = await world(send, frame);
-    seen = String(await evalIn(send, c, LOGIN_READY));
-    if (seen === "ready") return c;
+    if (await evalIn(send, c, LOGIN_READY) === "ready") return c;
   }
-  throw new Error(`OTP login choice not found or not chosen (login page ${seen})`);
+  throw new KeeperLoginError("OTP login choice not found or not chosen (login page not ready)");
 };
 
 // The Secuway portal: agent check page -> login.jsp (account) -> flag3_cert (MOTP) -> bookmark. "OK" only at the
@@ -338,17 +323,17 @@ export async function loginFlow(V: Cdp, vpnUrl: string, creds: () => Promise<[st
   if (!fr) return "no login page";
   const ctx = await loginPage(V.send, fr, clock);
   const otpChoice = await evalIn(V.send, ctx, `(()=>{const e=document.querySelector("input[name=vxs][value='2']");if(!e)return false;e.click();return e.checked===true})()`);
-  if (otpChoice !== true) throw new Error("OTP login choice not found or not chosen");
+  if (otpChoice !== true) throw new KeeperLoginError("OTP login choice not found or not chosen");
   const [id, pw] = await creds();
   await typeInto(V.send, ctx, "userid", id);
   await typeInto(V.send, ctx, "userpw", pw);
   const left = 30 - (Math.floor(clock.now() / 1000) % 30);
   if (left < 15) await clock.sleep(left * 1000 + 500); // the code must not expire before it is sent
   // a choice set back to PUSH would send the account for a push to the owner's phone, not to the MOTP page
-  if ((await evalIn(V.send, ctx, `(()=>{const e=document.querySelector("input[name=vxs][value='2']");return !!e&&e.checked})()`)) !== true) throw new Error("OTP login choice was set back before the login");
+  if ((await evalIn(V.send, ctx, `(()=>{const e=document.querySelector("input[name=vxs][value='2']");return !!e&&e.checked})()`)) !== true) throw new KeeperLoginError("OTP login choice was set back before the login");
   onSend(true);
   await clickIn(V.send, ctx, "login button", `document.querySelector('a[href*="go("]')`).catch((e: unknown) => {
-    if (e instanceof Error && e.message === "login button not found") onSend(false);
+    if (e instanceof KeeperLoginError && e.message === "login button not found") onSend(false);
     throw e;
   });
   const cf = await waitFrame(/flag3_cert/, 40, 500);
@@ -385,7 +370,11 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
   const base = `http://127.0.0.1:${o.cdpPort}`;
   const remotePowerShell = (cmd: string) =>
     runner(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", o.pcSsh, "powershell", "-NoProfile", "-EncodedCommand", Buffer.from(cmd, "utf16le").toString("base64")], { timeoutMs: 90_000 });
-  const ps = async (cmd: string): Promise<string> => (await remotePowerShell(cmd)).out;
+  const ps = async (cmd: string): Promise<string> => {
+    const r = await remotePowerShell(cmd);
+    if (r.code !== 0) throw new KeeperLoginError(`Windows SSH/PowerShell failed (exit ${r.code})`);
+    return r.out;
+  };
   // Ignore any partial stdout on nonzero SSH exit (including timeout); no reply is not evidence of VPN failure.
   const probe = (cmd: string): Promise<string> => remotePowerShell(cmd).then((r) => r.code === 0 ? r.out : "", () => "");
   const tunnelUp = () => fetch(`${base}/json/version`, { signal: AbortSignal.timeout(4000) }).then((r) => r.ok, () => false);
@@ -403,14 +392,21 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
     await clock.sleep(4000);
   };
   const creds = async (): Promise<[string, string]> => {
-    const r = await runner(o.credsCommand, { timeoutMs: 30_000, preserveOutput: true });
+    const r = await runner(o.credsCommand, { timeoutMs: 30_000, preserveOutput: true }).catch(() => {
+      throw new KeeperLoginError("credsCommand could not run");
+    });
     const c = r.code === 0 ? credsFrom(r.out) : null;
-    if (!c) throw new Error(`credsCommand gave no id and password (exit ${r.code})`); // never its output
+    if (!c) throw new KeeperLoginError(`credsCommand gave no id and password (exit ${r.code})`); // never its output
     return c;
   };
   const motp = () => {
-    const secret = (JSON.parse(readFileSync(o.motpFile, "utf8").trim()) as { secret?: unknown }).secret;
-    if (typeof secret !== "string" || !secret) throw new Error(`motpFile has no secret`);
+    let secret: unknown;
+    try {
+      secret = (JSON.parse(readFileSync(o.motpFile, "utf8").trim()) as { secret?: unknown } | null)?.secret;
+    } catch {
+      throw new KeeperLoginError("motpFile could not be read or parsed");
+    }
+    if (typeof secret !== "string" || !secret) throw new KeeperLoginError("motpFile has no secret");
     return totp(secret, clock.now());
   };
   const cdp = async (): Promise<Cdp> => {
@@ -473,7 +469,6 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
       if (unsaved) throw new Error(unsaved);
     },
     wait: (ms) => clock.sleep(ms),
-    now: () => clock.now(),
     restartAgent: async () => { await ps(`Stop-Process -Name SecuwayUPort -Force -ErrorAction SilentlyContinue; Start-Sleep 2; Start-ScheduledTask -TaskName ${psQuote(o.secuwayTask)}; Start-Sleep 8`); },
     // Lists the msedge processes, stops only those edgePids picks (pids, never a name), starts edgeTask again and
     // waits up to 20 s for its debugging port.

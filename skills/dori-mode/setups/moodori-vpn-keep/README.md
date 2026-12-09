@@ -14,9 +14,9 @@ Every minute inside the window (`days`, `hours`, `timeZone`):
 1. Reads the VPN state on the PC: the last line of `%USERPROFILE%\AppData\LocalLow\SecuwaySSLU21\log\sslvpn.log` that
    is a tunnel start (`Initialization Sequence Completed`) or stop (`SIGTERM`), and the number of `SecuwaySSL`
    processes. Up only when that line is a start and the tunnel process runs; else `DOWN` (or `NOLOG` without a log).
-   Failed, timed-out, or empty SSH probe replies are `UNREACHABLE`, not `DOWN`. A failed link verification probe also
-   aborts the round. In either case the keeper waits the usual interval without counting a failure or writing a pause
-   file. It logs `PC_UNREACHABLE` once per episode and `PC_REACHABLE` at the next usable state probe.
+   Failed, timed-out, or empty SSH probe replies are `UNREACHABLE`, not `DOWN`. Before account submission, an
+   unreachable probe waits the usual interval without counting a failure or writing a pause file. The keeper logs
+   `PC_UNREACHABLE` once per episode and `PC_REACHABLE` at the next usable state probe.
 2. On `DOWN`, opens or reuses the CDP tunnel to the existing Edge and tries the portal without starting or restarting
    either Windows process. On `NOLOG` (initial setup), it still starts any missing processes before trying.
 3. Logs in on `vpnUrl` through Edge (CDP): the account from `credsCommand`, then the MOTP code (TOTP HMAC-SHA256,
@@ -26,14 +26,15 @@ Every minute inside the window (`days`, `hours`, `timeZone`):
    The MOTP choice is clicked only once login.jsp has loaded (`document.readyState` complete with the MOTP choice on
    the page, read every 0.5 s for up to 15 s: its onload sets the choice back to PUSH), and it must still be chosen
    right before the login button; a miss stops the login before the account is sent.
-   The direct path allows eight 2 s polls for `login.jsp` (the fallback uses the original 45 polls). On a failure
-   before submitting the account, it restarts the agent once and tries again, starting Edge only if it's unavailable. If the
+   The direct path allows eight 2 s polls for `login.jsp` (the fallback uses the original 45 polls). If the login
+   page never appears, it restarts the agent once and tries again, starting Edge only if it's unavailable. If the
    tab still stays on the agent check page (`activexloading`, "보안프로그램 설치 중": an Edge that was open before the
    drop does not move on after the agent restart), it restarts MooDori's Edge once and tries again: it stops only the
    `msedge` processes whose `--user-data-dir` has exactly `edgeProfile` as its last folder, by pid (the owner's own Edge,
    its windows and other profiles stay) and
    starts `edgeTask` again. The Edge restart and third portal call are reserved for two consecutive missing login
-   pages, as before. A different initial error gets at most one retry. The account is never submitted twice in a
+   pages, as before. A different pre-submit error gets one plain retry after starting any missing processes.
+   The account is never submitted twice in a
    round; a login.jsp that definitely lacks a login button sent nothing.
 4. A round is judged by the connection, not by the portal page: it is a recovery when `sslvpn.log`'s last tunnel
    start or stop line is an `Initialization Sequence Completed` written at or after the round began (the log's times
@@ -44,14 +45,14 @@ Every minute inside the window (`days`, `hours`, `timeZone`):
    connection is a failed round (`RELOGIN OK portal, VPN still down after 30 s (<why>)`). A failed round is tried
    again at the next check (`DOWN` again), and a next check that finds the VPN up logs `UP after N failed rounds`;
    an up check ends a run of failed rounds.
-5. A round that clicked the login button and still did not connect, while its portal flow did not reach the
-   bookmark page (`FAIL`, `no cert`, `no otp field` or an error after the click: maybe a wrong or stale password or
-   MOTP code, which the portal counts toward locking the account), is a stop: it writes `pauseFile` (the UTC time and
+5. After account submission, the keeper stops if the portal failed without a verified connection (`FAIL`, `no cert`,
+   `no otp field` or an error after the click) or the PC becomes unreachable during verification, even if the portal
+   showed a bookmark. This avoids repeated submissions when the result is unknown. A stop writes `pauseFile` (the UTC time and
    the round's `RELOGIN` line), appends one row of kind `vpn-keep-stop` to the Dori's inbox (`inbox`: `ts`, `id`,
    `reason` = only the kind of failure, `RELOGIN FAIL|no cert|no otp field|ERR|other`, never the portal's dialog text,
    `pauseFile`, `content`; never the account or a code) and logs `STOP ...`, and no
-   check logs in again until someone has checked the account and removed the file. A bookmark page without the
-   connection is no stop: the portal took the account and the code.
+   check logs in again until someone has checked the account and removed the file. When the PC stays reachable,
+   a bookmark page without the connection remains a failed round, not a stop.
    The lead's inbox monitor sees that row: the lead tells the owner in one line (the reason and that the VPN stays
    down until he checks the account), and once the owner says the account is fine, removes `pauseFile`; the next check
    logs in again. The lead does not remove it before that.
@@ -66,8 +67,8 @@ Every minute inside the window (`days`, `hours`, `timeZone`):
 `~/.dori/vpn-keep.pause`) for a stop that outlasts one.
 
 Log lines (`~/.dori/vpn-keep.log`): `VPN_KEEP_ON ...` at start, `DOWN` / `NOLOG`, `AGENT_RESTART`, `VPN_EDGE_RESTART`,
-`RELOGIN_DIRECT OK|FAIL` (result of the direct path; `OK` requires a verified tunnel), `RELOGIN_PREEMPT` (scheduled
-attempt while up), `RELOGIN OK|OK connected ...|OK portal, VPN still down ...|FAIL|no cert|no otp field|ERR ...`, `STOP the account was sent and the VPN did not come up; no login until <pauseFile> is removed`, `STOP_NOT_SAVED <pauseFile> (<why>): ... no login until this keep is restarted`, `GIVEUP after 3 fails, resting 15 min`, `UP after N failed rounds`, `ERR ...`. `VPN_KEEP_OFF` (exit 0)
+`RELOGIN_DIRECT OK|FAIL` (result of the direct path; `OK` requires a verified tunnel), `PC_UNREACHABLE` / `PC_REACHABLE`,
+`RELOGIN OK|OK connected ...|OK portal, VPN still down ...|FAIL|no cert|no otp field|ERR ...`, `STOP the account was sent and the VPN did not come up; no login until <pauseFile> is removed`, `STOP_NOT_SAVED <pauseFile> (<why>): ... no login until this keep is restarted`, `GIVEUP after 3 fails, resting 15 min`, `UP after N failed rounds`, `ERR ...`. `VPN_KEEP_OFF` (exit 0)
 when off, `VPN_KEEP_CONFIG_BAD` (exit 2) for an enabled config with a missing or wrong value. Neither the account nor
 the MOTP key or code is ever printed.
 
@@ -90,19 +91,11 @@ VPN address, the PC's address and the account's source live only here, never in 
 | `edgePort`, `cdpPort` | Edge's debugging port on the PC, local tunnel port | `9222`, `9224` |
 | `days`, `hours`, `timeZone` | window: weekdays (0 = Sunday), `[from, to)` hours | `[1..5]`, `[8, 20]`, `Asia/Seoul` |
 | `intervalMs`, `maxFails`, `restMs` | check interval, failed rounds before resting, rest | `60000`, `3`, `900000` |
-| `preemptMinutes` | non-negative whole minutes after the last verified relogin; `0` disables | `0` |
 | `pauseFile` | pause while this file exists (`~/` allowed) | `/tmp/moodori-vpn-keep.pause` |
 | `inbox` | the Dori's inbox a stop appends its `vpn-keep-stop` row to (`~/` allowed) | `DORI_DISCORD_INBOX`, else `<DORI_STATE_DIR or ~/.dori/state>/discord/inbox.jsonl` |
 
 Secrets stay in their files: `motpFile` (mode 0600) and wherever `credsCommand` reads the account. Neither is copied
 into the config, the log or the repository.
-
-If company VPN policy permits proactive reauthentication, set `preemptMinutes` to a positive value (for example,
-`25` for a 30-minute expiry). Timing is rounded up to the next normal check within the configured Monday–Friday
-window. This only uses the direct path, at most once per verified tunnel session. A verified new tunnel starts a
-new timer; a failed preempt does not retry on the same session. The same pause and failed-round limits apply.
-An already-up tunnel at keeper startup has no timer until the keeper verifies a relogin. Leave the setting off
-until the post-drop direct path has been measured.
 
 ## Install on the owner's PC (once, as the owner, in an elevated PowerShell)
 
@@ -142,6 +135,6 @@ running keep prints `VPN_KEEP_OFF`, exits 0 and the unit stays stopped).
 
 ## Known limits
 
-- Test results for the direct and preempt paths use a fake portal; actual reconnect timing depends on the client
+- Test results for the direct path use a fake portal; actual reconnect timing depends on the client
   and portal. Compare `DOWN` to the verified `RELOGIN OK` timestamp, grouped by `RELOGIN_DIRECT OK` vs fallback.
 - The company portal's own SSO login is not renewed; only the VPN is.

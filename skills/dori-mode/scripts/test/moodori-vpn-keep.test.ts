@@ -50,11 +50,8 @@ test("vpn keep is off without a config file or without enabled: true, and an ena
   expect(options()).toEqual({
     pcSsh: "user@pc.example", vpnUrl: "https://vpn.example.com/", credsCommand: ["printf", "id\\npw\\n"], motpFile: "/home/x/motp.json",
     secuwayTask: "moodori-secuway", edgeTask: "moodori-edge", edgeProfile: "moodori-edge", edgePort: 9222, cdpPort: 9224,
-    days: [1, 2, 3, 4, 5], hours: [8, 20], timeZone: "Asia/Seoul", intervalMs: 60000, maxFails: 3, restMs: 900000, preemptMinutes: 0, pauseFile: "/tmp/moodori-vpn-keep.pause", inbox: "/home/x/.dori/state/discord/inbox.jsonl",
+    days: [1, 2, 3, 4, 5], hours: [8, 20], timeZone: "Asia/Seoul", intervalMs: 60000, maxFails: 3, restMs: 900000, pauseFile: "/tmp/moodori-vpn-keep.pause", inbox: "/home/x/.dori/state/discord/inbox.jsonl",
   });
-  for (const preemptMinutes of [-1, 1.5, "25", null]) {
-    expect(() => options({ preemptMinutes })).toThrow("preemptMinutes must be a non-negative integer");
-  }
 });
 
 test("the VPN is up only when sslvpn.log's last start/stop line is a completed start and a SecuwaySSL process runs", () => {
@@ -161,7 +158,6 @@ const deps = (state: VpnState | VpnState[], logins: string[], over: Partial<Keep
     state: async () => { calls.push("state"); return (states.length > 1 ? states.shift() : states[0]) ?? "DOWN"; },
     link: async (since) => { calls.push("link"); const up = ((states.length > 1 ? states.shift() : states[0]) ?? "DOWN") === "UP"; return up ? { up, at: since + 1000 } : { up, why: "no Completed start after the last stop" }; },
     wait: async () => { calls.push("wait"); }, ensureAgents: async (mode) => { calls.push(mode ?? "agents"); },
-    now: () => MON_10_KST.getTime(),
     login: async () => { const r = logins.shift() ?? "FAIL"; calls.push(`login:${r}`); if (r.startsWith("throw")) throw new Error(r); return r; },
     restartAgent: async () => { calls.push("restart"); }, restartEdge: async () => { calls.push("restartEdge"); }, sent: () => false, stop: async (why) => { calls.push(`stop:${why}`); },
     log: (line) => calls.push(`log:${line}`),
@@ -185,7 +181,7 @@ test("an up VPN, a pause file or the time outside the window does nothing but wa
 
 test("failed state probes log one unreachable episode, preserve the failed-round budget, and resume on usable evidence", async () => {
   const o = options();
-  const s = { fails: 0, lastReloginAt: MON_10_KST.getTime() };
+  const s = { fails: 0 };
   const up = "L|Initialization Sequence Completed\n1";
   const replies = [
     { code: 0, out: " \r\n", err: "" },
@@ -208,7 +204,6 @@ test("failed state probes log one unreachable episode, preserve the failed-round
   for (let i = 0; i < 4; i++) {
     expect(await keepTick(o, s, r.d, MON_10_KST)).toBe(o.intervalMs);
     expect(s.fails).toBe(0);
-    expect(s.lastReloginAt).toBe(MON_10_KST.getTime());
   }
   expect(r.calls).toEqual(["log:PC_UNREACHABLE"]); // four unreachable rounds: no GIVEUP, no recovery
   r.calls.length = 0;
@@ -224,25 +219,37 @@ test("failed state probes log one unreachable episode, preserve the failed-round
   ]);
 });
 
-test("an unreachable link probe aborts verification without retries, failure accounting or a pause write", async () => {
+test("an unreachable link probe after submission stops without retrying, even when the portal says OK", async () => {
   const o = options();
   for (const reply of [
     { code: 0, out: "", err: "" },
     { code: 255, out: "C|2026-11-02 01:00:05 Initialization Sequence Completed\n0\nT|True", err: "fake SSH disconnect" },
     { code: 124, out: "", err: "fake timeout" },
   ]) {
-    const s = { fails: o.maxFails - 1 };
-    let probes = 0;
-    const { link } = realDeps(o, async () => { probes++; return reply; });
-    const r = deps("DOWN", ["FAIL"], { link, sent: () => true });
-    expect(await keepTick(o, s, r.d, MON_10_KST)).toBe(o.intervalMs);
-    expect(probes).toBe(1);
-    expect(s.fails).toBe(o.maxFails - 1);
-    expect(r.calls).toEqual(["state", "log:DOWN", "existing-edge", "login:FAIL", "wait", "log:PC_UNREACHABLE"]);
-    const up = deps("UP", []);
-    await keepTick(o, s, up.d, MON_10_KST);
-    expect(up.calls).toEqual(["state", "log:PC_REACHABLE", "log:UP after 2 failed rounds"]);
+    for (const result of ["FAIL", "OK"]) {
+      const s = { fails: o.maxFails - 1 };
+      let probes = 0;
+      const { link } = realDeps(o, async () => { probes++; return reply; });
+      const r = deps("DOWN", [result], { link, sent: () => true });
+      expect(await keepTick(o, s, r.d, MON_10_KST)).toBe(o.intervalMs);
+      expect(probes).toBe(1);
+      expect(s.fails).toBe(0);
+      const reason = `RELOGIN ${result === "OK" ? "ERR portal OK" : "FAIL"} (PC unreachable during link verification)`;
+      expect(r.calls).toEqual(["state", "log:DOWN", "existing-edge", `login:${result}`, "wait", "log:RELOGIN_DIRECT FAIL", `log:${reason}`, `stop:${reason}`, `log:STOP the account was sent and the VPN did not come up; no login until ${o.pauseFile} is removed`]);
+    }
   }
+});
+
+test("an unreachable link probe before submission does not spend the failure budget or stop", async () => {
+  const o = options();
+  const s = { fails: o.maxFails - 1 };
+  const r = deps("DOWN", ["ERR no login form", "ERR no login form"], {
+    link: async () => ({ up: false, unreachable: true }),
+  });
+  expect(await keepTick(o, s, r.d, MON_10_KST)).toBe(o.intervalMs);
+  expect(s.fails).toBe(o.maxFails - 1);
+  expect(r.calls).toContain("log:PC_UNREACHABLE");
+  expect(r.calls.some((call) => /GIVEUP|^stop:|^restart/.test(call))).toBe(false);
 });
 
 test("a down VPN first uses existing Edge and a verified direct login skips both restarts", async () => {
@@ -279,7 +286,8 @@ test("three failed rounds in a row rest 15 minutes and start counting again; a l
     const r = deps("DOWN", [...pair]);
     waits.push(await keepTick(o, s, r.d, MON_10_KST));
     expect(r.calls.filter((c) => c.startsWith("login:"))).toEqual(pair.map((result) => `login:${result}`));
-    expect(r.calls).toContain("restart");
+    expect(r.calls).toContain("agents");
+    expect(r.calls).not.toContain("restart");
     expect(r.calls).not.toContain("restartEdge");
     logs.push(...r.calls.filter((c) => c.startsWith("log:RELOGIN ") || c.startsWith("log:GIVEUP")));
   }
@@ -342,47 +350,6 @@ test("a pause raised during the direct attempt prevents fallback", async () => {
   await keepTick(options(), { fails: 0 }, r.d, MON_10_KST);
   expect(r.calls).toContain("log:RELOGIN_DIRECT FAIL");
   expect(r.calls).not.toContain("restart");
-});
-
-test("preempt stays off by default and never runs for an untracked up tunnel", async () => {
-  const now = new Date("2026-11-02T01:26:00Z");
-  const r = deps("UP", ["OK"]);
-  await keepTick(options(), { fails: 0, lastReloginAt: MON_10_KST.getTime() }, r.d, now);
-  await keepTick(options({ preemptMinutes: 25 }), { fails: 0 }, r.d, now);
-  expect(r.calls).toEqual(["state", "state"]);
-});
-
-test("a preempt attempt runs once per session when due, only inside the unpaused weekday window", async () => {
-  const o = options({ preemptMinutes: 25, days: [1, 6] });
-  const s = { fails: 0, lastReloginAt: MON_10_KST.getTime() };
-  const r = deps(["DOWN", "UP"], ["no login page"]);
-  await keepTick(o, s, deps("UP", [], { paused: async () => true }).d, new Date("2026-11-02T01:25:00Z"));
-  const early = deps("UP", []);
-  await keepTick(o, s, early.d, new Date("2026-11-02T01:24:59Z"));
-  expect(early.calls).toEqual(["state"]);
-  const outside = deps("UP", []);
-  await keepTick(o, s, outside.d, new Date("2026-11-02T11:00:00Z")); // after hours
-  await keepTick(o, s, outside.d, new Date("2026-11-07T01:00:00Z")); // configured Saturday
-  expect(outside.calls).toEqual(["state"]);
-
-  // The old tunnel still reports UP but there is no new Completed line for the attempted refresh.
-  const refresh = { ...r.d, state: async () => "UP" as const };
-  await keepTick(o, s, refresh, new Date("2026-11-02T01:25:00Z"));
-  await keepTick(o, s, refresh, new Date("2026-11-02T01:26:00Z"));
-  expect(r.calls).toEqual(["log:RELOGIN_PREEMPT", "existing-edge", "login:no login page", "log:RELOGIN_DIRECT FAIL", "link", "log:RELOGIN no login page"]);
-  expect(s.fails).toBe(1);
-});
-
-test("a verified preempt starts the timer over from the new RELOGIN OK", async () => {
-  const o = options({ preemptMinutes: 25 });
-  const s = { fails: 0, lastReloginAt: MON_10_KST.getTime() };
-  const verifiedAt = new Date("2026-11-02T01:25:40Z").getTime();
-  const r = deps("UP", ["OK", "OK"], { now: () => verifiedAt });
-  for (const time of ["01:25:00", "01:50:00", "01:50:40"]) {
-    await keepTick(o, s, r.d, new Date(`2026-11-02T${time}Z`));
-  }
-  expect(r.calls.filter((c) => c === "log:RELOGIN_PREEMPT")).toHaveLength(2);
-  expect(r.calls.filter((c) => c === "log:RELOGIN_DIRECT OK")).toHaveLength(2);
 });
 
 // A scripted Secuway portal behind a fake CDP: frames move on after the login and the OTP send buttons are clicked.
