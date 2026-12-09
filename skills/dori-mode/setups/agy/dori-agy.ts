@@ -61,8 +61,8 @@ const WEIGHTS = ["light", "normal", "heavy"] as const;
 type Weight = (typeof WEIGHTS)[number];
 const TASKS = {
   polish: { light: [HYDROGEN, SONNET], normal: [NEON, SONNET], heavy: [NEON, SONNET] },
-  review: { light: [NEON, SONNET], normal: [NEON, SONNET], heavy: [NEON, SONNET] },
-  summarize: { light: [NEON, SONNET], normal: [NEON, SONNET], heavy: [NEON, SONNET] },
+  review: { light: [HYDROGEN, SONNET], normal: [NEON, SONNET], heavy: [NEON, SONNET] },
+  summarize: { light: [HYDROGEN, SONNET], normal: [NEON, SONNET], heavy: [NEON, SONNET] },
   translate: { light: [HYDROGEN, SONNET], normal: [NEON, SONNET], heavy: [NEON, SONNET] },
   research: { light: [HYDROGEN, SONNET], normal: [NEON, SONNET], heavy: [NEON, SONNET] },
   design: { light: [NEON, SONNET], normal: [NEON_XHIGH, SONNET], heavy: [CARBON, NEON_XHIGH, SONNET] },
@@ -73,7 +73,7 @@ type Task = keyof typeof TASKS;
 const LIGHT_MAX = 600;
 // a Carbon call took about five points of the shared Gemini five-hour quota where Neon took one, so it goes out only while
 // at least this much of that quota is left; under it, or when agy usage does not read, the job goes to the next candidate
-const CARBON_FLOOR = Number(env["DORI_AGY_CARBON_FLOOR"] ?? 40);
+const CARBON_FLOOR = Number(env["DORI_AGY_CARBON_FLOOR"] || 40);
 
 const USAGE = `usage: dori-agy -f <prompt file> --data public|personal|company [--task ${Object.keys(TASKS).join("|")}] [--weight ${WEIGHTS.join("|")}] [--model <slug>] [--conversation <id>] [--timeout <s>] [--raw]`;
 const opts = (() => {
@@ -88,6 +88,7 @@ if (!DATA.includes(opts.data as (typeof DATA)[number])) fail(EXIT.usage, `DORI_A
 if (opts.task !== undefined && !Object.hasOwn(TASKS, opts.task)) fail(EXIT.usage, `DORI_AGY_USAGE --task must be one of ${Object.keys(TASKS).join("|")}\n${USAGE}`);
 if (opts.weight !== undefined && !WEIGHTS.includes(opts.weight as Weight)) fail(EXIT.usage, `DORI_AGY_USAGE --weight must be one of ${WEIGHTS.join("|")}\n${USAGE}`);
 if (opts.weight !== undefined && opts.task === undefined) fail(EXIT.usage, `DORI_AGY_USAGE --weight needs --task\n${USAGE}`);
+if (!(CARBON_FLOOR >= 0 && CARBON_FLOOR <= 100)) fail(EXIT.usage, `DORI_AGY_USAGE DORI_AGY_CARBON_FLOOR must be a percentage from 0 to 100, not ${env["DORI_AGY_CARBON_FLOOR"]}`);
 const BIN = findAgy() ?? fail(EXIT.missing, `DORI_AGY_NOT_INSTALLED no agy here (${env["DORI_AGY_BIN"] ? `DORI_AGY_BIN=${env["DORI_AGY_BIN"]} does not exist` : "not in ~/.local/bin nor on PATH"}): nothing was sent. To connect Antigravity, install it (curl -fsSL https://antigravity.google/cli | bash), log in once with AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy, as skills/dori-mode/setups/agy/README.md says; otherwise go on without agy`);
 mkdirSync(STATE, { recursive: true, mode: 0o700 });
 mkdirSync(ACCOUNT, { recursive: true, mode: 0o700 });
@@ -191,8 +192,11 @@ if (rules.length) fail(EXIT.context, `DORI_AGY_CONTEXT ${rules.join(" ")}: agy w
 const GROUPS = ["Gemini Models", "Claude and GPT models"];
 const groupsOf = (model: string | undefined): string[] => (model ? [/claude|gpt/i.test(model) ? GROUPS[1]! : GROUPS[0]!] : GROUPS);
 const readStopped = (): string[] => (existsSync(QUOTA_STOP) ? (/^groups=(.*)$/m.exec(readFileSync(QUOTA_STOP, "utf8"))?.[1]?.split("|").filter(Boolean) ?? GROUPS) : []);
-// agy usage (not a model call): whether it answered, and its rows of group, limit, percent left and reset time
-const readUsage = (): { answered: boolean; rows: string[][] } => {
+// agy usage (not a model call), asked at most once per call: whether it answered, and its rows of group, limit, percent
+// left and reset time
+let usageCache: { answered: boolean; rows: string[][] } | undefined;
+const readUsage = (): { answered: boolean; rows: string[][] } => (usageCache ??= askUsage());
+const askUsage = (): { answered: boolean; rows: string[][] } => {
   const u = Bun.spawnSync([BIN, "usage", "--json"], { cwd, env: childEnv, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
   try {
     const usage = JSON.parse(u.stdout.toString()) as { status?: string; response?: string };

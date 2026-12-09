@@ -19,12 +19,19 @@ const sentModel = (): string => {
 };
 
 test("--task sends the table's first choice to agy and names it in the status line and the record", async () => {
-  const r = await finish(run(fake(), [...ask(), "--task", "summarize"]));
+  const r = await finish(run(fake(), [...ask(), "--task", "summarize", "--weight", "normal"]));
   expect(r.code).toBe(0);
   expect(sentModel()).toBe("gemini-4-neon-high");
   expect(r.err).toContain("model=gemini-4-neon-high");
   const rec = JSON.parse(readFileSync(join(t.state, "calls.jsonl"), "utf8").trim());
-  expect([rec.task, rec.model]).toEqual(["summarize", "gemini-4-neon-high"]);
+  expect([rec.task, rec.weight, rec.model]).toEqual(["summarize", "normal", "gemini-4-neon-high"]);
+});
+
+test("a short prompt of every document job goes to Hydrogen", async () => {
+  for (const task of ["polish", "review", "summarize", "translate", "research"]) {
+    expect((await finish(run(fake(), [...ask(), "--task", task]))).code).toBe(0);
+    expect(sentModel()).toBe("gemini-4-hydrogen-high");
+  }
 });
 
 test("--model wins over --task; with neither, agy gets no --model as before", async () => {
@@ -94,6 +101,20 @@ test("Carbon goes out only while the Gemini five-hour quota is over the floor; o
   expect(sentModel()).toBe("gemini-4-carbon-high");
   expect((await finish(run(fake({ geminiFiveLeft: "10%" }), heavy, { DORI_AGY_CARBON_FLOOR: "5" }))).code).toBe(0);
   expect(sentModel()).toBe("gemini-4-carbon-high");
+  const bad = await finish(run(fake(), heavy, { DORI_AGY_CARBON_FLOOR: "abc" }));
+  expect(bad.code).toBe(2);
+  expect(bad.err).toContain("DORI_AGY_CARBON_FLOOR must be a percentage from 0 to 100");
+  expect(calls()).toBe(4);
+});
+
+test("a heavy call that lifts a Gemini stop asks agy usage once for both the stop and the Carbon floor", async () => {
+  expect((await finish(run(fake({ mode: "quota" }), [...ask(), "--task", "polish"]))).code).toBe(8);
+  expect(sentModel()).toBe("gemini-4-hydrogen-high");
+  const asked = (): number => readdirSync(t.fakeDir).filter((f) => f.startsWith("usage.")).length;
+  const before = asked();
+  expect((await finish(run(fake({ geminiLeft: "50%" }), [...ask(), "--task", "design", "--weight", "heavy"]))).code).toBe(0);
+  expect(sentModel()).toBe("gemini-4-carbon-high");
+  expect(asked() - before).toBe(1);
 });
 
 test("a stopped Gemini group sends a heavy job past Carbon and Neon xhigh to Sonnet", async () => {

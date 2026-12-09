@@ -92,7 +92,8 @@ dori-agy -f <prompt file> --data public|personal|company [--task polish|review|s
   (`weight=... model=...`, `model=default` when none), and `calls.jsonl` records `task`, `weight` and `model`.
 
 - The prompt comes from a file and goes to agy on stdin, never on the command line or in a log. The answer is on
-  stdout, one status line (`DORI_AGY_OK conversation=... seconds=... tokens=... model=...`) on stderr.
+  stdout; the last line on stderr is the status line (`DORI_AGY_OK conversation=... seconds=... tokens=... weight=... model=...`),
+  after one `DORI_AGY_QUOTA ...` or `DORI_AGY_SKIP ...` line for each candidate of the table that was passed over.
 - agy runs with a home of its own, `~/.gemini/dori-agy/home` (beside your login file), so it never reads your agy settings, rules, skills, custom agents,
   hooks, plugins or MCP servers in `~/.gemini` (saved settings would outrank plan mode, and rules and skill descriptions
   would go into every prompt). That home holds only a link to your login file
