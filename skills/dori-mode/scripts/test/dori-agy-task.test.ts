@@ -130,7 +130,10 @@ test("a stopped Gemini group sends a heavy job past Carbon and Neon xhigh to Son
   const r = await finish(run(fake({ geminiLeft: "0%" }), heavy));
   expect(r.code).toBe(0);
   expect(sentModel()).toBe("claude-sonnet-5-5-high");
-  expect(r.err.match(/DORI_AGY_QUOTA/g)).toHaveLength(2);
+  // DORI_AGY_QUOTA is only ever the tag of a refused call; the passed-over candidates are skips
+  expect(r.err).not.toContain("DORI_AGY_QUOTA");
+  expect(r.err).toContain("DORI_AGY_SKIP gemini-4-carbon-high: its quota group is stopped");
+  expect(r.err).toContain("DORI_AGY_SKIP gemini-4-neon-xhigh: its quota group is stopped");
 });
 
 test("a quota answer is not retried; the next --task call goes to the second choice while the first one's group stays used up", async () => {

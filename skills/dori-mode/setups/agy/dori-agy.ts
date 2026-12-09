@@ -249,7 +249,8 @@ const model = candidates.find((c) => {
   return !block;
 });
 if (blocks.length === candidates.length) fail(EXIT.quota, blocks.join("\n"));
-for (const b of blocks) console.error(b);
+// DORI_AGY_QUOTA stays the tag of a refused call (exit 8); a candidate passed over on the way to one that goes is a skip
+for (const [i, b] of blocks.entries()) console.error(b.startsWith("DORI_AGY_SKIP") ? b : `DORI_AGY_SKIP ${candidates[i]}: its quota group is stopped and agy usage still shows it used up`);
 
 const argv = [BIN, "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan", "--sandbox",
   ...(opts.conversation ? ["--conversation", opts.conversation] : []), ...(model ? ["--model", model] : [])];

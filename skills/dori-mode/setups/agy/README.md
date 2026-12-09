@@ -94,7 +94,8 @@ dori-agy -f <prompt file> --data public|personal|company [--task polish|review|s
 
 - The prompt comes from a file and goes to agy on stdin, never on the command line or in a log. The answer is on
   stdout; the last line on stderr is the status line (`DORI_AGY_OK conversation=... seconds=... tokens=... weight=... model=...`),
-  after one `DORI_AGY_QUOTA ...` or `DORI_AGY_SKIP ...` line for each candidate of the table that was passed over.
+  after one `DORI_AGY_SKIP ...` line for each candidate of the table that was passed over (`DORI_AGY_QUOTA` only ever
+  comes with exit 8).
 - agy runs with a home of its own, `~/.gemini/dori-agy/home` (beside your login file), so it never reads your agy settings, rules, skills, custom agents,
   hooks, plugins or MCP servers in `~/.gemini` (saved settings would outrank plan mode, and rules and skill descriptions
   would go into every prompt). That home holds only a link to your login file
@@ -140,7 +141,8 @@ mobile number is refused, also when it is reached through a link or a relative p
 `light` and anything longer `normal`; `heavy` is only ever asked for. The call goes to the first candidate of its cell
 whose quota group is not stopped (a quota answer itself is never retried: the call that got it ends with exit 8, and the
 next call moves on). Carbon also goes out only while `agy usage` shows at least 40% of the Gemini five-hour quota left
-(`DORI_AGY_CARBON_FLOOR`); otherwise the call says `DORI_AGY_SKIP ...` on stderr and takes the next candidate. Every cell
+(`DORI_AGY_CARBON_FLOOR`; the weekly quota is not checked); otherwise the call says `DORI_AGY_SKIP ...` on stderr and
+takes the next candidate. Every cell
 ends with Sonnet, from the other quota group on purpose: Neon, Hydrogen and Carbon share one Gemini quota, so a used-up
 Gemini quota stops all three.
 
