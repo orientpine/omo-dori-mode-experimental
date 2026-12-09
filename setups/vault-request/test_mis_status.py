@@ -190,11 +190,12 @@ class MisStatus(unittest.TestCase):
 
     def test_state_dir_as_the_keeper_line_makes_it_installs_and_a_looser_one_is_refused_unrepaired(self):
         """ori0a83 (2026-12-10): the vault-keeper line makes state/vpn-keep 0750, and dori-vault's
-        group is gid 981, not its uid 994. Owned by the vault uid, no group-write, no other access,
-        group read only for the vault's own group: anything else is refused and left as it is."""
+        group is gid 981, not its uid 994. Owned by the vault uid with mode 0700, or 0750 with the
+        vault's own group: anything else (special bits included) is refused and left as it is."""
         uid = os.geteuid()
         for mode, own_group, ok in ((0o750, True, True), (0o700, False, True), (0o700, True, True), (0o750, False, False),
-                                    (0o770, True, False), (0o754, True, False), (0o751, True, False), (0o755, True, False)):
+                                    (0o770, True, False), (0o754, True, False), (0o751, True, False), (0o755, True, False),
+                                    (0o2750, True, False), (0o1700, True, False), (0o2700, False, False), (0o740, True, False)):
             with self.subTest(mode=oct(mode), own_group=own_group), tempfile.TemporaryDirectory() as temp:
                 s = scratch(temp)
                 s.state.chmod(mode)
@@ -207,7 +208,7 @@ class MisStatus(unittest.TestCase):
                         self.assertIn("portal.mis.status", json.loads(s.cfg.read_text())["requests"])
                     else:
                         with self.assertRaisesRegex(
-                                ValueError, "^vault state dir must be owned by dori-vault with no group-write or other access$"):
+                                ValueError, "^vault state dir must be owned by dori-vault with mode 0700, or 0750 with dori-vault's own group$"):
                             INSTALL["apply"](s.root, s.stage, uid, uid)
                         self.assert_untouched(s)
                         self.assertFalse((s.stage / "before-mis-status").exists())
@@ -227,17 +228,37 @@ class MisStatus(unittest.TestCase):
             later = {"kakao.discord_card": {"kind": "card"}}
             conf["requests"].update(later)
             conf["kakao"] = {"rooms": 2}
-            for portal in ({"portal.iris.lookup": {"kind": "read"}}, {"portal.company.lookup": {"kind": "read"}}):
-                s.cfg.write_text(json.dumps({**conf, "requests": {**conf["requests"], **portal}}))
+            remove = INSTALL["remove"]
+            snapshot = s.stage / "before-mis-status/keep.ts"
+
+            def refused(why, cfg):
+                s.cfg.write_text(json.dumps(cfg))
                 before = s.cfg.read_bytes()
-                with self.assertRaisesRegex(ValueError, "^portal reads v3 is still registered: run its rollback first$"):
-                    INSTALL["remove"](s.root, s.stage, uid)
+                with patch.dict(remove.__globals__, OLD_KEEP=hashlib.sha256(s.old).hexdigest()), \
+                        self.assertRaisesRegex(ValueError, why):
+                    remove(s.root, s.stage, uid)
                 self.assertEqual(s.cfg.read_bytes(), before)
                 self.assertEqual((s.keep / "keep.ts").read_bytes(), (SRC / "keep.ts").read_bytes())
-                self.assertTrue((s.lib / "mis-owner-read").exists())
+                self.assertTrue((s.lib / "mis-owner-read").exists() and (s.keep / "mis-status.ts").exists())
+
+            for portal in ({"portal.iris.lookup": {"kind": "read"}}, {"portal.company.lookup": {"kind": "read"}}):
+                refused("^portal reads v3 is still registered: run its rollback first$",
+                        {**conf, "requests": {**conf["requests"], **portal}})
+            refused("^dori-vault.json must hold a requests object$", {**conf, "requests": []})
+            # a keeper change after MIS v2.1 is never reverted, and only the #605 snapshot is restored
+            installed = (s.keep / "keep.ts").read_bytes()
+            (s.keep / "keep.ts").write_bytes(installed + b"// later keeper")
+            with self.assertRaisesRegex(ValueError, "^installed keep.ts must be MIS v2.1's: a later change is not rolled back$"):
+                with patch.dict(remove.__globals__, OLD_KEEP=hashlib.sha256(s.old).hexdigest()):
+                    remove(s.root, s.stage, uid)
+            (s.keep / "keep.ts").write_bytes(installed)
+            snapshot.write_bytes(s.old + b" ")
+            refused("^the stage's keep.ts snapshot must be the #605 keeper$", conf)
+            snapshot.write_bytes(s.old)
             s.cfg.write_text(json.dumps(conf))
             s.cfg.chmod(0o640)
-            INSTALL["remove"](s.root, s.stage, uid)
+            with patch.dict(remove.__globals__, OLD_KEEP=hashlib.sha256(s.old).hexdigest()):
+                remove(s.root, s.stage, uid)
             self.assertEqual(json.loads(s.cfg.read_text()), {**s.existing, "kakao": {"rooms": 2},
                                                              "requests": {**s.existing["requests"], **later}})
             self.assertEqual(s.cfg.stat().st_mode & 0o777, 0o640)
@@ -252,7 +273,8 @@ class MisStatus(unittest.TestCase):
             unit = FakeUnit("RELOGIN OK connected after 1 agent restart", [True])
             with self.assertRaises(INSTALL["Stopped"]) as stop:
                 self.run_transaction(s, unit)
-            self.assertEqual(str(stop.exception), "apply: vault state dir must be owned by dori-vault with no group-write or other access")
+            self.assertEqual(str(stop.exception),
+                             "apply: vault state dir must be owned by dori-vault with mode 0700, or 0750 with dori-vault's own group")
             self.assertEqual(stop.exception.step, "apply")
             self.assertFalse((s.state / "pause").exists())
             self.assertEqual(unit.restarted(), 0)

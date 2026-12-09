@@ -161,9 +161,9 @@ sudo bash -c 'set -e; c=<merged commit>; g="git -c safe.directory=* -C /home/ori
 What it checks and does, in order:
 
 1. Root, a fresh 0700 stage under `/root`, vault UID 994 with home 0700, its keeper
-   state dir `state/vpn-keep` owned by the vault uid with no group-write and no other
-   access (0700, or 0750 as the vault-keeper line makes it; group read only for the vault
-   user's own group, which is not gid 994 on ori0a83), never chmodded or repaired, and the
+   state dir `state/vpn-keep` owned by the vault uid with mode 0700, or 0750 (as the
+   vault-keeper line makes it) with the vault user's own group, which is not gid 994 on
+   ori0a83; no special bits; never chmodded or repaired; and the
    staged payloads against the SHA-256 pins embedded in the installer (all before any
    change). Order: the combined owner line of 2026-12-09 runs **first** and re-pins the
    keeper to #605 (merge d0be5c89); this installer never does that jump itself. It
@@ -234,7 +234,9 @@ owner's specified external-activity application in private; do not paste the rea
 ID/result into the PR.
 
 Rollback (keeper drained the same way, `remove()`): refuses while portal reads v3's
-lookups are registered (roll portal v3 back first); removes only `portal.mis.status` from
+lookups are registered (roll portal v3 back first), when an installed file is no longer
+this release's (a later keeper change is never reverted) or the stage snapshot is not the
+#605 `keep.ts`, all before its first write; removes only `portal.mis.status` from
 the config as it is now, so every key another line added after the install stays;
 restores `before-mis-status/keep.ts`, removes `vault-edge.ts`, `mis-status.ts` and
 `mis-owner-read`, restarts the unit; delete `/etc/dori-vault/mis-status.json` if the

@@ -151,6 +151,15 @@ def staged(stage, uid):
     return data, spec
 
 
+def root_dirs(root, uid, files, cfg):
+    for d in (cfg.parent, *[p.parent for p in files.values()]):
+        while d != root:
+            st = d.lstat()
+            need(stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o022,
+                 "every directory above the installed files must be root-owned, not group- or other-writable")
+            d = d.parent
+
+
 def apply(root, stage, uid, vault_uid=VAULT_UID):
     # Require rather than repair vault-owned storage as root; never follow a
     # symlink into a different state directory or chmod an existing directory.
@@ -161,21 +170,17 @@ def apply(root, stage, uid, vault_uid=VAULT_UID):
     st = (home / "state").lstat()
     need(stat.S_ISDIR(st.st_mode) and st.st_uid in (uid, vault_uid) and not st.st_mode & 0o022,
          "vault state parent must be a directory owned by root or dori-vault, not group- or other-writable")
-    # The keeper's state dir as the vault-keeper line makes it (install -d -m 0750) or tighter:
-    # only the vault uid writes, nobody else gets in, and group read only for dori-vault's own
-    # group (its gid is not its uid on every host).
+    # The keeper's state dir as the vault-keeper line makes it (install -d -m 0750) or 0700: only
+    # the vault uid writes, nobody else gets in, no special bits, and group read only for
+    # dori-vault's own group (its gid is not its uid on every host).
     st = (root / STATE).lstat()
-    need(stat.S_ISDIR(st.st_mode) and st.st_uid == vault_uid and not st.st_mode & 0o027
-         and (not st.st_mode & 0o070 or st.st_gid == pwd.getpwuid(vault_uid).pw_gid),
-         "vault state dir must be owned by dori-vault with no group-write or other access")
+    mode = stat.S_IMODE(st.st_mode)
+    need(stat.S_ISDIR(st.st_mode) and st.st_uid == vault_uid
+         and (mode == 0o700 or mode == 0o750 and st.st_gid == pwd.getpwuid(vault_uid).pw_gid),
+         "vault state dir must be owned by dori-vault with mode 0700, or 0750 with dori-vault's own group")
     files = paths(root)
     cfg = root / CFG
-    for d in (cfg.parent, *[p.parent for p in files.values()]):
-        while d != root:
-            st = d.lstat()
-            need(stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o022,
-                 "every directory above the installed files must be root-owned, not group- or other-writable")
-            d = d.parent
+    root_dirs(root, uid, files, cfg)
     keeper_pinned(root, uid)
     need(digest(regular(root / LIB / "check-card-discord", uid)) == BASE_CHECKER, "check-card-discord must be the pinned card checker")
     original = regular(cfg, uid)
@@ -207,20 +212,27 @@ PORTAL_V3 = ("portal.iris.lookup", "portal.company.lookup")
 def without_mis(conf):
     """The request config as it is now minus portal.mis.status: every key another line added
     since the install stays. Refused while portal v3's lookups, which need MIS v2.1, remain."""
+    need(isinstance(conf.get("requests"), dict), "dori-vault.json must hold a requests object")
     need(not set(PORTAL_V3) & set(conf["requests"]), "portal reads v3 is still registered: run its rollback first")
     return {**conf, "requests": {k: v for k, v in conf["requests"].items() if k != "portal.mis.status"}}
 
 
 def remove(root, stage, uid):
-    """The rollback: take out only what this release added. The request goes first (as apply
-    publishes it last), then keep.ts returns to the stage snapshot and the helpers go. undo()
-    stays the in-run restore of the snapshot taken moments before in the same run."""
-    cfg = root / CFG
+    """The rollback: take out only what this release added, everything checked before the first
+    write. The installed files must still be this release's (a later keeper change is never
+    reverted) and the stage snapshot the #605 keep.ts. The request goes first (as apply publishes
+    it last), then keep.ts returns to the snapshot and the helpers go. undo() stays the in-run
+    restore of the snapshot taken moments before in the same run."""
+    files, cfg = paths(root), root / CFG
+    root_dirs(root, uid, files, cfg)
+    for n, p in files.items():
+        need(digest(regular(p, uid)) == PINS[n], f"installed {n} must be MIS v2.1's: a later change is not rolled back")
+    old = regular(stage / "before-mis-status/keep.ts", uid)
+    need(digest(old) == OLD_KEEP, "the stage's keep.ts snapshot must be the #605 keeper")
     conf = without_mis(json.loads(regular(cfg, uid)))
     st = cfg.stat()
     replace(cfg, (json.dumps(conf, indent=2) + "\n").encode(), stat.S_IMODE(st.st_mode), st.st_gid)
-    files = paths(root)
-    replace(files["keep.ts"], (stage / "before-mis-status/keep.ts").read_bytes(), 0o644)
+    replace(files["keep.ts"], old, 0o644)
     for n in FILES[:-1]:
         files[n].unlink(missing_ok=True)
 
