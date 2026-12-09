@@ -22,9 +22,9 @@ const EDGES = [
 // that many checks (loading); the MOTP choice reads PUSH again right before the login button (reset); the portal
 // answers the account on login.jsp, as for a wrong password (noCert); the tunnel never comes up (noTunnel); login.jsp
 // has no login button (noButton).
-type PcPage = { ready?: boolean; loading?: number; reset?: boolean; noCert?: boolean; noTunnel?: boolean; noButton?: boolean };
+type PcPage = { ready?: boolean; loading?: number; reset?: boolean; noCert?: boolean; noTunnel?: boolean; noButton?: boolean; unreachableLink?: boolean; credsExit?: number; motpMissing?: boolean; pageException?: boolean; prepExit?: number };
 const fakePc = (edgeRestartHelps: boolean, endsAtBookmark = true, page: PcPage = {}) => {
-  const pc = { stuck: !page.ready, stage: "login", focused: "", value: {} as Record<string, number>, agentRestarts: 0, edgeRestarts: [] as string[], loading: page.loading ?? 0, steps: [] as string[], links: 0 };
+  const pc = { stuck: !page.ready, stage: "login", focused: "", value: {} as Record<string, number>, agentRestarts: 0, edgeRestarts: [] as string[], loading: page.loading ?? 0, steps: [] as string[], links: 0, taskCalls: 0 };
   const up = () => pc.stage === "done" && !page.noTunnel; // sslvpn.log has a Completed start
   const url = () => `https://vpn.example.com/${pc.stuck ? "activexloading" : pc.stage === "login" ? "login" : pc.stage === "cert" ? "flag3_cert" : endsAtBookmark ? "bookmark" : "main"}.jsp`;
   const val = (value: unknown) => ({ result: { type: typeof value, value } });
@@ -36,7 +36,7 @@ const fakePc = (edgeRestartHelps: boolean, endsAtBookmark = true, page: PcPage =
     if (method !== "Runtime.evaluate") return {};
     const x = String(params["expression"]);
     const name = /\[name=(\w+)\]/.exec(x)?.[1] ?? "";
-    if (x.includes("readyState")) { pc.steps.push("ready?"); return val(pc.loading-- > 0 ? "interactive" : "ready"); }
+    if (x.includes("readyState")) { pc.steps.push("ready?"); return page.pageException ? { exceptionDetails: { text: "fake page echo must stay private" } } : val(pc.loading-- > 0 ? "interactive" : "ready"); }
     if (x.includes("vxs") && x.includes("e.click()")) { pc.steps.push("MOTP"); return val(true); }
     if (x.includes("vxs")) return val(!page.reset); // the choice read again right before the login button
     if (x.startsWith("!!")) return val(true);
@@ -63,8 +63,12 @@ const fakePc = (edgeRestartHelps: boolean, endsAtBookmark = true, page: PcPage =
     },
   });
   const runner = async (argv: readonly string[]) => {
-    if (argv[0] !== "ssh") { pc.steps.push("creds"); return { code: 0, out: "the-id\nthe-pw\n", err: "" }; } // credsCommand
+    if (argv[0] !== "ssh") { pc.steps.push("creds"); return { code: page.credsExit ?? 0, out: "the-id\nthe-pw\n", err: "" }; } // credsCommand
     const ps = Buffer.from(argv.at(-1) ?? "", "base64").toString("utf16le");
+    if (ps.includes("Start-ScheduledTask")) {
+      pc.taskCalls++;
+      if (page.prepExit) return { code: page.prepExit, out: "", err: "fake Windows SSH detail" };
+    }
     if (ps.includes("Stop-Process -Name SecuwayUPort")) pc.agentRestarts++;
     if (ps.includes("Win32_Process")) return { code: 0, out: EDGES, err: "" };
     if (ps.includes("Stop-Process -Id")) {
@@ -72,7 +76,11 @@ const fakePc = (edgeRestartHelps: boolean, endsAtBookmark = true, page: PcPage =
       if (edgeRestartHelps) pc.stuck = false;
     }
     // sslvpn.log as the PC writes it: local time (KST, offset 540 min); the round began at 08:41:00 KST
-    if (ps.startsWith("$q=")) { pc.links++; return { code: 0, out: `C|${up() ? "2026-11-09 08:41:20 Initialization Sequence Completed" : "2026-11-09 08:37:00 SIGTERM[soft]"}\r\n540\r\nT|True\r\n`, err: "" }; }
+    if (ps.startsWith("$q=")) {
+      pc.links++;
+      if (page.unreachableLink) return { code: 255, out: "", err: "fake SSH disconnect" };
+      return { code: 0, out: `C|${up() ? "2026-11-09 08:41:20 Initialization Sequence Completed" : "2026-11-09 08:37:00 SIGTERM[soft]"}\r\n540\r\nT|True\r\n`, err: "" };
+    }
     if (ps.startsWith("$p=")) return { code: 0, out: up() ? "L|Mon Nov 09 08:40:00 2026 Initialization Sequence Completed\r\n1" : "L|Mon Nov 09 08:37:00 2026 SIGTERM[soft]\r\n0", err: "" };
     return { code: 0, out: "", err: "" };
   };
@@ -88,7 +96,7 @@ const tick = async (edgeRestartHelps: boolean, endsAtBookmark = true, page: PcPa
   const { pc, edge, runner } = fakePc(edgeRestartHelps, endsAtBookmark, page);
   const dir = mkdtempSync(join(tmpdir(), "vpn-keep-edge-"));
   const motp = join(dir, "motp.json");
-  writeFileSync(motp, JSON.stringify({ secret: "00112233" }));
+  writeFileSync(motp, JSON.stringify(page.motpMissing ? {} : { secret: "00112233" }));
   const pauseFile = join(dir, "pause"); // never the host's own /tmp/moodori-vpn-keep.pause
   if (pauseIsDir) mkdirSync(pauseFile);
   const inbox = join(dir, "state", "discord", "inbox.jsonl"); // never the host's own inbox
@@ -107,25 +115,25 @@ const tick = async (edgeRestartHelps: boolean, endsAtBookmark = true, page: PcPa
   }
   const pause = existsSync(pauseFile) && !pauseIsDir ? readFileSync(pauseFile, "utf8") : null;
   const notices = existsSync(inbox) && !inboxIsDir ? readFileSync(inbox, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
-  return { logs, agentRestarts: pc.agentRestarts, edgeRestarts: pc.edgeRestarts, steps: pc.steps, links: pc.links, pauseFile, pause, notices };
+  return { logs, agentRestarts: pc.agentRestarts, edgeRestarts: pc.edgeRestarts, steps: pc.steps, links: pc.links, taskCalls: pc.taskCalls, pauseFile, pause, notices };
 };
 
 test("a portal tab left on the agent check page after the agent restart gets MooDori's Edge started again, then the login goes on", async () => {
   const r = await tick(true);
   expect({ logs: r.logs, agentRestarts: r.agentRestarts, edgeRestarts: r.edgeRestarts.length }).toEqual({
-    logs: ["DOWN", "AGENT_RESTART", "VPN_EDGE_RESTART", "RELOGIN OK"],
+    logs: ["DOWN", "RELOGIN_DIRECT FAIL", "AGENT_RESTART", "VPN_EDGE_RESTART", "RELOGIN OK"],
     agentRestarts: 1,
     edgeRestarts: 1,
   });
 });
 
 test("a login whose portal never shows bookmark but whose sslvpn.log has a Completed start after the round began is RELOGIN OK", async () => {
-  expect((await tick(true, false)).logs).toEqual(["DOWN", "AGENT_RESTART", "VPN_EDGE_RESTART", "RELOGIN OK connected 2026-11-08T23:41:20.000Z (portal flow: FAIL)"]);
+  expect((await tick(true, false)).logs).toEqual(["DOWN", "RELOGIN_DIRECT FAIL", "AGENT_RESTART", "VPN_EDGE_RESTART", "RELOGIN OK connected 2026-11-08T23:41:20.000Z (portal flow: FAIL)"]);
 });
 
 test("an Edge restart that does not help is tried once per round and the round fails as before", async () => {
   const r = await tick(false);
-  expect({ logs: r.logs, edgeRestarts: r.edgeRestarts.length }).toEqual({ logs: ["DOWN", "AGENT_RESTART", "VPN_EDGE_RESTART", "RELOGIN no login page"], edgeRestarts: 1 });
+  expect({ logs: r.logs, edgeRestarts: r.edgeRestarts.length }).toEqual({ logs: ["DOWN", "RELOGIN_DIRECT FAIL", "AGENT_RESTART", "VPN_EDGE_RESTART", "RELOGIN no login page"], edgeRestarts: 1 });
 });
 
 test("the Edge restart stops only the msedge processes of MooDori's profile, never every Edge of the owner", async () => {
@@ -148,8 +156,9 @@ test("a PowerShell single-quoted string keeps an apostrophe in a task name, stra
 // showed up, before its scripts and its onload (which chooses PUSH) were done, and that error gave up the day.
 test("MOTP is chosen only once login.jsp reads complete, and only then is the account read, typed and sent", async () => {
   const r = await tick(true, true, { ready: true, loading: 3 });
-  expect({ logs: r.logs, steps: r.steps }).toEqual({
-    logs: ["DOWN", "RELOGIN OK"],
+  expect({ logs: r.logs, steps: r.steps, taskCalls: r.taskCalls }).toEqual({
+    logs: ["DOWN", "RELOGIN_DIRECT OK", "RELOGIN OK"],
+    taskCalls: 0,
     steps: ["ready?", "ready?", "ready?", "ready?", "MOTP", "creds", "userid", "userpw", "login", "usersms", "OTP"],
   });
 });
@@ -157,7 +166,7 @@ test("MOTP is chosen only once login.jsp reads complete, and only then is the ac
 test("a login.jsp that never reads complete fails the round before the account is even read, and is no stop", async () => {
   const r = await tick(true, true, { ready: true, loading: Number.POSITIVE_INFINITY });
   expect({ logs: r.logs, checks: r.steps.filter((x) => x === "ready?").length, other: r.steps.filter((x) => x !== "ready?"), pause: r.pause }).toEqual({
-    logs: ["DOWN", "RELOGIN ERR OTP login choice not found or not chosen (login page interactive)"],
+    logs: ["DOWN", "RELOGIN_DIRECT FAIL", "RELOGIN ERR OTP login choice not found or not chosen (login page not ready)"],
     checks: 60, // 30 for the login and 30 for the one more try, 15 s each
     other: [],
     pause: null,
@@ -167,7 +176,7 @@ test("a login.jsp that never reads complete fails the round before the account i
 test("a MOTP choice read as PUSH again right before the login button stops the login before the account is sent", async () => {
   const r = await tick(true, true, { ready: true, reset: true });
   expect({ logs: r.logs, logins: r.steps.filter((x) => x === "login").length, pause: r.pause }).toEqual({
-    logs: ["DOWN", "RELOGIN ERR OTP login choice was set back before the login"],
+    logs: ["DOWN", "RELOGIN_DIRECT FAIL", "RELOGIN ERR OTP login choice was set back before the login"],
     logins: 0,
     pause: null,
   });
@@ -176,10 +185,10 @@ test("a MOTP choice read as PUSH again right before the login button stops the l
 test("a round that sent the account and did not connect is a stop: no second login, the pause file says why, one inbox row tells the lead, no check logs in while it is there", async () => {
   const r = await tick(true, false, { ready: true, noTunnel: true }, 2);
   expect({ logs: r.logs, logins: r.steps.filter((x) => x === "login").length, links: r.links, pause: r.pause, notices: r.notices }).toEqual({
-    logs: ["DOWN", "RELOGIN FAIL ", `STOP the account was sent and the VPN did not come up; no login until ${r.pauseFile} is removed`],
+    logs: ["DOWN", "RELOGIN_DIRECT FAIL", "RELOGIN FAIL", `STOP the account was sent and the VPN did not come up; no login until ${r.pauseFile} is removed`],
     logins: 1,
     links: 6,
-    pause: "1970-01-01T00:00:15.000Z RELOGIN FAIL \n",
+    pause: "1970-01-01T00:00:15.000Z RELOGIN FAIL\n",
     notices: [{
       ts: "1970-01-01T00:00:15.000Z", id: "vpn-keep-stop-1970-01-01T00:00:15.000Z", kind: "vpn-keep-stop", reason: "RELOGIN FAIL", pauseFile: r.pauseFile,
       content: `VPN keep stopped (RELOGIN FAIL): the account was sent and the VPN did not come up; no login until ${r.pauseFile} is removed`,
@@ -190,7 +199,7 @@ test("a round that sent the account and did not connect is a stop: no second log
 test("an account the portal answers on login.jsp (no MOTP page, as for a wrong password) is a stop too, after the 30 s link check", async () => {
   const r = await tick(true, true, { ready: true, noCert: true });
   expect({ logs: r.logs, logins: r.steps.filter((x) => x === "login").length, links: r.links }).toEqual({
-    logs: ["DOWN", "RELOGIN no cert ", `STOP the account was sent and the VPN did not come up; no login until ${r.pauseFile} is removed`],
+    logs: ["DOWN", "RELOGIN_DIRECT FAIL", "RELOGIN no cert", `STOP the account was sent and the VPN did not come up; no login until ${r.pauseFile} is removed`],
     logins: 1,
     links: 6,
   });
@@ -198,12 +207,35 @@ test("an account the portal answers on login.jsp (no MOTP page, as for a wrong p
 
 test("a bookmark page whose tunnel does not come up is a failed round, not a stop: the portal took the account and the code", async () => {
   const r = await tick(true, true, { ready: true, noTunnel: true });
-  expect({ logs: r.logs, pause: r.pause, notices: r.notices }).toEqual({ logs: ["DOWN", "RELOGIN OK portal, VPN still down after 30 s (no Completed start after the last stop)"], pause: null, notices: [] });
+  expect({ logs: r.logs, pause: r.pause, notices: r.notices }).toEqual({ logs: ["DOWN", "RELOGIN_DIRECT FAIL", "RELOGIN OK portal, VPN still down after 30 s (no Completed start after the last stop)"], pause: null, notices: [] });
 });
 
 test("a login.jsp without a login button sends no account: the round is tried again and is no stop", async () => {
   const r = await tick(true, true, { ready: true, noButton: true });
-  expect({ logs: r.logs, creds: r.steps.filter((x) => x === "creds").length, pause: r.pause }).toEqual({ logs: ["DOWN", "RELOGIN ERR login button not found"], creds: 2, pause: null });
+  expect({ logs: r.logs, creds: r.steps.filter((x) => x === "creds").length, pause: r.pause }).toEqual({ logs: ["DOWN", "RELOGIN_DIRECT FAIL", "RELOGIN ERR login button not found"], creds: 2, pause: null });
+});
+
+test("a submitted FAIL with unreachable link writes the pause file and prevents a second submission", async () => {
+  const r = await tick(true, false, { ready: true, noTunnel: true, unreachableLink: true }, 2);
+  expect(r.pause).toBe("1970-01-01T00:00:15.000Z RELOGIN FAIL (PC unreachable during link verification)\n");
+  expect(r.steps.filter((step) => step === "login")).toHaveLength(1);
+  expect(r.links).toBe(1);
+  expect(r.logs.filter((line) => line.startsWith("STOP "))).toHaveLength(1);
+  expect(r.notices.map((notice) => notice.reason)).toEqual(["RELOGIN FAIL"]);
+});
+
+test("keeper-authored diagnostics survive while CDP and page text are not logged", async () => {
+  for (const [page, reason] of [
+    [{ credsExit: 7 }, "credsCommand gave no id and password (exit 7)"],
+    [{ motpMissing: true }, "motpFile has no secret"],
+    [{ pageException: true }, "CDP/page failure"],
+    [{ pageException: true, prepExit: 255 }, "Windows SSH/PowerShell failed (exit 255)"],
+  ] as const) {
+    const r = await tick(true, true, { ready: true, ...page });
+    expect(r.logs.filter((line) => line.startsWith("RELOGIN ERR"))).toEqual([`RELOGIN ERR ${reason}`]);
+    expect(r.logs.join("\n")).not.toContain("fake page echo");
+    expect(r.agentRestarts).toBe(0);
+  }
 });
 
 test("a stop whose pause file cannot be written still tells the lead, says the stop holds only until the keep restarts, and logs in no more", async () => {
