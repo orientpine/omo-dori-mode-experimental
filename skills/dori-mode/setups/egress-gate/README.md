@@ -203,16 +203,11 @@ use the same Discord application. Native cards, typed/modal replies and non-owne
 Both button paths write the private `card-receipts.jsonl` read by `owner_card_answer`; old rows do not need the optional
 `interaction` field. Do not import receipts from intake state.
 
-After the one-lead migration, run gate requests directly as `oriclaw` (UID 1001), not through `node-dori-do`.
-For example, this read asks Gmail for at most one message ID:
-
-```sh
-curl -q --noproxy '*' --fail-with-body -sS -H "X-Dori-Owner-Message: ${CHANNEL_ID:?}/${MESSAGE_ID:?}" 'http://127.0.0.1:3129/gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=1&fields=messages(id)'
-```
-
-The reference is the owner message or verified card's own `channel/message`, not the interaction ID. The Google
-listener supplies credentials. Reads don't require this header; a client UID alone is not owner basis for a write.
-Gmail send stays refused. `clients` admits 1001 alongside 1005; do not copy the 1005 nft **confinement** rule to 1001.
+The one-lead migration sets `owner_proof.pick_clients: [1001]` for this Discord-listener route only.
+UID 1001 is **not** added to `clients`; ordinary Google reads and proxy requests from the intake UID remain denied.
+General lane access would require a separate owner-approved change. Firewall rules are unchanged.
+The gate uses the interaction snowflake's creation time to share a 2.5-second deadline across the observer wait
+and callback. Upstream refusals log the HTTP status, not the callback token or response text.
 
 Every other Discord write carrying a button answer (`-# <button word> ·` beside `→`: a message, an edit, a webhook, a
 callback that posts) is refused `card-answer-forged`, since the node (cytoplasm's owner_origin) reads card text, not

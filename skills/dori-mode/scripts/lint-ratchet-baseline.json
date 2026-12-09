@@ -21,6 +21,9 @@
   "test/done-signals.test.ts": {
     "dori-testing/no-flake-masking": 1
   },
+  "test/egress-gate.test.ts": {
+    "dori-testing/no-flake-masking": 1
+  },
   "test/freshness-heavy.test.ts": {
     "dori-testing/no-flake-masking": 1
   },

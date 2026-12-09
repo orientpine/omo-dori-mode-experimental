@@ -4,7 +4,7 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 077
 base=/var/backups/dori-gate-picks
 case "${1:---dry-run}" in
-  --dry-run) echo 'ROLLBACK: restore gate.py and the exact prior config (including clients); restart gate only; no firewall change.'; exit 0;;
+  --dry-run) echo 'ROLLBACK: restore gate.py and exact prior config (including pick_clients); restart gate only; no firewall change.'; exit 0;;
   --rollback|--locked) ;;
   *) exit 2;;
 esac
