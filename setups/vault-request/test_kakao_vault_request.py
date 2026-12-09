@@ -120,7 +120,8 @@ class InstallerTests(unittest.TestCase):
         self.enterContext(unittest.mock.patch.object(installer, "WATCH_RELEASE_BEFORE", hashlib.sha256(b"// old watch loop\n").hexdigest()))
         self.enterContext(unittest.mock.patch.object(installer, "WATCH_T5Q", hashlib.sha256(b"// t5q watch loop\n").hexdigest()))
         self.rotate = False
-        self.enterContext(unittest.mock.patch.object(installer, "SRC_TREE", installer.tree(new_tree)))
+        (self.stage / installer.TREE_FILE).write_text(installer.tree(new_tree) + "\n")
+        (self.stage / installer.TREE_FILE).chmod(0o644)
         self.reports = True
         (self.root / "etc/dori-kakao/dori.env").write_text("DORI_KAKAO_SELF_ID=secret-self-4242\nDORI_KAKAO_MENTION=짱도리\n")
         (self.root / "etc/dori-kakao/config.json").write_text(json.dumps({"rooms": {"a": "secret-room-9191"}}))
@@ -268,6 +269,18 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse((self.root / installer.WATCH_BACKUP).exists())
         restarts = [argv for argv in self.visudo if argv[:2] == ["/usr/bin/systemctl", "restart"]]
         self.assertEqual(len(restarts), 2)
+
+    def test_the_watcher_tree_must_be_the_one_the_staged_digest_names(self) -> None:
+        self.proof_socket()
+        for text, refusal in (("0" * 64 + "\n", "is not the one dori-mode-src.tree names"), ("not a digest\n", "holds no tree digest")):
+            with self.subTest(refusal):
+                (self.stage / installer.TREE_FILE).write_text(text)
+                (self.stage / installer.TREE_FILE).chmod(0o644)
+                with self.assertRaisesRegex(installer.Stop, refusal):
+                    installer.redeploy_watcher(self.root, self.ids, self.stage, self.run_fake, self.lines.append)
+                self.assertEqual((self.root / installer.WATCH_SRC / "setups/discord-aoe/kakao-proof.ts").read_text(),
+                                 "// old watcher\n")
+                self.assertFalse([a for a in self.visudo if a[:2] == ["/usr/bin/systemctl", "restart"]])
 
     def test_rollback_removes_the_pieces_and_puts_back_wrapper_and_watcher(self) -> None:
         self.proof_socket()

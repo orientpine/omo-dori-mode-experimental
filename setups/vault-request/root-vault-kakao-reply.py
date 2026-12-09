@@ -83,8 +83,10 @@ PINS = {
     # The wrapper the host runs now; the rollback puts exactly these bytes back.
     "vault-request.before": "2400a2c398905902d1dfcab1fb4e96ab68c1c3423594c0cf5d6d1c620fb7bd91",
 }
-# Digest of the watcher tree (skills/dori-mode of this release) as tree() computes it.
-SRC_TREE = "ac41ac0b2d361eff8dd2a61982c0b936d1f2c44623896e8798de66343c5853b4"
+# The watcher tree's digest (skills/dori-mode of the release, as tree() computes it) is a stage member the owner line
+# checks by sha256 with the rest, not a constant here: a pin committed with this file would name the PR's own tree and
+# go stale once a squash merge lands it on a main that moved.
+TREE_FILE = "dori-mode-src.tree"
 WATCH_SRC = Path("opt/dori-kakao/src")
 WATCH_NEW = Path("opt/dori-kakao/src.new")
 WATCH_BACKUP = Path("opt/dori-kakao/src.before-kakao-vault")
@@ -727,13 +729,19 @@ def live_watcher(root: Path, stage: Path, say: Callable[[str], None]) -> None:
     say(f"PASS live kakao-watch.ts is {known[live]} (sha256 {live[:12]})")
 
 
+def staged_tree(stage: Path, ids: Ids) -> str:
+    digest = regular(stage / TREE_FILE, ids.root_uid).decode("ascii", "replace").strip()
+    need(re.fullmatch(r"[0-9a-f]{64}", digest) is not None, f"{TREE_FILE} holds no tree digest")
+    return digest
+
+
 def redeploy_watcher(root: Path, ids: Ids, stage: Path, run: Callable[..., subprocess.CompletedProcess],
                      say: Callable[[str], None]) -> None:
     src, new, backup = root / WATCH_SRC, root / WATCH_NEW, root / WATCH_BACKUP
     need(not os.path.lexists(backup), f"/{WATCH_BACKUP} exists: an earlier redeploy was not rolled back")
     st = src.lstat()
     need(stat.S_ISDIR(st.st_mode) and st.st_uid == ids.root_uid, f"/{WATCH_SRC} is not root's directory")
-    old = tree(src)
+    old, pinned = tree(src), staged_tree(stage, ids)
     shutil.rmtree(new, ignore_errors=True)
     new.mkdir(mode=0o755)
     with tarfile.open(stage / "dori-mode-src.tar") as archive:
@@ -741,13 +749,13 @@ def redeploy_watcher(root: Path, ids: Ids, stage: Path, run: Callable[..., subpr
     for path in [new, *new.rglob("*")]:
         os.lchown(path, ids.root_uid, ids.root_gid)
         path.chmod(0o755 if path.is_dir() or path.stat().st_mode & 0o111 else 0o644)
-    need(tree(new) == SRC_TREE, "the staged watcher tree is not the pinned one")
+    need(tree(new) == pinned, f"the staged watcher tree is not the one {TREE_FILE} names")
     live_watcher(root, stage, say)
     mark = log_mark(root)
     os.rename(src, backup)
     os.rename(new, src)
     if watcher_up(root, ids, run, mark) and reports_name_calls(ids, run):
-        say(f"PASS watcher on this tree (tree sha256 {SRC_TREE[:12]}, was {old[:12]}): only {WATCH_UNIT} restarted, "
+        say(f"PASS watcher on this tree (tree sha256 {pinned[:12]}, was {old[:12]}): only {WATCH_UNIT} restarted, "
             f"active, proof socket answers, mentions_self on a fake name-call; old tree kept at /{WATCH_BACKUP}")
         return
     shutil.rmtree(src)
@@ -805,6 +813,7 @@ def install(root: Path, ids: Ids, stage: Path, ask: Callable[[str], str], say: C
     check = regular(stage / "kakao-card-check", ids.root_uid)
     need(sha(helper) == PINS["kakao-vault"], "staged kakao-vault is not the pinned file")
     need(sha(check) == PINS["kakao-card-check"], "staged kakao-card-check is not the pinned file")
+    staged_tree(stage, ids)
     need(sha(wrapper) == PINS["vault-request"], "staged vault-request is not the pinned file")
     need(sha(regular(stage / "vault-request.before", ids.root_uid)) == PINS["vault-request.before"],
          "staged earlier vault-request (for rollback) is not the pinned file")
