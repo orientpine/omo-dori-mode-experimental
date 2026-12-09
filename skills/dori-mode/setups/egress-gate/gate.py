@@ -92,6 +92,8 @@ WS_CAP = 8 * 1024 * 1024
 ASK_QID = re.compile(r"QG[1-9][0-9]{0,8}")
 ASK_PICK = re.compile(rf"q:({ASK_QID.pattern}):([0-4])")
 TAP_KEEP_SECONDS = 900
+WRITE_WITHOUT_COMMAND = "owner-command-not-required"  # a write's basis when it cites no owner command (Q850)
+CARD_WAITS_PER_CARD, CARD_WAITS_TOTAL = 8, 64  # requests held for a card's receipt at once; more are refused
 
 
 async def ws_open(url: str, timeout: float = 20):
@@ -454,6 +456,20 @@ def strings(value):
     elif isinstance(value, list):
         for item in value:
             yield from strings(item)
+
+
+def form_answer(components) -> str:
+    """The text the owner typed in a card's answer form (the modal's "answer" input), stripped; "" if none."""
+    pending = list(components) if isinstance(components, list) else []
+    while pending:
+        item = pending.pop(0)
+        if not isinstance(item, dict):
+            continue
+        if item.get("custom_id") == "answer" and isinstance(item.get("value"), str):
+            return item["value"].strip()
+        pending.extend(item.get("components") or [])
+        pending.append(item.get("component"))
+    return ""
 
 
 def card_answers(text: str) -> list[dict]:
@@ -1291,7 +1307,8 @@ class Gate:
         self.tap_waits = {}
         self.tap_receipts = {}  # interaction id -> the receipt its callback leaves once Discord took the fold
         self.ask_ready = False
-        self.ask_busy, self.ask_times, self.ask_tasks = set(), [], set()
+        self.ask_busy, self.ask_tasks = set(), set()
+        self.receipt_waits = {}  # (channel, message) -> future set when a receipt for that card is written
         self.gateway_task = None
         for name in ("pending", "batches"):
             (self.state / name).mkdir(exist_ok=True, mode=0o700)
@@ -1537,9 +1554,97 @@ class Gate:
         hours = self.config["owner_proof"].get("max_age_hours", 24)
         receipts = [row for row in self.records("card-receipts.jsonl", since=f"{hours}h")
                     if row.get("channel") == channel and row.get("message") == message and str(row.get("answer", "")).strip()]
-        if not receipts or str(author.get("id")) != await self.gate_bot(authorization):
+        if not receipts or not await self.card_bot(str(author.get("id")), authorization):
             return None
         return receipts[-1]
+
+    async def card_bot(self, author: str, authorization: str) -> bool:
+        """Cards the owner answers come from the gate bot and the bots in owner_proof.card_bots (ZzangDori's app);
+        lead decision 2026-12-09 on owner 1580210512644284568 "불필요한 제약 걸지마"."""
+        return author in {str(b) for b in self.config["owner_proof"].get("card_bots", [])} or (
+            author == await self.gate_bot(authorization))
+
+    async def owner_interaction_answer(self, data: dict, channel: str, message: str, authorization: str) -> bool:
+        """A card bot's message that Discord itself made from the owner's button press or form submit.
+
+        Discord sets interaction_metadata (the interacting user, the interaction type) on a message created as an
+        interaction response or follow-up; the bot that posts it cannot choose that user. Only the answering user is
+        checked (lead decision 2026-12-09): the owner, on a component (3) or modal submit (5) interaction, on a card of
+        that bot that asks a question (open with its pick buttons, or folded into its answer); a dashboard todo button
+        is no answer. The webhook an interaction response arrives through is the application's own, so webhook_id must
+        be the author. dori-tools intake posts one such "형 답: <label>" follow-up per owner answer."""
+        author, meta = data.get("author"), data.get("interaction_metadata")
+        if (not self.card_answers_on() or str(data.get("id")) != message or str(data.get("channel_id")) != channel
+                or not isinstance(author, dict) or author.get("bot") is not True or not isinstance(meta, dict)
+                or data.get("webhook_id") not in (None, author.get("id")) or data.get("edited_timestamp")
+                or not re.fullmatch(r"[1-9][0-9]{0,19}", str(meta.get("id", "")))):
+            return False  # an edited follow-up says what the bot wrote later, not what the owner picked
+        user = meta.get("user") if isinstance(meta.get("user"), dict) else {}
+        trigger = meta.get("triggering_interaction_metadata") if meta.get("type") == 5 else meta
+        card = str((trigger if isinstance(trigger, dict) else {}).get("interacted_message_id", ""))
+        if (meta.get("type") not in (3, 5) or str(user.get("id", "")) != str(self.config["owner_id"])
+                or not re.fullmatch(r"[1-9][0-9]{0,19}", card)
+                or not await self.card_bot(str(author.get("id")), authorization)):
+            return False
+        try:
+            asked = await self.discord_json(f"/channels/{channel}/messages/{card}", authorization)
+            # One answer per press: only the interaction's first follow-up counts (the token can post more for 15 min).
+            status, _, listed = await self.fetch("GET", self.config.get("discord_api_base", "https://discord.com/api/v10")
+                                                 + f"/channels/{channel}/messages?after={meta['id']}&limit=100",
+                                                 {"Authorization": authorization})
+            since = json.loads(listed) if 200 <= status < 300 else None
+            if not isinstance(since, list):
+                return False
+            first = min((int(m["id"]) for m in since if isinstance(m, dict) and (m.get("author") or {}).get("id") == author.get("id")
+                         and str((m.get("interaction_metadata") or {}).get("id", "")) == str(meta["id"])), default=None)
+        except (Refused, OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError):
+            return False
+        return ((asked.get("author") or {}).get("id") == author.get("id") and not asked.get("webhook_id")
+                and self.question_card(asked) and first == int(message))
+
+    def card_receipt(self, row: dict) -> None:
+        """Write one card receipt and release writes waiting for that card (proof)."""
+        self.append("card-receipts.jsonl", {"ts": utc(), **row})
+        waiting = self.receipt_waits.pop((row.get("channel"), row.get("message")), None)
+        if waiting and not waiting[0].done():
+            waiting[0].set_result(None)
+
+    async def open_card_answer(self, data: dict, channel: str, message: str, authorization: str,
+                               seconds: float) -> dict | None:
+        """A cited open question card. Only the gate bot's own cards get a receipt here (its gateway session sees
+        their presses), so only they hold a read for one, up to owner_proof.card_wait_read_seconds (120): Discord's 3 s ACK
+        is the answering app's business, not the proof window (lead decision 2026-12-09). Another card bot's card
+        never gets a receipt in the gate; its owner answer is the bot's interaction follow-up, so that is refused at
+        once with cite-answer-followup."""
+        author = data.get("author") or {}
+        if author.get("bot") is not True or data.get("webhook_id") or not self.has_question_button(data.get("components")):
+            return None
+        if str(author.get("id")) != await self.gate_bot(authorization):
+            if str(author.get("id")) in {str(b) for b in self.config["owner_proof"].get("card_bots", [])}:
+                raise Refused("cite-answer-followup", extra={"message": "Cite the owner's answer follow-up message "
+                                                                     "(형 답: ...), not the card."})
+            return None
+        if seconds <= 0:
+            return None
+        key = (channel, message)
+        entry = self.receipt_waits.setdefault(key, [asyncio.get_running_loop().create_future(), 0])
+        if entry[1] >= CARD_WAITS_PER_CARD or sum(e[1] for e in self.receipt_waits.values()) >= CARD_WAITS_TOTAL:
+            if not entry[1]:
+                self.receipt_waits.pop(key)
+            raise Refused("card-wait-busy", 429, extra={"message": "Too many requests already wait for card answers; "
+                                                                "retry after the owner answers."})
+        entry[1] += 1
+        try:
+            if (found := await self.owner_card_answer(data, channel, message, authorization)) is not None:
+                return found
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(entry[0]), seconds)
+        finally:
+            entry[1] -= 1
+            if not entry[1] and self.receipt_waits.get(key) is entry:
+                self.receipt_waits.pop(key)
+                entry[0].cancel()
+        return await self.owner_card_answer(data, channel, message, authorization)
 
     async def gate_bot(self, authorization: str) -> str:
         key = ("me", hashlib.sha256(authorization.encode()).hexdigest())
@@ -1571,7 +1676,7 @@ class Gate:
             parts=[c for box in message.get("components") or [] if isinstance(box, dict) and box.get("type") == 17
                    for c in box.get("components") or [] if isinstance(c, dict)], at=now)
         if (session_app and self.config["owner_proof"].get("intake_picks") is True and self.card_answers_on()
-                and self.taps[identity]["custom_id"].startswith("q:")):
+                and self.taps[identity]["custom_id"].startswith(("q:", "m:"))):
             try:
                 result = self.record_intake_pick(event, self.taps[identity], session_app)
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
@@ -1600,47 +1705,57 @@ class Gate:
         return self.taps.get(interaction)
 
     def record_intake_pick(self, event: dict, tap: dict, session_app: str) -> str:
-        """Only called by our READY-bound Discord session. No interaction credential or intake handoff."""
+        """Only called by our READY-bound Discord session. No interaction credential or intake handoff.
+
+        The owner's button press (q:Q<n>:<i>) or form submit (m:Q<n>) on this app's card is the owner's answer; only
+        who answered is checked (lead decision 2026-12-09). The option text becomes the answer only when it is the
+        unedited card's own option without an outside link; otherwise the receipt keeps the pick number alone, so no
+        card text the lane wrote reaches the web window as the owner's words."""
         interaction = event.get("id")
         message = event.get("message") or {}
         picked = re.fullmatch(r"q:(Q[1-9][0-9]*):([0-8])", tap["custom_id"])
-        if (not picked or tap["kind"] != 3 or tap["component"] != 2
+        form = re.fullmatch(r"m:(Q[1-9][0-9]*)", tap["custom_id"])
+        if (not (picked and tap["kind"] == 3 and tap["component"] == 2 or form and tap["kind"] == 5)
                 or tap["user"] != str(self.config["owner_id"]) or event.get("guild_id") != str(self.config["owner_guild"])
                 or session_app != event.get("application_id") or session_app != tap["author"]
                 or (message.get("author") or {}).get("bot") is not True or message.get("webhook_id")
-                or message.get("edited_timestamp") or event.get("channel_id") != message.get("channel_id")
+                or event.get("channel_id") != message.get("channel_id")
                 or not all(isinstance(i, str) and re.fullmatch(r"[1-9][0-9]{0,19}", i)
                            for i in (interaction, event.get("channel_id"), message.get("id")))):
             return "ineligible"
         age = time.time() - ((int(interaction) >> 22) + DISCORD_EPOCH_MS) / 1000
         if not -1 <= age < TAP_KEEP_SECONDS:
             return "stale"
-        # Read only the original (never edited) components Discord attached at the press.
-        # Neither a later REST fold nor a lane-maintained questions/answers file defines this mapping.
-        qid, index = picked.groups()
-        parts = tap["parts"]
-        head = f'<@{self.config["owner_id"]}> **{qid}** '
-        title = parts[0].get("content") if parts and parts[0].get("type") == 10 else None
-        matches = [c for c in parts if c.get("type") == 9 and (c.get("accessory") or {}).get("type") == 2
-                   and c["accessory"].get("custom_id") == tap["custom_id"]]
-        items = matches[0].get("components") if len(matches) == 1 else None
-        option = items[0].get("content") if items and len(items) == 1 and items[0].get("type") == 10 else None
-        prefix = f"**{int(index) + 1}.** "
-        if (not isinstance(title, str) or not title.startswith(head) or not isinstance(option, str)
-                or not option.startswith(prefix) or not option[len(prefix):].strip()):
-            return "unbound-option"
-        # Retain the previous intake-pick URL restriction even though the gate no longer sends a fold.
-        allowed = self.config.get("discord_url_allow", DISCORD_URL_ALLOW)
-        if any(not url_host_allowed(host, allowed) for text in (title, option) for host in URL.findall(text)):
-            return "external-url-in-card"
+        if form:
+            qid, answer = form[1], form_answer((event.get("data") or {}).get("components"))
+            if not answer:
+                return "empty-answer"
+        else:
+            qid, index = picked.groups()
+            answer = f"{int(index) + 1}"
+            # Read only the original (never edited) components Discord attached at the press.
+            parts = tap["parts"]
+            head = f'<@{self.config["owner_id"]}> **{qid}** '
+            title = parts[0].get("content") if parts and parts[0].get("type") == 10 else None
+            matches = [c for c in parts if c.get("type") == 9 and (c.get("accessory") or {}).get("type") == 2
+                       and c["accessory"].get("custom_id") == tap["custom_id"]]
+            items = matches[0].get("components") if len(matches) == 1 else None
+            option = items[0].get("content") if items and len(items) == 1 and items[0].get("type") == 10 else None
+            prefix = f"**{answer}.** "
+            allowed = self.config.get("discord_url_allow", DISCORD_URL_ALLOW)
+            if (not message.get("edited_timestamp") and isinstance(title, str) and title.startswith(head)
+                    and isinstance(option, str) and option.startswith(prefix) and option[len(prefix):].strip()
+                    and not any(not url_host_allowed(host, allowed) for text in (title, option)
+                                for host in URL.findall(text))):
+                answer = option[len(prefix):]
         # One gate process; compare + durable append without yielding. Replays after restart also lose.
         hours = self.config["owner_proof"].get("max_age_hours", 24)
         if any(r.get("interaction") == interaction or (r.get("channel"), r.get("message")) == (tap["channel"], tap["message"])
                for r in self.records("card-receipts.jsonl", since=f"{hours}h")):
             return "already-recorded"
-        self.append("card-receipts.jsonl", dict(ts=utc(), interaction=interaction, channel=tap["channel"],
-                    message=tap["message"], qid=qid, custom_id=tap["custom_id"], answer=option[len(prefix):],
-                    application=session_app, guild=event["guild_id"], user=tap["user"]))
+        self.card_receipt(dict(interaction=interaction, channel=tap["channel"], message=tap["message"], qid=qid,
+                               custom_id=tap["custom_id"], answer=answer, application=session_app,
+                               guild=event["guild_id"], user=tap["user"]))
         return "recorded"
 
     async def owner_tap(self, interaction: str, texts: list) -> bool:
@@ -1707,11 +1822,7 @@ class Gate:
                 or not isinstance(options, list) or not 1 <= len(options) <= 5 or not all(plain(o, 100) for o in options)):
             raise Refused("invalid-ask", 400)
         path = self.state / ("ask-" + qid + ".json")
-        now = time.monotonic()
-        self.ask_times = [at for at in self.ask_times if at > now - 60]
-        if len(self.ask_times) >= 5:
-            raise Refused("ask-rate-limit", 429)
-        self.ask_times.append(now)  # Failed freshness and delivery checks also consume the probe budget.
+        # No per-minute card limit (lead decision 2026-12-09); one card per question id stays.
         if path.exists() or qid in self.ask_busy:
             raise Refused("ask-qid-already-used", 409)
         self.ask_busy.add(qid)
@@ -1781,11 +1892,16 @@ class Gate:
         iid, token = event.get("id", ""), event.get("token", "")
         if not re.fullmatch(r"[0-9]{1,20}", iid) or not re.fullmatch(r"[A-Za-z0-9._-]{1,512}", token):
             return
+        # Discord's 3 s ACK window only decides whether the fold goes by callback or by an edit of the card; the
+        # owner's press seen by this gateway session is the answer either way (lead decision 2026-12-09).
         budget = 2.95 - max(0, time.time() - ((int(iid) >> 22) + DISCORD_EPOCH_MS) / 1000)
-        if budget <= 0:
-            return
         owner = (event.get("member") or {}).get("user", {}).get("id") == str(self.config["owner_id"])
-        accept = owner and not msg.get("edited_timestamp") and not ("answer" in card or "uncertain" in card or qid in self.ask_busy)
+        # A press counts while the card can still be cited: max_age_hours from its posting, like the proof itself.
+        posted = ((int(msg["id"]) >> 22) + DISCORD_EPOCH_MS) / 1000
+        fresh = time.time() - posted <= proof.get("max_age_hours", 24) * 3600
+        accept = owner and fresh and not msg.get("edited_timestamp") and not ("answer" in card or qid in self.ask_busy)
+        if budget <= 0 and not accept:
+            return
         idx = int(n) + 1
         answer = card["options"][int(n)]
         fold = f'✅ **{qid}** {card["question"]}\n→ **{idx}. {answer}**'
@@ -1796,28 +1912,31 @@ class Gate:
             self.ask_busy.add(qid)
         try:
             base = self.config.get("discord_api_base", "https://discord.com/api/v10")
-            try:
-                async with asyncio.timeout(budget):
-                    status, _, _ = await self.fetch("POST", f"{base}/interactions/{iid}/{token}/callback",
-                                                    {"Content-Type": "application/json"}, json_bytes(body), timeout=budget)
-                    if status >= 500:
-                        raise Refused("upstream-unavailable", 502)
-            except (OSError, http.client.HTTPException, Refused, asyncio.CancelledError) as exc:
-                # A lost response is not a failed fold. Save the candidate, never mint proof or retry it.
-                if accept:
-                    card["uncertain"] = dict(interaction=iid, pick=idx, ts=utc())
-                    private_write(path, json_bytes(card))
-                    print(f"GATE_ASK callback-uncertain {qid}", file=sys.stderr, flush=True)
-                if isinstance(exc, asyncio.CancelledError):
-                    raise
+            status = 0
+            if budget > 0:
+                try:
+                    async with asyncio.timeout(budget):
+                        status, _, _ = await self.fetch("POST", f"{base}/interactions/{iid}/{token}/callback",
+                                                        {"Content-Type": "application/json"}, json_bytes(body),
+                                                        timeout=budget)
+                except (OSError, http.client.HTTPException, TimeoutError, Refused):
+                    print(f"GATE_ASK callback-lost {qid}", file=sys.stderr, flush=True)
+            if not accept:
                 return
-            if status != 204 or not accept:
-                return
+            if status != 204:
+                # A late or lost ACK: fold the card by editing it (a repeated fold writes the same text).
+                try:
+                    folded, _, _ = await self.bot_call("PATCH", f'/channels/{card["channel"]}/messages/{msg["id"]}',
+                                                       body["data"])
+                except (OSError, http.client.HTTPException, TimeoutError):
+                    folded = 0
+                if not 200 <= folded < 300:
+                    print(f"GATE_ASK fold-failed {qid}", file=sys.stderr, flush=True)
             card["answer"] = f'[ANSWER card={qid} q={card["question"][:80]} pick={idx} {answer} by=owner msg={msg["id"]}]'
             private_write(path, json_bytes(card))
-            self.append("card-receipts.jsonl", dict(ts=utc(), interaction=iid, channel=card["channel"], message=msg["id"],
-                        qid=qid, custom_id=data["custom_id"], answer=answer, application=app, guild=event["guild_id"],
-                        user=str(self.config["owner_id"])))
+            self.card_receipt(dict(interaction=iid, channel=card["channel"], message=msg["id"], qid=qid,
+                                   custom_id=data["custom_id"], answer=answer, application=app, guild=event["guild_id"],
+                                   user=str(self.config["owner_id"])))
             print("GATE_PICK recorded", file=sys.stderr, flush=True)
             delivery = "failed"
             try:
@@ -2054,22 +2173,55 @@ class Gate:
                             call_at=str(found["createdAt"]))
 
     @staticmethod
-    def has_question_button(components) -> bool:
-        pending = list(components) if isinstance(components, list) else []
+    def buttons(components) -> list[str]:
+        """The custom_id of every button in a message's components, nested containers and accessories included."""
+        found, pending = [], list(components) if isinstance(components, list) else []
         while pending:
             item = pending.pop()
             if not isinstance(item, dict):
                 continue
-            custom_id = str(item.get("custom_id"))
-            if item.get("type") == 2 and (ASK_PICK.fullmatch(custom_id)
-                    or re.fullmatch(r"q:Q[1-9][0-9]*:(?:[0-8]|other)", custom_id)):
-                return True
+            if item.get("type") == 2:
+                found.append(str(item.get("custom_id")))
             if isinstance(item.get("components"), list):
                 pending.extend(item["components"])
             pending.append(item.get("accessory"))
-        return False
+        return found
 
-    async def proof(self, headers: dict) -> str:
+    @classmethod
+    def has_question_button(cls, components) -> bool:
+        return any(ASK_PICK.fullmatch(custom_id) or re.fullmatch(r"q:Q[1-9][0-9]*:(?:[0-8]|other)", custom_id)
+                   for custom_id in cls.buttons(components))
+
+    @classmethod
+    def question_card(cls, data: dict) -> bool:
+        """A question card open with its pick buttons, or one intake folded into its answer ("✅ **<id>** ...\n→ **...**",
+        as plain content or one components-v2 text) with no button left."""
+        components = data.get("components")
+        texts = [data.get("content")] + [part.get("content") for box in components or [] if isinstance(box, dict)
+                                         and box.get("type") == 17 for part in box.get("components") or []
+                                         if isinstance(part, dict) and part.get("type") == 10]
+        folded = any(isinstance(t, str) and re.match(r"✅ \*\*[^*\n]+\*\* ", t) and "\n→ **" in t for t in texts)
+        return cls.has_question_button(components) or (folded and not cls.buttons(components))
+
+    async def proof(self, headers: dict, write: bool = False, wait: float | None = None) -> str:
+        """The owner's basis for a request.
+
+        A write in the owner's own accounts needs none (owner Q850 pick 2, 2026-12-09, "근거 없이 짱돌 판단으로
+        쓰기(바깥 발송만 카드)", retiring ledger key writes-owner-command-only): a write citing no basis, or one
+        that does not hold, goes as WRITE_WITHOUT_COMMAND and its journal row says so. A cited basis that holds is
+        still kept, so cards it asks for share its thread. Outbound writes park on their approval card either way.
+        A write never waits on an open card (its basis would only pick a card thread, and a held write can time out
+        the caller and run twice on a retry); a read citing an open gate-bot card waits up to
+        owner_proof.card_wait_read_seconds (120) for the owner's answer."""
+        if write:
+            if not any(headers.get(h) for h in ("x-dori-owner-message", "x-dori-owner-order", "x-dori-owner-todo")):
+                return WRITE_WITHOUT_COMMAND
+            try:
+                return await self.proof(headers, wait=0)
+            except Refused:
+                return WRITE_WITHOUT_COMMAND
+        if wait is None:
+            wait = self.config["owner_proof"].get("card_wait_read_seconds", 120)
         if not headers.get("x-dori-owner-message") and headers.get("x-dori-owner-order"):
             return await self.order_proof(headers)
         if not headers.get("x-dori-owner-message") and headers.get("x-dori-owner-todo"):
@@ -2089,7 +2241,9 @@ class Gate:
             data = await self.discord_json(f"/channels/{channel}/messages/{message}", authorization)
             if self.owner_wrote(data, channel):
                 stamp = data["timestamp"]
-            elif await self.owner_card_answer(data, channel, message, authorization):
+            elif (await self.owner_card_answer(data, channel, message, authorization)
+                  or await self.owner_interaction_answer(data, channel, message, authorization)
+                  or await self.open_card_answer(data, channel, message, authorization, wait)):
                 # The card's 24 hours run from its posting (the message id's time), which no later edit can move;
                 # edited_timestamp would restart with any edit of the bot's own message (review 3 of #370).
                 stamp = dt.datetime.fromtimestamp(((int(message) >> 22) + DISCORD_EPOCH_MS) / 1000,
@@ -2098,9 +2252,6 @@ class Gate:
                 stamp = dt.datetime.fromtimestamp(kakao[0], dt.timezone.utc).isoformat()
             elif (call := await self.owner_phone_call(data, (channel, message))) is not None:
                 stamp = dt.datetime.fromtimestamp(call[0], dt.timezone.utc).isoformat()
-            elif (self.config["owner_proof"].get("intake_picks") is True and (data.get("author") or {}).get("bot") is True
-                  and self.has_question_button(data.get("components"))):
-                raise Refused("verified-card-pick-required")
             else:
                 raise Refused("owner-message-required")
             stamp = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
@@ -2109,7 +2260,7 @@ class Gate:
             if age < 0 or age > maximum:
                 raise Refused("owner-message-required")
         except Refused as error:
-            if error.reason == "verified-card-pick-required":
+            if error.reason in ("cite-answer-followup", "card-wait-busy"):
                 raise
             raise Refused("owner-message-required") from None
         except (OSError, ValueError, KeyError, TypeError):
@@ -2520,7 +2671,7 @@ class Gate:
                 self.kakao_facts[proof] = batch["owner_kakao"]
             if batch.get("owner_call"):
                 self.call_facts[proof] = batch["owner_call"]
-        link = proof if proof is not None else await self.proof(headers)
+        link = proof if proof is not None else await self.proof(headers, write=True)
         reasons = []
         api, op, snapshot = await self.policy(method, path, query, headers, body, reasons)
         if approved_context:
@@ -2773,7 +2924,7 @@ class Gate:
         approval = self.config.get("approval")
         if not approval:
             raise Refused("approval-not-configured", 503)
-        proof = await self.proof(headers)
+        proof = await self.proof(headers, write=True)
         request = json_object(body)
         title, items = request.get("title"), request.get("items")
         reasons, existing = batch_refusals(items)
@@ -2803,7 +2954,8 @@ class Gate:
             merging, taken = [], set()
             for entry in self.pending():
                 key = self.parked_key(entry)
-                if entry.get("owner_message") != proof or entry.get("status") != "pending" or key is None:
+                if (proof == WRITE_WITHOUT_COMMAND or entry.get("owner_message") != proof
+                        or entry.get("status") != "pending" or key is None):
                     continue
                 index = next((i for i, item in enumerate(items)
                               if i not in taken and key is not None and batch_item_key(item, {}) == key), None)
@@ -2937,7 +3089,7 @@ class Gate:
         reasons = []
         # Both limits are off unless the config sets them (owner Q447: in-account writes need no card).
         if (limits.get("writes_per_owner_message") is not None and proof not in self.order_facts
-                and proof not in self.todo_facts and
+                and proof not in self.todo_facts and proof != WRITE_WITHOUT_COMMAND and
                 sum(r["owner_message"] == proof for r in rows) + sum(r["owner_message"] == proof for r in waiting)
                 >= limits["writes_per_owner_message"]):
             reasons.append("owner-message-write-limit")
@@ -3085,7 +3237,8 @@ class Gate:
         (2026-10-30 one request made eighteen Drive sharing threads in two minutes). Callers hold approval_lock.
         """
         for record in [*self.pending(), *self.batches()]:
-            if (proof and record.get("owner_message") == proof and record.get("status", "pending") == "pending"
+            if (proof and proof != WRITE_WITHOUT_COMMAND and record.get("owner_message") == proof
+                    and record.get("status", "pending") == "pending"
                     and record.get("thread") and str(record["thread"]) != channel):
                 return str(record["thread"])
         parts = proof.rsplit("/", 2) if proof.startswith("https://discord.com/channels/") else []
@@ -3577,7 +3730,7 @@ class Gate:
         original = next((r for r in rows if r["id"] == identity), None)
         if original is None:
             raise Refused("change-not-found", 404)
-        proof = await self.proof(headers) if uid not in self.config["admins"] else "admin"
+        proof = await self.proof(headers, write=True) if uid not in self.config["admins"] else "admin"
         if original["api"] == "docs":
             raise Refused("use-Docs-version-history", 409)
         if not original["restorable"]:
@@ -3740,7 +3893,7 @@ class Gate:
             return 200, {"content-type": "text/markdown; charset=utf-8"}, text.encode("utf-8")
         if len(body) > 1024 * 1024:
             raise Refused("body-too-large", 413)
-        proof = await self.proof(headers)
+        proof = await self.proof(headers, write=True)
         reasons = self.limit_reasons(uid, proof, "PUT", "note.write", {})
         if reasons:
             return await self.park(uid, "PUT", "/_vault/note", query, headers, body, proof,
@@ -4313,7 +4466,7 @@ class Gate:
                     receipt = self.tap_receipts.pop(callback[1], None) if callback else None
                 if receipt and 200 <= status < 300:
                     # Discord took the fold: the owner's tap, seen by the gate, is now proof (owner_card_answer).
-                    self.append("card-receipts.jsonl", {"ts": utc(), **receipt})
+                    self.card_receipt(receipt)
                 if decided and 200 <= status < 300:
                     await self.rearchive_thread(decided)
                 return
