@@ -1,10 +1,29 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { credsFrom, inWindow, keepConfig, keepRun, keepTick, loginFlow, realDeps, totp, typeInto, vpnState, type Cdp, type KeepDeps, type KeepOptions, type Tunnel, type TunnelProc, type VpnState } from "../../setups/moodori-vpn-keep/keep.ts";
 
 const KEEP = join(import.meta.dir, "../../setups/moodori-vpn-keep/keep.ts");
+
+test("--once with a disabled config exits successfully without entering a recovery round", () => {
+  const home = mkdtempSync(join(tmpdir(), "vpn-keep-off-"));
+  try {
+    const path = join(home, "disabled.json");
+    writeFileSync(path, JSON.stringify({ enabled: false }));
+    const p = Bun.spawnSync([process.execPath, KEEP, "--once"], {
+      cwd: home,
+      env: { HOME: home, PATH: home, DORI_ENV_FILE: "/dev/null", DORI_VPN_KEEP_CONFIG: path },
+      timeout: 3000,
+    });
+    expect(p.exitCode).toBe(0);
+    expect(p.stderr.toString()).toBe("");
+    expect(p.stdout.toString().trim().split("\n")).toHaveLength(1);
+    expect(p.stdout.toString()).toContain(`VPN_KEEP_OFF ${path} (enabled is not true)`);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test("unsupported status and mixed flags are rejected before loading the keeper configuration", () => {
   for (const flags of [["--status"], ["--dry-run"], ["--once", "--status"]]) {

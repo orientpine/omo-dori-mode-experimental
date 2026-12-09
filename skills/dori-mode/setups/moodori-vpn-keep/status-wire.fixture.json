@@ -1,0 +1,24 @@
+{
+  "description": "Synthetic consumer fixtures. stdout includes the Windows line ending; these are not live observations.",
+  "status": [
+    {
+      "exit": 0,
+      "stdout": "STATUS tunnel=UP last=COMPLETED last_utc=2026-01-12T01:02:03Z secuway=1 port443=open\r\n"
+    },
+    {
+      "exit": 1,
+      "stdout": "STATUS tunnel=DOWN last=SIGTERM last_utc=2026-01-12T01:02:05Z secuway=0 port443=open\r\n"
+    },
+    {
+      "exit": 1,
+      "stdout": "STATUS tunnel=NOLOG last=NONE last_utc=- secuway=0 port443=closed\r\n"
+    }
+  ],
+  "unconfirmedRecovery": {
+    "portalStdout": "RELOGIN OK stage=bookmark\r\n",
+    "nextStatusExit": 1,
+    "nextStatusStdout": "STATUS tunnel=DOWN last=SIGTERM last_utc=2026-01-12T01:02:05Z secuway=0 port443=open\r\n",
+    "recovered": false
+  },
+  "denied": { "exit": 2, "stdout": "DENIED\r\n" }
+}
