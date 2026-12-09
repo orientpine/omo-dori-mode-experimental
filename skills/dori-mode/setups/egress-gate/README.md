@@ -592,6 +592,42 @@ mail themselves); the reverse API's grant still may not. Consent per grant:
 `gatectl.py auth-url --grant jobs`, then `gatectl.py auth-finish --grant jobs '<redirect>'`.
 `gatectl.py status` lists `grants` with presence and scopes only.
 
+**Workspace MCP trial.** From 2027-02-01 Google wants AI agents on Gmail, Drive and Calendar through the
+Workspace MCP servers (`https://<product>mcp.googleapis.com/mcp/v1`), which accept only an OAuth client marked
+**Use this client for an AI-powered agent**. The switch is `workspace_mcp`; while it is absent the MCP hosts
+stay `403 google-host-denied`. On the gate that holds the keys:
+
+```json
+"grants": {"mcp": {"scopes": ["https://www.googleapis.com/auth/gmail.readonly",
+                             "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+                             "https://www.googleapis.com/auth/calendar.events.readonly",
+                             "https://www.googleapis.com/auth/calendar.events.freebusy",
+                             "https://www.googleapis.com/auth/drive.readonly"],
+                  "client_secret": "mcp-client_secret.json"}},
+"workspace_mcp": {"grant": "mcp"}
+```
+
+`mcp-client_secret.json` (0600 in the state directory) is the agent client's download (a Desktop app client:
+the consent redirect is `http://localhost`); a grant without `client_secret` keeps `client_secret.json`.
+Consent with `gatectl.py auth-url --grant mcp` and `auth-finish --grant mcp '<redirect>'`. Then a client posts one
+JSON-RPC message to `/gmailmcp.googleapis.com/mcp/v1` (likewise `calendarmcp`, `drivemcp`) on the Google port:
+`initialize`, `ping`, `tools/list` and `notifications/*` pass, and `tools/call` passes only for the read tools
+in `MCP_READS` (search, get and list tools; Drive file reads). Send, reply, forward, drafts, labels, trash,
+event writes, sharing and every other tool are `403 mcp-tool-not-allowed`; other methods
+`403 mcp-method-not-allowed`, batches or non-JSON-RPC bodies `400 mcp-body-invalid`, and any other route or
+method (`GET` streams, `/mcp/v1self`) `405 mcp-route-not-allowed`, all before Google. Writes keep going through
+the reverse API and the owner's card. The gate swaps in the grant's token, passes `Mcp-Session-Id` and
+`Mcp-Protocol-Version`, and appends `{ts, uid, host, method, tool, status}` (never arguments or results) to
+`mcp.jsonl`, the daily call count to hold against Google's usage tier. The MCP grant is never minted as a raw
+token (`403 mcp-grant-stays-in-gate`), since that would skip the tool check. Smoke test from a client uid:
+
+```sh
+curl -s http://127.0.0.1:3129/gmailmcp.googleapis.com/mcp/v1 -H 'content-type: application/json' \
+  -H 'accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+curl -s http://127.0.0.1:3129/gmailmcp.googleapis.com/mcp/v1 -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_message"}}'  # mcp-tool-not-allowed
+```
+
 ## Tests
 
 ```sh
