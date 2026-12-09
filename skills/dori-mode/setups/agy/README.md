@@ -226,16 +226,25 @@ bun skills/dori-mode/setups/agy/agy-review.ts <owner/repo>#<N>; echo "exit=$?"
 - `--weight` by diff size for the `review` row above: at most 40 changed lines is `light` (Hydrogen), more is `normal` (Neon).
 - `--data` by a conservative rule: `personal` when a path in a file header (quoted or with spaces too) is under
   `private/`, `people/`, `personal/`, `contacts/` or `family/` or named `*.private.*`, or any line of the diff (context
-  included) or the PR title holds a resident or foreign registration number, a mobile number or a mail address (not
-  noreply or example); `company` when a header path has the word company, corp, confidential, vault, iris, mis or portal
+  included) or the PR title holds a resident or foreign registration number or a mobile number, or an added line holds a
+  mail address (not noreply, example or localhost, not an scp-style `git@host:path`, not a `pkg@1.2.3` spec); lockfiles'
+  lines are not read; `company` when a header path has the word company, corp, confidential, vault, iris, mis or portal
   in it (`vault_read/`, `mis-status.ts`), or the text is marked confidential (`대외비`, `사내 한정`, `기밀`). Personal wins when
   both hit.
 - Bounded: agy is cut at 600 s (`--timeout`), the account lock is waited for at most 300 s (`DORI_AGY_LOCK_WAIT`), and
   the call is killed a minute after both.
 - agy's answer is printed, then one last line:
-  `AGY_REVIEW <pr> head=<sha> verdict=CLEAR|BLOCK conversation=<id> model=<m> review=<CLEAR|BLOCK|none> combined=<CLEAR|BLOCK|none> weight=<w> data=<d>`.
-  `review=` is the `dori review` receipt at that head (`$DORI_HOME/receipts/<owner>__<repo>_<N>@<sha>.json`, `~/.dori-up`
-  when `DORI_HOME` is unset). `combined=` is BLOCK when either says BLOCK.
+  `AGY_REVIEW <pr> head=<sha> verdict=CLEAR|BLOCK conversation=<id> model=<m> review=<CLEAR|BLOCK|none> receipt=<upstream|fork|none> combined=<CLEAR|BLOCK|none> weight=<w> data=<d>`.
+  `review=` is the `dori review` receipt at that head, read from either review harness, upstream first:
+  - upstream dori-superagent (`src/store.ts` `receiptPath`; the receipt this host's `dori merge` reads, `src/gate.ts`):
+    `$DORI_HOME/receipts/<owner>__<repo>_<N>@<sha>.json` (`~/.dori-up` when `DORI_HOME` is unset), named with the PR id
+    as the review was asked, so it is matched without regard to case;
+  - this fork (`scripts/src/merge-gate.ts` `receiptPath`/`readReceipt`):
+    `<stateDir>/receipts/<owner>__<repo lowercased>_<N>@<sha>.review.json`, `stateDir` resolved as the `dori` CLI does
+    (instance, `dori.env`, `config.json`, `DORI_STATE_DIR`).
+  `combined=` is BLOCK when either says BLOCK.
+- A diff over the 64 KB that `reviewPrompt` keeps is not sent: agy would see part of it, so the line says
+  `verdict=not-reviewed reason="agy 못 봄: diff over 64 KB"` and the receipt decides.
 - When agy cannot review (not installed, quota, timeout, busy, error, refused material, no VERDICT line, the diff
   cannot be read), the line says
   `verdict=not-reviewed reason="agy 못 봄: <why> (exit N, DORI_AGY_...)"` and `combined=` is the review's verdict alone.
