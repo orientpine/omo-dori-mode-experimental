@@ -43,7 +43,7 @@ test("a relogin counts as connected only by a Completed start in sslvpn.log at o
   expect(linkFrom(out("2026-11-11 17:43:05 SIGTERM[soft,exit-with-notification] received, process exiting"), since)).toEqual({ up: false, why: "no Completed start after the last stop" });
   expect(linkFrom(out("2026-11-11 17:43:05 Initialization Sequence Completed", "False"), since)).toEqual({ up: false, why: "portal 443 closed" });
   expect(linkFrom("NOLOG\r\n540\r\nT|True", since)).toEqual({ up: false, why: "no sslvpn.log" });
-  expect(linkFrom("", since)).toEqual({ up: false, why: "no Completed start after the last stop" });
+  expect(linkFrom("", since)).toEqual({ up: false, unreachable: true });
 });
 
 // vpn-keep.log 2026-11-11T08:43:36Z and 09:18:15Z: RELOGIN FAIL while sslvpn.log had Completed at 17:43:05 and

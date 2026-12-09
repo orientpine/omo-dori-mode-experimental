@@ -98,24 +98,27 @@ export const inWindow = (now: Date, o: Pick<KeepOptions, "days" | "hours" | "tim
 // The PowerShell below prints "NOLOG", or "L|" and the log's last line that is a tunnel start or stop; then the
 // number of SecuwaySSL processes. The VPN is up only when that last line is a completed start and the tunnel runs.
 export const STATE_PS = `$p="$env:USERPROFILE\\AppData\\LocalLow\\SecuwaySSLU21\\log\\sslvpn.log"; if(-not (Test-Path $p)){'NOLOG'} else { $l=Select-String -Path $p -Pattern "Initialization Sequence Completed|SIGTERM" | select -Last 1; 'L|' + $l.Line }; @(Get-Process SecuwaySSL -ErrorAction SilentlyContinue).Count`;
-export type VpnState = "UP" | "DOWN" | "NOLOG";
+export type VpnState = "UP" | "DOWN" | "NOLOG" | "UNREACHABLE";
 export const vpnState = (out: string): VpnState => {
   const [line = "", count = ""] = out.trim().split(/\r?\n/);
   if (line === "NOLOG") return "NOLOG";
-  return line.startsWith("L|") && line.includes("Initialization Sequence Completed") && Number(count) > 0 ? "UP" : "DOWN";
+  if (!line.startsWith("L|") || !/^\d+$/.test(count.trim())) return "UNREACHABLE";
+  return line.includes("Initialization Sequence Completed") && Number(count) > 0 ? "UP" : "DOWN";
 };
 
 // A relogin is judged by the connection itself, not by the portal page: the PowerShell below prints "C|" and
 // sslvpn.log's last tunnel start or stop line ("NOLOG" without a log), the PC's UTC offset in minutes (the log's
 // times are the PC's local time), and "T|True" when the portal's port 443 opens from the PC.
 export const linkPs = (host: string): string => `$q="$env:USERPROFILE\\AppData\\LocalLow\\SecuwaySSLU21\\log\\sslvpn.log"; if(-not (Test-Path $q)){'NOLOG'} else { $l=Select-String -Path $q -Pattern "Initialization Sequence Completed|SIGTERM" | select -Last 1; 'C|' + $l.Line }; [int][TimeZoneInfo]::Local.GetUtcOffset((Get-Date)).TotalMinutes; $c=New-Object Net.Sockets.TcpClient; try{$ok=$c.ConnectAsync(${psQuote(host)},443).Wait(4000)}catch{$ok=$false}; $c.Close(); 'T|' + $ok`;
-export type Link = { readonly up: true; readonly at: number } | { readonly up: false; readonly why: string };
+const UNREACHABLE_LINK = { up: false, unreachable: true } as const;
+export type Link = { readonly up: true; readonly at: number } | { readonly up: false; readonly why: string } | typeof UNREACHABLE_LINK;
 // Up when that last line is a Completed start written at or after since (the round's start, in ms) and 443 opens.
 export const linkFrom = (out: string, since: number): Link => {
   const [line = "", offset = "", port = ""] = out.trim().split(/\r?\n/);
   if (line === "NOLOG") return { up: false, why: "no sslvpn.log" };
+  if (!line.startsWith("C|") || !/^-?\d+$/.test(offset) || !/^T\|(True|False)$/.test(port)) return UNREACHABLE_LINK;
   const m = /^C\|(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d) Initialization Sequence Completed/.exec(line);
-  if (!m || !/^-?\d+$/.test(offset)) return { up: false, why: "no Completed start after the last stop" };
+  if (!m) return { up: false, why: "no Completed start after the last stop" };
   const [y, mo, d, h, mi, s] = m.slice(1).map(Number) as [number, number, number, number, number, number];
   const at = Date.UTC(y, mo - 1, d, h, mi, s) - Number(offset) * 60_000;
   if (at < Math.floor(since / 1000) * 1000) return { up: false, why: `last Completed ${new Date(at).toISOString()} is before the round began` };
@@ -139,7 +142,7 @@ export const credsFrom = (out: string): [string, string] | null => {
 };
 
 // stopped: a stop whose pauseFile could not be written; it holds for as long as this keep runs (review 1 of #519)
-export type KeepState = { fails: number; stopped?: boolean; lastReloginAt?: number; preemptTried?: boolean };
+export type KeepState = { fails: number; stopped?: boolean; lastReloginAt?: number; preemptTried?: boolean; pcUnreachable?: boolean };
 export type KeepDeps = {
   readonly paused: () => Promise<boolean>;
   readonly state: () => Promise<VpnState>;
@@ -163,8 +166,8 @@ const linkBack = async (d: KeepDeps, since: number, sent: boolean): Promise<Link
   let link: Link = { up: false, why: "not checked" };
   for (let i = 0; i < (sent ? UP_CHECKS : 1); i++) {
     if (sent) await d.wait(UP_EVERY_MS);
-    link = await d.link(since).catch((e: unknown): Link => ({ up: false, why: `ERR ${e instanceof Error ? e.message : String(e)}` }));
-    if (link.up) return link;
+    link = await d.link(since).catch(() => UNREACHABLE_LINK);
+    if (link.up || "unreachable" in link) return link;
   }
   return link;
 };
@@ -173,7 +176,17 @@ const linkBack = async (d: KeepDeps, since: number, sent: boolean): Promise<Link
 // path (tunnel, page) still stops at maxFails instead of trying the account every minute.
 export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: Date): Promise<number> {
   if (!inWindow(now, o) || s.stopped || (await d.paused())) return o.intervalMs;
+  const unreachable = () => {
+    if (!s.pcUnreachable) d.log("PC_UNREACHABLE");
+    s.pcUnreachable = true;
+    return o.intervalMs;
+  };
   const state = await d.state();
+  if (state === "UNREACHABLE") return unreachable();
+  if (s.pcUnreachable) {
+    d.log("PC_REACHABLE");
+    delete s.pcUnreachable;
+  }
   const preempt = state === "UP" && o.preemptMinutes > 0 && s.lastReloginAt !== undefined && !s.preemptTried &&
     now.getTime() - s.lastReloginAt >= o.preemptMinutes * 60_000 &&
     inWindow(now, { ...o, days: o.days.filter((day) => day >= 1 && day <= 5) });
@@ -210,6 +223,7 @@ export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: D
   const canRetry = () => r !== "OK" && !d.sent();
   if (direct) {
     if (!canRetry()) link = await verify();
+    if (link && "unreachable" in link) return unreachable();
     d.log(`RELOGIN_DIRECT ${link?.up ? "OK" : "FAIL"}`);
   }
   if (!preempt && canRetry() && (direct || r === "no login page") && !(await d.paused())) {
@@ -226,6 +240,7 @@ export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: D
   } else if (!direct && canRetry() && !(await d.paused())) r = await attempt();
   const failedAfterSend = r !== "OK" && d.sent();
   link ??= await verify();
+  if ("unreachable" in link) return unreachable();
   if (link.up) r = r === "OK" ? "OK" : `OK connected ${new Date(link.at).toISOString()} (portal flow: ${r.trim()})`;
   else if (r === "OK") r = `OK portal, VPN still down after ${(UP_CHECKS * UP_EVERY_MS) / 1000} s (${link.why})`;
   d.log(`RELOGIN ${r}`);
@@ -368,8 +383,11 @@ const spawnTunnel: Spawn = (argv) => Bun.spawn([...argv], { stdout: "ignore", st
 
 export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = realClock, tunnel: Tunnel = {}, spawn: Spawn = spawnTunnel): KeepDeps {
   const base = `http://127.0.0.1:${o.cdpPort}`;
-  const ps = async (cmd: string): Promise<string> =>
-    (await runner(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", o.pcSsh, "powershell", "-NoProfile", "-EncodedCommand", Buffer.from(cmd, "utf16le").toString("base64")], { timeoutMs: 90_000 })).out;
+  const remotePowerShell = (cmd: string) =>
+    runner(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", o.pcSsh, "powershell", "-NoProfile", "-EncodedCommand", Buffer.from(cmd, "utf16le").toString("base64")], { timeoutMs: 90_000 });
+  const ps = async (cmd: string): Promise<string> => (await remotePowerShell(cmd)).out;
+  // Ignore any partial stdout on nonzero SSH exit (including timeout); no reply is not evidence of VPN failure.
+  const probe = (cmd: string): Promise<string> => remotePowerShell(cmd).then((r) => r.code === 0 ? r.out : "", () => "");
   const tunnelUp = () => fetch(`${base}/json/version`, { signal: AbortSignal.timeout(4000) }).then((r) => r.ok, () => false);
   const ensureAgents: KeepDeps["ensureAgents"] = async (mode) => {
     if (mode !== "existing-edge") {
@@ -433,8 +451,8 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
   };
   return {
     paused: () => Bun.file(o.pauseFile).exists(),
-    state: async () => vpnState(await ps(STATE_PS)),
-    link: async (since) => linkFrom(await ps(linkPs(new URL(o.vpnUrl).hostname)), since),
+    state: async () => vpnState(await probe(STATE_PS)),
+    link: async (since) => linkFrom(await probe(linkPs(new URL(o.vpnUrl).hostname)), since),
     ensureAgents,
     login,
     sent: () => sent,

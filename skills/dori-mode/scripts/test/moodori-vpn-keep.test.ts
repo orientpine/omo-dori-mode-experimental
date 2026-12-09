@@ -63,7 +63,8 @@ test("the VPN is up only when sslvpn.log's last start/stop line is a completed s
   expect(vpnState("L|Thu Nov 05 08:01:02 2026 Initialization Sequence Completed\r\n0")).toBe("DOWN");
   expect(vpnState("L|\r\n0")).toBe("DOWN");
   expect(vpnState("NOLOG\r\n0")).toBe("NOLOG");
-  expect(vpnState("")).toBe("DOWN");
+  expect(vpnState("")).toBe("UNREACHABLE");
+  expect(vpnState("L|")).toBe("UNREACHABLE"); // incomplete reply, not evidence that the process is absent
 });
 
 test("the window is weekdays 08:00-19:59 in Seoul time, whatever the host's zone", () => {
@@ -180,6 +181,68 @@ test("an up VPN, a pause file or the time outside the window does nothing but wa
   const evening = deps("DOWN", ["OK"]);
   expect(await keepTick(o, { fails: 0 }, evening.d, new Date("2026-11-02T11:00:00Z"))).toBe(60000);
   expect(evening.calls).toEqual([]);
+});
+
+test("failed state probes log one unreachable episode, preserve the failed-round budget, and resume on usable evidence", async () => {
+  const o = options();
+  const s = { fails: 0, lastReloginAt: MON_10_KST.getTime() };
+  const up = "L|Initialization Sequence Completed\n1";
+  const replies = [
+    { code: 0, out: " \r\n", err: "" },
+    { code: 255, out: "L|SIGTERM\n0", err: "fake SSH disconnect" },
+    { code: 124, out: "", err: "fake timeout" },
+    new Error("fake runner rejection"),
+    { code: 0, out: up, err: "" },
+    { code: 0, out: "", err: "" },
+    { code: 0, out: "L|SIGTERM\n0", err: "" },
+  ];
+  const real = realDeps(o, async () => {
+    const reply = replies.shift();
+    if (!reply || reply instanceof Error) throw reply ?? new Error("unexpected probe");
+    return reply;
+  });
+  const r = deps("UP", ["OK"], {
+    state: real.state,
+    link: async (since) => ({ up: true, at: since }),
+  });
+  for (let i = 0; i < 4; i++) {
+    expect(await keepTick(o, s, r.d, MON_10_KST)).toBe(o.intervalMs);
+    expect(s.fails).toBe(0);
+    expect(s.lastReloginAt).toBe(MON_10_KST.getTime());
+  }
+  expect(r.calls).toEqual(["log:PC_UNREACHABLE"]); // four unreachable rounds: no GIVEUP, no recovery
+  r.calls.length = 0;
+  await keepTick(o, s, r.d, MON_10_KST);
+  expect(r.calls).toEqual(["log:PC_REACHABLE"]);
+  expect(s.fails).toBe(0);
+  r.calls.length = 0;
+  await keepTick(o, s, r.d, MON_10_KST);
+  await keepTick(o, s, r.d, MON_10_KST);
+  expect(r.calls).toEqual([
+    "log:PC_UNREACHABLE", "log:PC_REACHABLE", "log:DOWN", "existing-edge",
+    "login:OK", "wait", "log:RELOGIN_DIRECT OK", "log:RELOGIN OK",
+  ]);
+});
+
+test("an unreachable link probe aborts verification without retries, failure accounting or a pause write", async () => {
+  const o = options();
+  for (const reply of [
+    { code: 0, out: "", err: "" },
+    { code: 255, out: "C|2026-11-02 01:00:05 Initialization Sequence Completed\n0\nT|True", err: "fake SSH disconnect" },
+    { code: 124, out: "", err: "fake timeout" },
+  ]) {
+    const s = { fails: o.maxFails - 1 };
+    let probes = 0;
+    const { link } = realDeps(o, async () => { probes++; return reply; });
+    const r = deps("DOWN", ["FAIL"], { link, sent: () => true });
+    expect(await keepTick(o, s, r.d, MON_10_KST)).toBe(o.intervalMs);
+    expect(probes).toBe(1);
+    expect(s.fails).toBe(o.maxFails - 1);
+    expect(r.calls).toEqual(["state", "log:DOWN", "existing-edge", "login:FAIL", "wait", "log:PC_UNREACHABLE"]);
+    const up = deps("UP", []);
+    await keepTick(o, s, up.d, MON_10_KST);
+    expect(up.calls).toEqual(["state", "log:PC_REACHABLE", "log:UP after 2 failed rounds"]);
+  }
 });
 
 test("a down VPN first uses existing Edge and a verified direct login skips both restarts", async () => {
