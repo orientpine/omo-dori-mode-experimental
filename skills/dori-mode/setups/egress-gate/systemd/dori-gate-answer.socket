@@ -1,0 +1,10 @@
+[Unit]
+Description=Private gate-to-intake answer handoff
+[Socket]
+ListenStream=/run/dori-gate-answer.sock
+Accept=yes
+SocketUser=dori-gate
+SocketMode=0600
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

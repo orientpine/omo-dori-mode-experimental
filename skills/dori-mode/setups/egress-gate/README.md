@@ -203,6 +203,16 @@ option text come from Discord's *unedited* original card snapshot; a modal, edit
 no new basis. A first decision is fsynced before returning; dispatch replay cannot replace it. Receipt freshness
 is independent of the callback deadline. The historical wake route is retired; `pick_clients` grants no access.
 
+For **gate-owned basis cards**, set `owner_proof.ask_clients` to `[1001]` and install the private answer socket/service.
+POST JSON to the Discord loopback listener `/_gate/ask` with exactly `channel_id`, `qid` (`Q` plus 1–9 digits),
+`text` (1–300 plain characters) and `options` (1–5 plain strings, 100 characters each). The only permitted channels
+are `1579785562330632303` and `1555211347338199112`. Use a fresh QID, distinct from all intake cards. Five asks/minute;
+no client token or Discord body accepted. Response: `{"message_id":"…"}`. Cite that message, not the question number.
+The gate-only bot `1561048071851213013` posts the card, handles its authenticated numbered click and records only a
+successful owner fold. A non-owner gets a private refusal. The local socket worker runs as oriclaw, uses intake's
+`saveCard` and `handoffFromEnv`, and cannot issue proof. A failed or uncertain handoff is not automatically resent;
+inspect the private answered card/receipt and the lead queue before manual recovery. Ordinary intake cards stay direct.
+
 When the message is cited, the gate still checks the card author, guild and posting age with its own credential.
 REST readback of folded bot text alone **cannot** identify the owner and selected button. `GATE_GATEWAY_READY`
 is not evidence a click arrived: look for `GATE_PICK recorded` and a private receipt at the exact coordinates.

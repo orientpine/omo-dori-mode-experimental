@@ -1,0 +1,18 @@
+[Unit]
+Description=Deliver one gate-owned owner answer
+[Service]
+User=oriclaw
+Group=oriclaw
+WorkingDirectory=/home/oriclaw/Documents/dori-tools
+Environment=HOME=/home/oriclaw
+Environment=PATH=/home/oriclaw/.bun/bin:/usr/bin:/bin
+Environment=DORI_HOME=/home/oriclaw/.dori-up
+Environment=DORI_UPSTREAM_CLI=/home/oriclaw/.dori-up/src/src/cli.ts
+Environment=DORI_TOOLS_STATE=/home/oriclaw/.dori-up/tools-live
+ExecStart=/home/oriclaw/.bun/bin/bun /opt/dori-gate/gate-answer-handoff.mjs
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+NoNewPrivileges=yes
+UMask=0077
+RuntimeMaxSec=20

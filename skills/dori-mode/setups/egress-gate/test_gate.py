@@ -300,7 +300,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 if route.startswith("/interactions/"):
                     status = self.callback_status
                 elif route == "/users/@me" and method == "GET":
-                    data = {"id": "7", "username": "YooDori", "bot": True}
+                    data = {"id": getattr(self, "bot_id", "7"), "bot": True}
                 elif route.endswith("/threads") and method == "POST" and "messages" in parts and parts[4] in self.thread_meta:
                     status, data = 400, {"code": 160004, "message": "A thread has already been created for this message"}
                 elif route.endswith("/threads") and method == "POST":
@@ -364,6 +364,9 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                         self.cards[message] = json.loads(body).get("content", "") if body.startswith(b"{") else ""
                     self.card_channels[message] = parts[2]
                     data = {"id": message, "content": self.cards[message]}
+                    if getattr(self, "bot_id", None) and json.loads(body).get("flags") == 32768:
+                        data = {**json.loads(body), "id": CARD, "channel_id": parts[2], "author": {"id": self.bot_id, "bot": True}}
+                        self.card_answers[CARD] = data
                 elif parts[1] == "channels" and len(parts) == 3:
                     channel = parts[2]
                     data = ({"id": channel, "type": 1, "recipients": [{"id": "1" if channel == "21" else "2"}]}
@@ -1432,6 +1435,50 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((status, json.loads(body)["error"]), (403, "card-answer-forged"))
         self.assertFalse(any("/interactions/" in path for _, path, *_ in self.seen))
         self.assertFalse(self.service.records("card-receipts.jsonl"))
+
+    async def test_gate_owned_ask_end_to_end(self):
+        channel = gate.ASK_CHANNELS[0]
+        self.bot_id = gate.ASK_APP
+        self.service.ask_ready = True
+        self.callback_status = 204
+        self.config["owner_proof"].update(ask_clients=[os.getuid()], intake_picks=True)
+        request = dict(channel_id=channel, qid="Q835", text="Proceed?", options=["Yes", "No"])
+        async def post(payload):
+            return await self.request("POST", "/_gate/ask", port="discord", proof=False, data=payload)
+        with patch.object(gate, "caller_uid", return_value=999999):
+            self.assertEqual((await post(request))[0], 403)
+        self.assertEqual((await post({**request, "channel_id": "99"}))[0], 403)
+        for wrong in ({"options": ["A"] * 6}, {"token": "fixture"}, {"text": "x" * 301}):
+            self.assertEqual((await post({**request, **wrong}))[0], 400)
+        status, raw = await post(request)
+        self.assertEqual((status, json.loads(raw)), (200, {"message_id": CARD}))
+        msg = self.card_answers[CARD]
+        self.assertEqual(msg["author"]["id"], gate.ASK_APP)
+        cid = msg["components"][0]["components"][1]["accessory"]["custom_id"]
+        self.assertEqual(cid, "q:Q835:0")
+        self.assertEqual((await self.request(origin=f"{channel}/{CARD}"))[0], 403)
+        async def press(user):
+            d = {"id": snowflake(dt.timedelta(milliseconds=50)), "application_id": self.bot_id, "type": 3, "guild_id": "10",
+                 "channel_id": channel, "member": {"user": {"id": user}}, "message": msg, "token": "fixture",
+                 "data": {"component_type": 2, "custom_id": cid}}
+            await self.run_dispatches([{"op": 0, "t": "READY", "d": {"application": {"id": self.bot_id}, "user": {"id": self.bot_id}}},
+                                       {"op": 0, "t": "INTERACTION_CREATE", "d": d}])
+            await asyncio.gather(*self.service.ask_tasks)
+        await press("9")
+        self.assertFalse(self.service.records("card-receipts.jsonl"))
+        with patch.object(self.service, "handoff_ask", new_callable=AsyncMock) as delivered, contextlib.redirect_stderr(io.StringIO()) as log:
+            await press("1")
+            self.assertIn("GATE_PICK recorded", log.getvalue().splitlines())
+            delivered.assert_awaited_once()
+            self.assertEqual(delivered.await_args.args[0]["answer"], f"[ANSWER card=Q835 q=Proceed? pick=1 Yes by=owner msg={CARD}]")
+            await press("1")
+            delivered.assert_awaited_once()
+        callbacks = [json.loads(body)["type"] for method, path, _, body in self.seen if "/interactions/" in path and method == "POST"]
+        self.assertEqual(callbacks, [4, 7, 4])
+        self.assertEqual((await self.request(origin=f"{channel}/{CARD}"))[0], 200)
+        self.service.ask_times = [time.monotonic()] * 5
+        self.service.ask_ready = True
+        self.assertEqual((await post({**request, "qid": "Q836"}))[0], 429)
 
     async def test_the_gateway_session_identifies_and_records_each_tap(self):
         # A fake Discord gateway: HELLO, then READY and one INTERACTION_CREATE after the gate identifies.
