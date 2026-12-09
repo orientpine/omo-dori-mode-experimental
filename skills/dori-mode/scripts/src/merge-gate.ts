@@ -227,7 +227,7 @@ export const REVIEW_SYSTEM = "You are a code reviewer. You may read files with t
 
 // The prompt is one argv argument, and Linux caps one argument at 128 KiB (MAX_ARG_STRLEN): each section gets a byte
 // budget that keeps the whole prompt under that, and what is cut is read from the saved file the cut names.
-const DIFF_BYTES = 64_000;
+export const DIFF_BYTES = 64_000;
 const SINCE_BYTES = 16_000;
 const FINDINGS_BYTES = 12_000;
 export const PROMPT_MAX_BYTES = 100_000;

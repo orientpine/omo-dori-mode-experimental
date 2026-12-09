@@ -211,6 +211,49 @@ right (four of four planted causes, every puzzle answer), Neon xhigh and Carbon 
 Carbon took about five points of the Gemini five-hour quota where Neon and Neon xhigh took one, at two to three times the
 time.
 
+## Second review before a merge (agy-review)
+
+The owner asked for agy as a second reviewer beside `dori review` (1580241675505115208, 2026-12-09: "Agy도 함께 검토로
+쓰게 해줘"). The review harness stays as it is; a lane runs `agy-review.ts` in a gated repo after `dori review` and before it asks
+the lead for the merge:
+
+```bash
+bun skills/dori-mode/setups/agy/agy-review.ts <owner/repo>#<N>; echo "exit=$?"
+```
+
+- It sends the PR's diff with the prompt `dori review` gives its reviewer (`reviewPrompt` in scripts/src/merge-gate.ts) to
+  `dori-agy --task review`. agy cannot open the checkout, so it judges from the diff.
+- `--weight` by diff size for the `review` row above: at most 40 changed lines is `light` (Hydrogen), more is `normal` (Neon).
+- `--data` by a conservative rule: `personal` when a path in a file header (quoted or with spaces too) is under
+  `private/`, `people/`, `personal/`, `contacts/` or `family/` or named `*.private.*`, or any line of the diff (context
+  included) or the PR title holds a resident or foreign registration number or a mobile number, or an added line holds a
+  mail address (not noreply, example or localhost, not an scp-style `git@host:path`, not a `pkg@1.2.3` spec); lockfiles'
+  lines are not read; `company` when a header path has the word company, corp, confidential, vault, iris, mis or portal
+  in it (`vault_read/`, `mis-status.ts`), or the text is marked confidential (`대외비`, `사내 한정`, `기밀`). Personal wins when
+  both hit.
+- Bounded: agy is cut at 600 s (`--timeout`), the account lock is waited for at most 300 s (`DORI_AGY_LOCK_WAIT`), and
+  the call is killed a minute after both.
+- agy's answer is printed, then one last line:
+  `AGY_REVIEW <pr> head=<sha> verdict=CLEAR|BLOCK conversation=<id> model=<m> review=<CLEAR|BLOCK|none> receipt=<upstream|fork|none> combined=<CLEAR|BLOCK|none> weight=<w> data=<d>`.
+  `review=` is the `dori review` receipt at that head, read from either review harness, upstream first:
+  - upstream dori-superagent (`src/store.ts` `receiptPath`; the receipt this host's `dori merge` reads, `src/gate.ts`):
+    `$DORI_HOME/receipts/<owner>__<repo>_<N>@<sha>.json` (`~/.dori-up` when `DORI_HOME` is unset), named with the PR id
+    as the review was asked, so it is matched without regard to case;
+  - this fork (`scripts/src/merge-gate.ts` `receiptPath`/`readReceipt`):
+    `<stateDir>/receipts/<owner>__<repo lowercased>_<N>@<sha>.review.json`, `stateDir` resolved as the `dori` CLI does
+    (instance, `dori.env`, `config.json`, `DORI_STATE_DIR`).
+  `combined=` is BLOCK when either says BLOCK.
+- A diff over the 64 KB that `reviewPrompt` keeps is not sent: agy would see part of it, so the line says
+  `verdict=not-reviewed reason="agy 못 봄: diff over 64 KB"` and the receipt decides.
+- When agy cannot review (not installed, quota, timeout, busy, error, refused material, no VERDICT line, the diff
+  cannot be read), the line says
+  `verdict=not-reviewed reason="agy 못 봄: <why> (exit N, DORI_AGY_...)"` and `combined=` is the review's verdict alone.
+  Only the exit code and dori-agy's status token are shown, never agy's stderr text or the prompt.
+- Exit 0 combined CLEAR, 1 BLOCK, 3 no combined verdict (no `dori review` receipt at this head yet), 2 usage.
+
+The lane puts the last line in its report; on `combined=BLOCK` it fixes the findings and asks for no merge. The lead runs
+`dori merge` only after a line with `combined=CLEAR` at the PR's current head.
+
 ## Limits
 
 `dori-agy` keeps a prompt from carrying what it should not, and keeps agy from taking more than the prompt: it checks

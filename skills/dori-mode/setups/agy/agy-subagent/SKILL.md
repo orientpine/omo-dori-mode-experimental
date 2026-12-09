@@ -71,6 +71,9 @@ dori-agy image -f "$f" --out <folder> --data public [--aspect 16:9|1:1|4:3|...] 
 
 There is no daily count cap: Google's own 5-hour and weekly quota is the limit.
 
+Before asking for a merge in a gated repo, run `bun skills/dori-mode/setups/agy/agy-review.ts <owner/repo>#<N>` after
+`dori review` and put its last `AGY_REVIEW` line in the report (README.md, "Second review before a merge").
+
 ## Never
 
 - Use agy as omo's model/provider, or relay omo's system prompt, tools or turns through it: that is a "raw model
