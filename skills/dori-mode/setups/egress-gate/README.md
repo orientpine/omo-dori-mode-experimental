@@ -203,9 +203,21 @@ use the same Discord application. Native cards, typed/modal replies and non-owne
 Both button paths write the private `card-receipts.jsonl` read by `owner_card_answer`; old rows do not need the optional
 `interaction` field. Do not import receipts from intake state.
 
-The one-lead migration sets `owner_proof.pick_clients: [1001]` for this Discord-listener route only.
-UID 1001 is **not** added to `clients`; ordinary Google reads and proxy requests from the intake UID remain denied.
-General lane access would require a separate owner-approved change. Firewall rules are unchanged.
+`owner_proof.pick_clients` grants access only to this Discord-listener route. Separately, under Q808 pick 1
+(card message `1580043749252272211`), the combined one-lead migration also adds UID 1001 (`oriclaw`)
+to **`clients`**, retaining 1005 (`yoodori`). Every process with UID 1001 gains the gate-level reads
+(including Gmail and Calendar), allowed CONNECT and Discord proxy access previously available to lanes
+by borrowing 1005. Writes retain their existing owner-basis, approval and rate-limit checks; Gmail send remains refused.
+The main account runs other services: imposing 1005's account-wide nft confinement on 1001 would disrupt them.
+Firewall rules are unchanged. These are equal **gate client rights**, not equal network isolation.
+
+After cutover, run writes directly as oriclaw (no bearer token). Example for an authorized Calendar insert:
+
+```sh
+curl -q --noproxy '*' --fail-with-body -sS -H "X-Dori-Owner-Message: ${CHANNEL_ID:?}/${MESSAGE_ID:?}" -H 'Content-Type: application/json' --data-binary "@${EVENT_JSON:?}" 'http://127.0.0.1:3129/www.googleapis.com/calendar/v3/calendars/primary/events'
+```
+
+Use the owner message or verified card's own channel/message IDs, not the interaction ID.
 The gate uses the interaction snowflake's creation time to share a 2.5-second deadline across the observer wait
 and callback. Upstream refusals log the HTTP status, not the callback token or response text.
 Once claimed, a refused or timed-out callback leaves no basis and cannot be retried for that interaction.

@@ -3,10 +3,10 @@ set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 077
 qa=/home/oriclaw/.dori/qa/dori-one-lead-migrate
-src=$qa/gate-src/skills/dori-mode/setups/egress-gate
+src=$qa/gate-client-src/skills/dori-mode/setups/egress-gate
 base=/var/backups/dori-gate-picks
 gate_sha=546b7cf7a62f99c47ed99277017fcae109417e2b1d031ff45be4c4ecb332ebd1
-test_sha=5321d03377556d3dfe5c2d8c86b5a6012c03345d5b612448ab34141cf3ab433d
+test_sha=1d7deb93d09bbcd7ff3cd0cdab872296b1d4cf6e1900ef0173022ab38f135dd2
 ctl_sha=1aebac59669c4d67a648c31eb01a55c871ef30cc34d3d31f478fa0e6dcc80bd0
 undo_sha=1d7835ea83561b6b08a8328001fa9d58456cadf1def4e9a0b53ad93f4181e093
 check() { printf '%s  %s\n' "$1" "$2" | sha256sum --check --status; }
@@ -16,8 +16,8 @@ case "${1:---dry-run}" in
     check "$ctl_sha" "$src/gatectl.py"
     check "$undo_sha" "$src/migrations/one-lead/root-gate-rollback.sh"
     echo 'APPLY: candidate pins OK; real apply requires identical payloads from local merged main.'
-    echo 'Back up config and code; enable intake_picks and pick_clients=[1001]; clients, admins and firewall unchanged.'
-    echo 'Restart gate; verify READY, status, pick-route access, Google client denial, MCP OFF and offline receipts; rollback on failure.'
+    echo 'One backup and restart: enable intake_picks and pick_clients=[1001]; admit 1001 alongside 1005 to clients.'
+    echo 'No admin, token-client or firewall edits. Check both clients, proofless write rejection, pick route and receipts; rollback on failure.'
     exit 0;;
   --apply) ;;
   *) exit 2;;
@@ -61,6 +61,8 @@ stage_file gatectl.py gatectl.py "$ctl_sha"
 cmp -s "$stage/gatectl.py" /opt/dori-gate/gatectl.py
 stage_file test_gate.py test_gate.py "$test_sha"
 stage_file migrations/one-lead/root-gate-rollback.sh rollback.sh "$undo_sha"
+# The separately reviewed full-client grant must itself be on main, not merely the gate payloads from #591.
+stage_file migrations/one-lead/root-gate-apply-v4.sh apply.sh "$(sha256sum -- "$0" | cut -d' ' -f1)"
 cfg=/etc/dori-gate/config.json
 [[ ! -L $cfg && $(stat -c %u "$cfg") == 0 ]]
 cp --preserve=all "$cfg" "$stage/original.json"
@@ -75,7 +77,7 @@ def require(ok):
     if not ok:
         raise SystemExit("Unsafe or unexpected gate configuration; no live change.")
 require(isinstance(c["clients"], list) and all(type(u) is int for u in c["clients"]) and 1005 in c["clients"])
-require(1001 not in c["clients"] and proof.get("pick_clients", []) in ([], [1001]))
+require(proof.get("pick_clients", []) in ([], [1001]))
 # Step C owns both keys and requires them to be absent when it starts. Never reset an existing grant.
 require("workspace_mcp" not in c and "mcp" not in c.get("grants", {}))
 require(c["listen"]["google"] == 3129 and c["listen"]["discord"] == 3130 and c["admins"])
@@ -102,6 +104,8 @@ custodians = {0, getpwnam("dori-gate").pw_uid}
 require(all(x.stat().st_uid in custodians for f in protected for x in (f, *f.parents) if x.exists()))
 proof["intake_picks"] = True
 proof["pick_clients"] = [1001]
+if 1001 not in c["clients"]:
+    c["clients"].append(1001)
 p.write_text(json.dumps(c, indent=2, ensure_ascii=False) + "\n")
 admin = 0 if 0 in c["admins"] else c["admins"][0]
 status.write_text(f'{int(admin)} {getpwuid(admin).pw_gid} {int(c["listen"]["google"])}\n')
@@ -144,14 +148,19 @@ setpriv --reuid=yoodori --regid="$(id -g yoodori)" --init-groups --no-new-privs 
   "http://127.0.0.1:$port/gmailmcp.googleapis.com/mcp/v1" |
   /usr/bin/python3 -I -c 'import json,sys; b,s=sys.stdin.read().rsplit("\n",1); sys.exit(int(s!="403" or json.loads(b)!={"error":"google-host-denied"}))'
 probe() {
-  "${as_lane[@]}" /usr/bin/curl -q --noproxy '*' --silent --show-error --max-time 5 \
-    -X "$1" --write-out '\n%{http_code}' "$2" |
+  setpriv --reuid="$1" --regid="$(id -g "$1")" --init-groups --no-new-privs \
+    /usr/bin/curl -q --noproxy '*' --silent --show-error --max-time 15 \
+    -X "$2" --write-out '\n%{http_code}' "$3" |
     /usr/bin/python3 -I -c 'import json, sys; body, status = sys.stdin.read().rsplit("\n", 1)
-sys.exit(0 if status == "403" and json.loads(body) == {"error": sys.argv[1]} else 1)' "$3"
+sys.exit(0 if status == sys.argv[1] and json.loads(body) == json.loads(sys.argv[2]) else 1)' "$4" "$5"
 }
 # An expired id cannot emit a callback; the denial proves the request reached the pick verifier.
-probe POST 'http://127.0.0.1:3130/_gate/fork-picks/1' card-pick-expired
-probe GET "http://127.0.0.1:$port/gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=1&fields=resultSizeEstimate" client-uid-required
+probe oriclaw POST 'http://127.0.0.1:3130/_gate/fork-picks/1' 403 '{"error":"card-pick-expired"}'
+for account in oriclaw yoodori; do
+  # Request only the response type, not IDs, titles, event contents or mail.
+  probe "$account" GET "http://127.0.0.1:$port/www.googleapis.com/calendar/v3/users/me/calendarList?maxResults=1&fields=kind" 200 '{"kind":"calendar#calendarList"}'
+  probe "$account" POST "http://127.0.0.1:$port/www.googleapis.com/calendar/v3/calendars/primary/events" 403 '{"error":"owner-message-required"}'
+done
 mkdir "$stage/fixture"
 install -m 644 /opt/dori-gate/gate.py "$stage/fixture/gate.py"
 install -m 644 "$stage/test_gate.py" "$stage/fixture/test_gate.py"
@@ -162,9 +171,10 @@ unshare --net /bin/bash -ec '
   exec setpriv --reuid=nobody --regid="$(id -g nobody)" --clear-groups --no-new-privs \
     /usr/bin/python3 -IB "$1/test_gate.py" GateTests.test_intake_pick_basis \
       GateTests.test_the_gateway_session_identifies_and_records_each_tap GateTests.test_calendar_insert_from_legacy_owner_card_receipt \
-      GateTests.test_pick_waits_share_dispatch_and_bound_parked_connections
+      GateTests.test_pick_waits_share_dispatch_and_bound_parked_connections \
+      GateTests.test_full_client_cutover_retains_reads_but_not_write_authority
 ' fixture "$stage/fixture" >/dev/null 2>&1
 systemctl is-active --quiet dori-gate
 [[ $(systemctl show -p InvocationID --value dori-gate) == "$invocation" ]]
 armed=0
-echo "VERIFIED: gateway ready, gatectl OK, UID 1001 pick-only, Google read refused, isolated receipts OK. Backup: $base"
+echo "VERIFIED: gateway ready, gatectl and receipts OK, 1001 pick route OK, both client reads passed and proofless writes refused. Backup: $base"
