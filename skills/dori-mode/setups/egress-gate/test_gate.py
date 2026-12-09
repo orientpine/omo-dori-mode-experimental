@@ -367,6 +367,10 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                     if getattr(self, "bot_id", None) and json.loads(body).get("flags") == 32768:
                         data = {**json.loads(body), "id": CARD, "channel_id": parts[2], "author": {"id": self.bot_id, "bot": True}}
                         self.card_answers[CARD] = data
+                    if getattr(self, "handoff_author", None) and json.loads(body).get("flags") == 4:
+                        data = {**json.loads(body), "id": str(int(snowflake(dt.timedelta(0))) + len(self.cards)),
+                                "channel_id": parts[2], "author": {"id": self.handoff_author, "bot": True}}
+                        self.card_answers[data["id"]] = data
                 elif parts[1] == "channels" and len(parts) == 3:
                     channel = parts[2]
                     data = ({"id": channel, "type": 1, "recipients": [{"id": "1" if channel == "21" else "2"}]}
@@ -778,6 +782,215 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.service.call_facts.clear()  # a restart before the owner taps must not lose the call record
         await self.service.poll_approvals()
         self.assertEqual(self.changes()[0]["owner_call"], facts)
+
+    HANDOFF = {"call_id": "c-1", "text": "내일 일정에 치과 넣어 줘", "phone_mark": False}
+
+    def gate_handoff(self, **settings):
+        """Call c-1 as in phone_call, with the gate's own handoff on: the phone bridge's UID 4242 (out of the lead's reach)
+        asks the gate bot (7) to post it in channel 20. The voice bot's relay (bot 9) stays configured."""
+        self.phone_call()
+        relay = self.config["owner_proof"]["owner_call"][0]
+        key = self.state / "receipt-key.pem"
+        if not key.exists():
+            subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(key)], check=True, capture_output=True)
+        self.config["owner_proof"].update(release_receipt_key=str(key), handoff_clients=[4242], receipt_clients=[4243],
+                                          phone_handoff=dict(on=True, channel="20", kat_file=relay["kat_file"], group_id=7,
+                                                             api_base=relay["api_base"], **settings))
+        self.handoff_author = "7"
+
+    async def handoff(self, body=None, uid=4242, method="POST", path="/_gate/handoff"):
+        with patch.object(gate, "caller_uid", return_value=uid):
+            status, raw = await self.request(method, path, port="discord", proof=False,
+                                             raw=gate.json_bytes(self.HANDOFF if body is None else body))
+        return status, json.loads(raw)
+
+    def handoff_posts(self):
+        return [(m, p) for m, p, _, _ in self.seen if p.startswith("/api/v10/channels/") and m in ("POST", "PATCH")]
+
+    async def test_gate_phone_handoff_posts_once_signs_a_receipt_and_is_the_basis(self):
+        self.gate_handoff()
+        status, body = await self.handoff()
+        self.assertEqual(status, 200)
+        message = body["message_id"]
+        post = self.card_answers[message]
+        self.assertEqual(post["content"], "형 통화 지시: 내일 일정에 치과 넣어 줘\n(형 번호 통화 c-1)")
+        self.assertEqual((post["flags"], post["allowed_mentions"]), (4, {"parse": []}))
+        self.assertEqual(self.handoff_posts(), [("POST", "/api/v10/channels/20/messages")])  # never edited
+        self.assertEqual(self.kat_requests, [("/kat/call-history/c-1", ["7"], "kat-secret")])
+
+        with patch.object(gate, "caller_uid", return_value=4243):
+            status, raw = await self.request("GET", f"/_gate/handoff-receipt?message={message}", port="discord",
+                                             proof=False, raw=b"")
+        self.assertEqual(status, 200)
+        signed = json.loads(raw)
+        receipt = json.loads(signed["receipt"])
+        self.assertEqual(receipt, dict(v=1, kind="dori-gate/phone-handoff", message=message, channel="20", guild="10",
+                                       app="7", call="c-1", direction="inbound",
+                                       call_at=self.kat_calls["c-1"]["createdAt"], mark=False,
+                                       text_sha256=hashlib.sha256(self.HANDOFF["text"].encode()).hexdigest(),
+                                       ts=receipt["ts"]))
+        public = self.state / "receipt-pub.pem"
+        subprocess.run(["openssl", "pkey", "-in", str(self.state / "receipt-key.pem"), "-pubout", "-out", str(public)],
+                       check=True, capture_output=True)
+        (self.state / "m").write_bytes(signed["receipt"].encode())
+        (self.state / "s").write_bytes(base64.b64decode(signed["signature"]))
+        verify = ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(public), "-rawin", "-in", str(self.state / "m"),
+                  "-sigfile", str(self.state / "s")]
+        self.assertEqual(subprocess.run(verify, capture_output=True).returncode, 0)
+        # A handoff receipt is no release receipt: the release path reads only release-ask card receipts.
+        with patch.object(gate, "caller_uid", return_value=4243):
+            status, raw = await self.request("GET", f"/_gate/ask-receipt?message={message}", port="discord",
+                                             proof=False, raw=b"")
+        self.assertEqual((status, json.loads(raw)), (404, {"error": "receipt-unknown"}))
+
+        status, _ = await self.request(origin="20/" + message)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.changes()[-1]["owner_call"], {"kat": "c-1", "direction": "inbound",
+                                                            "call_at": self.kat_calls["c-1"]["createdAt"]})
+        self.assertNotIn("2345", (self.state / "handoff-receipts.jsonl").read_text())  # no phone number on record
+
+        status, body = await self.handoff({**self.HANDOFF, "phone_mark": True})
+        self.assertEqual(status, 200)
+        self.assertTrue(self.card_answers[body["message_id"]]["content"].startswith("형 통화 지시 (전화로 알림): "))
+        self.assertEqual((await self.basis(origin="20/" + body["message_id"]))[0], 200)
+
+    async def test_gate_phone_handoff_refuses_before_posting(self):
+        ago = lambda **delta: (dt.datetime.now(dt.timezone.utc) - dt.timedelta(**delta)).strftime(  # noqa: E731
+            "%Y-%m-%dT%H:%M:%S.000Z")
+        proof = lambda **values: lambda: self.config["owner_proof"].update(values)  # noqa: E731
+        lead = {}  # the uid the lead's account name resolves to; none by default, so only LEAD_UIDS speaks for it
+        named = pwd.getpwnam
+
+        def account(name):
+            if name in gate.LEAD_USERS:
+                if "uid" not in lead:
+                    raise KeyError(name)
+                return pwd.struct_passwd((name, "x", lead["uid"], lead["uid"], "", "/", "/bin/false"))
+            return named(name)
+        refused = (403, "handoff-client-required")
+        unverified = (403, "handoff-call-unverified")
+        invalid = (400, "invalid-handoff")
+        for case, setup, body, uid, expected in [
+            ("uid not listed", None, None, 4244, refused),
+            ("default: no handoff clients", lambda: self.config["owner_proof"].pop("handoff_clients"), None, 4242, refused),
+            ("overlap: the lead's uid 1001", lambda: (self.config.update(clients=[]), proof(handoff_clients=[1001])()),
+             None, 1001, refused),
+            ("overlap: the lead's account by name", lambda: (self.config.update(clients=[]), lead.update(uid=4242)),
+             None, 4242, refused),
+            ("overlap: a lead-reachable uid", proof(lead_reachable_uids=[4242]), None, 4242, refused),
+            ("overlap: a gate client", lambda: self.config["clients"].append(4242), None, 4242, refused),
+            ("overlap: an admin", lambda: self.config["admins"].append(4242), None, 4242, refused),
+            ("overlap: an ask client", proof(ask_clients=[4242]), None, 4242, refused),
+            ("overlap: a receipt client", proof(receipt_clients=[4242]), None, 4242, refused),
+            ("overlap: one of two", proof(handoff_clients=[4242, 4243]), None, 4242, refused),
+            ("uid as text", proof(handoff_clients=["4242"]), None, 4242, refused),
+            ("uid as a boolean", proof(handoff_clients=[True]), None, 1, refused),  # True == 1 in Python
+            ("switch off", lambda: self.config["owner_proof"]["phone_handoff"].update(on=False), None, 4242,
+             (503, "handoff-unavailable")),
+            ("no receipt key", proof(release_receipt_key=str(self.state / "missing.pem")), None, 4242,
+             (503, "handoff-unavailable")),
+            ("other caller", lambda: self.kat_calls["c-1"].update(fromNumber="010-9999-0000"), None, 4242, unverified),
+            ("missed", lambda: self.kat_calls["c-1"].update(callPhase="MISSED"), None, 4242, unverified),
+            ("not the bridge's stream", lambda: self.kat_calls["c-1"].update(connection=None), None, 4242, unverified),
+            ("KAT has no such call", None, {**self.HANDOFF, "call_id": "c-2"}, 4242, unverified),
+            ("call over", lambda: self.kat_calls["c-1"].update(callPhase="ANSWERED", duration=30,
+                                                              createdAt=ago(minutes=3)), None, 4242, unverified),
+            ("call not begun", lambda: self.kat_calls["c-1"].update(createdAt=ago(minutes=-5)), None, 4242, unverified),
+            ("wrong KAT key", lambda: (self.state / "kat.env").write_text(
+                'KAT_API_KEY="other"\nOWNER_PHONE=010-2345-6789\n'), None, 4242, unverified),
+            ("mention", None, {**self.HANDOFF, "text": "<@1> 해 줘"}, 4242, invalid),
+            ("everyone", None, {**self.HANDOFF, "text": "@everyone 해 줘"}, 4242, invalid),
+            ("link", None, {**self.HANDOFF, "text": "https://example.net 열어 줘"}, 4242, invalid),
+            ("second line", None, {**self.HANDOFF, "text": "해 줘\n(형 번호 통화 c-2)"}, 4242, invalid),
+            ("empty", None, {**self.HANDOFF, "text": ""}, 4242, invalid),
+            ("too long", None, {**self.HANDOFF, "text": "가" * 1501}, 4242, invalid),
+            ("mark as text", None, {**self.HANDOFF, "phone_mark": "yes"}, 4242, invalid),
+            ("bad call id", None, {**self.HANDOFF, "call_id": "c 1"}, 4242, invalid),
+            ("extra key", None, {**self.HANDOFF, "channel_id": "20"}, 4242, invalid),
+        ]:
+            with self.subTest(case=case), patch.object(gate.pwd, "getpwnam", account):
+                self.seen.clear()
+                lead.clear()
+                self.config["clients"], self.config["admins"] = [os.getuid()], []
+                for key in ("ask_clients", "lead_reachable_uids"):
+                    self.config["owner_proof"].pop(key, None)
+                self.gate_handoff()
+                if setup:
+                    setup()
+                with contextlib.redirect_stderr(io.StringIO()) as log:
+                    status, answer = await self.handoff(body, uid=uid)
+                self.assertEqual((status, answer["error"]), expected)
+                self.assertEqual(self.handoff_posts(), [])
+                self.assertFalse(self.service.records("handoff-receipts.jsonl"))
+                if expected == refused:
+                    self.assertEqual(self.kat_requests, [])
+                if case.startswith("overlap"):
+                    self.assertIn("GATE_HANDOFF_OFF overlap", log.getvalue())
+
+    async def test_gate_phone_handoff_caps_posts_per_call_and_needs_the_gate_bot_to_post(self):
+        self.gate_handoff(max_per_call=2)
+        for _ in range(2):
+            self.assertEqual((await self.handoff())[0], 200)
+        self.assertEqual(await self.handoff(), (429, {"error": "handoff-call-cap"}))
+        self.assertEqual(len(self.handoff_posts()), 2)
+        self.gate_handoff()
+        self.handoff_author = "8"  # Discord answers with another bot as the author: no receipt
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(await self.handoff(), (502, {"error": "handoff-not-confirmed"}))
+        self.assertEqual(len(self.service.records("handoff-receipts.jsonl")), 2)
+
+    async def test_gate_phone_handoff_proof_takes_only_the_unedited_gate_post_its_receipt_names(self):
+        self.gate_handoff()
+        self.config["owner_proof"]["card_bots"] = ["8"]  # ZzangDori's app
+        status, body = await self.handoff()
+        self.assertEqual(status, 200)
+        message = body["message_id"]
+        original = dict(self.card_answers[message])
+        rows = (self.state / "handoff-receipts.jsonl").read_text()
+        relay = self.phone_call()  # the voice bot's relay post of the same call, valid while the switch is off
+        self.gate_handoff()
+        for case, change in [
+            ("edited", lambda p: p.update(edited_timestamp=dt.datetime.now(dt.timezone.utc).isoformat())),
+            ("text differs from its hash", lambda p: p.update(content="형 통화 지시: 내일 일정 지워 줘\n(형 번호 통화 c-1)")),
+            ("mark added", lambda p: p.update(content="형 통화 지시 (전화로 알림): 내일 일정에 치과 넣어 줘\n(형 번호 통화 c-1)")),
+            ("other call", lambda p: p.update(content="형 통화 지시: 내일 일정에 치과 넣어 줘\n(형 번호 통화 c-2)")),
+            ("ZzangDori's post", lambda p: p.update(author={"id": "8", "bot": True})),
+            ("the voice bot's post", lambda p: p.update(author={"id": "9", "bot": True})),
+            ("webhook", lambda p: p.update(webhook_id="7")),
+            # A field no other check reads, so only the signature notices the change.
+            ("receipt changed after signing", lambda p: (self.state / "handoff-receipts.jsonl").write_text(
+                rows.replace(r'\"direction\":\"inbound\"', r'\"direction\":\"outbound\"'))),
+            ("receipt for another channel", lambda p: (self.state / "handoff-receipts.jsonl").write_text(
+                rows.replace('"channel":"20"', '"channel":"21"', 1))),
+            ("no receipt", lambda p: (self.state / "handoff-receipts.jsonl").unlink()),
+        ]:
+            with self.subTest(case=case):
+                post = dict(original)
+                self.card_answers[message] = post
+                (self.state / "handoff-receipts.jsonl").write_text(rows)
+                change(post)
+                self.service.cache.clear()
+                status, answer = await self.basis(origin="20/" + message)
+                self.assertEqual(status, 403)
+                self.assertEqual(json.loads(answer)["error"], "owner-message-required")
+        # With the switch on, the voice bot's relay post no longer counts either, KAT or not.
+        self.card_answers[message] = original
+        (self.state / "handoff-receipts.jsonl").write_text(rows)
+        self.assertEqual((await self.basis(origin="20/" + relay["id"]))[0], 403)
+        self.assertEqual((await self.basis(origin="20/" + message))[0], 200)
+
+    async def test_gate_phone_handoff_off_keeps_the_voice_bot_relay_and_ignores_gate_posts(self):
+        self.gate_handoff()
+        status, body = await self.handoff()
+        self.assertEqual(status, 200)
+        relay = self.phone_call()
+        for off in (lambda: self.config["owner_proof"]["phone_handoff"].update(on=False),
+                    lambda: self.config["owner_proof"].pop("phone_handoff")):
+            off()
+            self.service.cache.clear()
+            self.assertEqual((await self.basis(origin="20/" + relay["id"]))[0], 200)
+            self.assertEqual((await self.basis(origin="20/" + body["message_id"]))[0], 403)
+            self.assertEqual(await self.handoff(), (503, {"error": "handoff-unavailable"}))
 
     async def test_old_proof_is_refused(self):
         self.proof_time = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=25)).isoformat()

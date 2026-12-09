@@ -183,6 +183,64 @@ after an approval card, never a phone number. Outbound mail, outside invites and
 the web window takes no URL from such a post. Only the number is proven, not the words: the post is the voice bot's
 transcript, so the relay Dori's account can still word a post during a real call of his.
 
+**Gate-posted phone handoffs** (design OKDORI-HANDOFF-AUTHORITY option A, lead hc:t7m 2026-12-09). The relay above
+trusts a voice bot whose token and bridge sit in an account the lead can reach. With this feature the gate's own bot
+posts the handoff, and only that post counts. It is **off by default** and needs two settings:
+
+- `owner_proof.handoff_clients` (default `[]`): the UIDs that may call `POST /_gate/handoff` on the Discord loopback
+  listener. Empty means every call is refused with `403 handoff-client-required`.
+- `owner_proof.phone_handoff` (default absent): `on` (the switch, default `false`), `channel` (the handoff channel
+  id), `kat_file`, `group_id` (and optional `api_base`, `call_seconds` 900, `grace_seconds` 120), exactly as in an
+  `owner_call` relay, and `max_per_call` (10). It reuses `owner_proof.release_receipt_key` to sign receipts.
+- `owner_proof.lead_reachable_uids` (default `[]`): every account the lead can `sudo` into (`sudo -n -l` of the
+  lead's account).
+
+A handoff client must be out of the lead's reach. The gate drops the whole `handoff_clients` list, logs
+`GATE_HANDOFF_OFF overlap` (at start and on each call) and refuses every caller when any entry is the lead's own
+account (uid 1001 and the `oriclaw` account, built in), a UID in `lead_reachable_uids`, or a UID the gate already
+serves for anything else: `clients`, `admins`, `token_clients`, `ask_clients`, `receipt_clients` or `pick_clients`.
+An entry that is not an integer turns the list off too (`GATE_HANDOFF_OFF invalid`).
+
+`POST /_gate/handoff` takes exactly `{"call_id": "<KAT call id>", "text": "<what he ordered>", "phone_mark": false}`
+(4 KiB at most). `text` is one line of 1 to 1500 printable characters with no `<`, `>`, `@`, backtick, backslash or
+link. `phone_mark: true` adds the ` (전화로 알림)` head. The bridge's own flags prove nothing. The gate asks KAT itself
+for the call, with the same checks as an `owner_call` relay (stream call, connected, the other party `OWNER_PHONE`),
+and the request must arrive inside that call's window. It then posts
+`형 통화 지시[ (전화로 알림)]: <text>\n(형 번호 통화 <call id>)` with its own bot (`allowed_mentions` none, no embeds)
+to `phone_handoff.channel`, and never edits that post afterwards. Next it appends a row to `handoff-receipts.jsonl`
+holding a signed receipt and returns `{"message_id": "…"}`. The receipt is
+`{"app","call","call_at","channel","direction","guild","kind":"dori-gate/phone-handoff","mark","message","text_sha256","ts","v":1}`,
+serialised as canonical JSON and signed with Ed25519, the same way as release-ask receipts, under a different
+`kind`. It never carries a phone number. Errors:
+
+- `403 handoff-client-required`.
+- `503 handoff-unavailable`: the switch is off, there is no channel or receipt key, the channel is outside the owner
+  guild, or signing failed. In the last case the post stands without a receipt and never counts.
+- `400 invalid-handoff`.
+- `403 handoff-call-unverified`: nothing was posted.
+- `429 handoff-call-cap`: more than `max_per_call` posts for one call within `max_age_hours`.
+- `502 handoff-not-confirmed`: Discord's answer was not the gate bot's post of that exact text.
+
+A `receipt_clients` UID reads a receipt with `GET /_gate/handoff-receipt?message=<id>`, which returns
+`{"receipt","signature"}` or `404 receipt-unknown`.
+
+With `phone_handoff.on` true, `proof()` accepts a phone call basis only when all of these hold:
+
+- the post is the gate bot's own (no webhook) in `phone_handoff.channel`;
+- it is unedited (no `edited_timestamp`) and shaped exactly as the head, one line of text and the call line;
+- exactly one receipt row names that channel and message within `max_age_hours`, and its signature verifies under the
+  gate key;
+- the receipt's call id, mark and `text_sha256` match the post.
+
+The `owner_call` relay branch is skipped then, so no other bot's post counts, ZzangDori's and the voice bot's
+included. Change records keep the same `owner_call: {"kat", "direction", "call_at"}`. With the switch off (or
+`phone_handoff` absent) nothing changes: the `owner_call` relay works as above and gate posts are not a basis.
+
+Not in this change: the root install line. It comes later together with step ④ of the move, when the phone bridge
+moves to a new `dori-phone` system account that is in no sudoers runas list of the lead. Root then installs this
+`gate.py`, sets `lead_reachable_uids`, `phone_handoff` (with `on: true`) and `handoff_clients: [uid(dori-phone)]`,
+and restarts the gate. Until then `handoff_clients` stays empty and the OkDori relay keeps working.
+
 The receipt comes from the gate's own Discord gateway session with the proof token (`owner_proof.gateway_url`, default
 `wss://gateway.discord.gg/?v=10&encoding=json`; Discord sends every session of a bot the same events), which records
 each `INTERACTION_CREATE`: who tapped, which button, on which message in which channel. Only an `UPDATE_MESSAGE`

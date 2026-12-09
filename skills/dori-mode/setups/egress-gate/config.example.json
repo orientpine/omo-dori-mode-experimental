@@ -48,7 +48,16 @@
       "channels": ["REPLACE_WITH_HANDOFF_CHANNEL_ID"],
       "group_id": "REPLACE_WITH_KAT_GROUP_ID_NUMBER",
       "kat_file": "/var/lib/dori-gate/kat.env"
-    }]
+    }],
+    "handoff_clients": [],
+    "lead_reachable_uids": [],
+    "phone_handoff": {
+      "on": false,
+      "channel": "REPLACE_WITH_HANDOFF_CHANNEL_ID",
+      "group_id": "REPLACE_WITH_KAT_GROUP_ID_NUMBER",
+      "kat_file": "/var/lib/dori-gate/kat.env",
+      "max_per_call": 10
+    }
   },
   "owner_order": {
     "api_base": "http://127.0.0.1:8810",
