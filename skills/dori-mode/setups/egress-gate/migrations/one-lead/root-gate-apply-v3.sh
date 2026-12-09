@@ -5,17 +5,19 @@ umask 077
 qa=/home/oriclaw/.dori/qa/dori-one-lead-migrate
 src=$qa/gate-src/skills/dori-mode/setups/egress-gate
 base=/var/backups/dori-gate-picks
-gate_sha=94dc916030f4adfde9e48c20f184cb06cca005832a673e472d242e46efdf622a
-test_sha=7263cd1614bd2dba486b52217c9b3eefa4ddc49beb92e5049d97247274e5a1a4
+gate_sha=6521e50debc36504b2850c9f36f4cd00816b204af36b7fc36bdc81d6e95549ce
+test_sha=385ad246749510597b4ad329b808fbf8cf875a7588bc6fbf99c14f62b4d9e906
+ctl_sha=1aebac59669c4d67a648c31eb01a55c871ef30cc34d3d31f478fa0e6dcc80bd0
 undo_sha=1d7835ea83561b6b08a8328001fa9d58456cadf1def4e9a0b53ad93f4181e093
 check() { printf '%s  %s\n' "$1" "$2" | sha256sum --check --status; }
 case "${1:---dry-run}" in
   --dry-run)
     check "$gate_sha" "$src/gate.py"; check "$test_sha" "$src/test_gate.py"
+    check "$ctl_sha" "$src/gatectl.py"
     check "$undo_sha" "$src/migrations/one-lead/root-gate-rollback.sh"
     echo 'APPLY: candidate pins OK; real apply requires identical payloads from local merged main.'
     echo 'Back up config and code; enable intake_picks and pick_clients=[1001]; clients, admins and firewall unchanged.'
-    echo 'Restart gate; verify READY, status, pick-route access, Google client denial and offline receipts; rollback on failure.'
+    echo 'Restart gate; verify READY, status, pick-route access, Google client denial, MCP OFF and offline receipts; rollback on failure.'
     exit 0;;
   --apply) ;;
   *) exit 2;;
@@ -27,7 +29,7 @@ flock -n 9
 [[ $(id -u oriclaw) == 1001 && $(id -u yoodori) == 1005 && $(systemctl show dori-gate -p User --value) == dori-gate ]]
 systemctl is-active --quiet dori-gate
 check 4a278db9410344228afcf705e2e8c608a59257def3edcd35e5fb1ed15b61e48d /opt/dori-gate/gate.py
-check 1aebac59669c4d67a648c31eb01a55c871ef30cc34d3d31f478fa0e6dcc80bd0 /opt/dori-gate/gatectl.py
+check "$ctl_sha" /opt/dori-gate/gatectl.py
 stage=$(mktemp -d /run/gate-picks.XXXXXXXX)
 armed=0
 partial=0
@@ -55,6 +57,8 @@ stage_file() {
   check "$3" "$stage/$2"
 }
 stage_file gate.py gate.py "$gate_sha"
+stage_file gatectl.py gatectl.py "$ctl_sha"
+cmp -s "$stage/gatectl.py" /opt/dori-gate/gatectl.py
 stage_file test_gate.py test_gate.py "$test_sha"
 stage_file migrations/one-lead/root-gate-rollback.sh rollback.sh "$undo_sha"
 cfg=/etc/dori-gate/config.json
@@ -72,6 +76,8 @@ def require(ok):
         raise SystemExit("Unsafe or unexpected gate configuration; no live change.")
 require(isinstance(c["clients"], list) and all(type(u) is int for u in c["clients"]) and 1005 in c["clients"])
 require(1001 not in c["clients"] and proof.get("pick_clients", []) in ([], [1001]))
+# Step C owns both keys and requires them to be absent when it starts. Never reset an existing grant.
+require("workspace_mcp" not in c and "mcp" not in c.get("grants", {}))
 require(c["listen"]["google"] == 3129 and c["listen"]["discord"] == 3130 and c["admins"])
 require(proof.get("card_answers", True) is not False and proof.get("card_answer_words", [1]))
 require(c.get("discord_api_base", "https://discord.com/api/v10") == "https://discord.com/api/v10")
@@ -131,6 +137,12 @@ invocation=$(systemctl show -p InvocationID --value dori-gate)
   IFS= read -r -t 30 -u "$feed" entry && [[ $entry == GATE_GATEWAY_READY ]]
 )
 setpriv --reuid="$admin" --regid="$gid" --clear-groups /usr/bin/python3 -I /opt/dori-gate/gatectl.py --port "$port" status >/dev/null 2>&1
+/usr/bin/python3 -I -c 'import json,sys; c=json.load(open(sys.argv[1])); sys.exit(int("workspace_mcp" in c or "mcp" in c.get("grants", {})))' "$cfg"
+# Verify the running router, not just the on-disk config. An MCP GET cannot invoke a tool.
+setpriv --reuid=yoodori --regid="$(id -g yoodori)" --init-groups --no-new-privs \
+  /usr/bin/curl -q --noproxy '*' --silent --show-error --max-time 5 --write-out '\n%{http_code}' \
+  "http://127.0.0.1:$port/gmailmcp.googleapis.com/mcp/v1" |
+  /usr/bin/python3 -I -c 'import json,sys; b,s=sys.stdin.read().rsplit("\n",1); sys.exit(int(s!="403" or json.loads(b)!={"error":"google-host-denied"}))'
 probe() {
   "${as_lane[@]}" /usr/bin/curl -q --noproxy '*' --silent --show-error --max-time 5 \
     -X "$1" --write-out '\n%{http_code}' "$2" |
