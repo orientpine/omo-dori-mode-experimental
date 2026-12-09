@@ -36,6 +36,9 @@ export type QuestionMeta = { readonly thread?: string | null; readonly session?:
 export const RELEASE_ASK_MARKER = "[release-ask]";
 export const RELEASE_MEANINGS = ["go", "later", "no"] as const;
 const meaningsLine = (meanings: readonly string[]): string => `-# ${RELEASE_ASK_MARKER} meanings: ${meanings.map((m, i) => `${i + 1}=${m}`).join(" ")}`;
+// the button a tap pressed and who pressed it, kept on the answer
+type Tap = { readonly index: number; readonly by: string };
+const tapped = (tap?: Tap): Pick<Question, "answerIndex" | "answerBy"> => (tap ? { answerIndex: tap.index, answerBy: tap.by } : {});
 const marked = (q: Question): string => (q.releaseAsk ? `${RELEASE_ASK_MARKER} ` : "");
 
 export type Question = {
@@ -55,7 +58,8 @@ export type Question = {
   status: "open" | "answered";
   answer?: string;
   answerKind?: AnswerKind;
-  answerIndex?: number; // the tapped option's 0-based index (q:<id>:<i>), set for a button answer
+  answerIndex?: number; // the tapped option's 0-based index (q:<id>:<i>) and the tapper's Discord id, set for a button answer
+  answerBy?: string;
   answeredAt?: string;
 };
 
@@ -174,14 +178,14 @@ export class QuestionStore {
   }
 
   // a tap's answer once Discord took its fold: recorded, however long the store stays locked
-  answerPatiently(id: string, value: string, kind: AnswerKind, at: string, index?: number): Promise<Question | null> {
-    return this.lockedPatiently(() => this.answered(id, value, kind, at, index));
+  answerPatiently(id: string, value: string, kind: AnswerKind, at: string, tap?: Tap): Promise<Question | null> {
+    return this.lockedPatiently(() => this.answered(id, value, kind, at, tap));
   }
 
-  private answered(id: string, value: string, kind: AnswerKind, at: string, index?: number): Question | null {
+  private answered(id: string, value: string, kind: AnswerKind, at: string, tap?: Tap): Question | null {
     const current = this.get(id);
     if (!current || current.status !== "open") return null;
-    const q = this.update(id, (x) => Object.assign(x, { status: "answered", answer: value, answerKind: kind, ...(index === undefined ? {} : { answerIndex: index }), answeredAt: at })) ?? null;
+    const q = this.update(id, (x) => Object.assign(x, { status: "answered", answer: value, answerKind: kind, ...tapped(tap), answeredAt: at })) ?? null;
     if (q) appendFileSync(this.answersFile, `${JSON.stringify(q)}\n`, { mode: 0o600 });
     return q;
   }
@@ -207,6 +211,7 @@ export class QuestionStore {
       delete q.answer;
       delete q.answerKind;
       delete q.answerIndex;
+      delete q.answerBy;
       delete q.answeredAt;
     }));
   }
@@ -322,8 +327,12 @@ const doneText = (q: Question, w: DiscordWords, cut: boolean, shown?: string) =>
   const head = `${w.statusStyle === "emoji" ? "✅" : `[${w.answered}]`} **${q.id}** ${marked(q)}`;
   const tail = `\n→ **${shown ?? md(q.answer ?? "")}**\n-# ${q.answerKind === "text" ? w.byText : q.answerKind === "reply" ? w.byReply : w.byButton} · ${stamp(q.answeredAt, w)}`;
   const question = `${md(q.text)}${where(q)}`;
-  const room = DONE_TEXT_MAX - head.length - tail.length;
-  return head + (!cut || question.length <= room ? question : `${question.slice(0, Math.max(0, room - 1))}…`) + tail;
+  // a release-ask card keeps its meanings, and for a button answer who picked which, between the question and the answer
+  // lines, so the egress gate's last two lines stay the answer and its by-line
+  const picked = q.answerKind === "button" && q.answerIndex !== undefined && q.answerBy ? `\n-# ${RELEASE_ASK_MARKER} picked: ${q.answerIndex + 1} by ${q.answerBy}` : "";
+  const release = q.releaseAsk && q.meanings ? `\n${meaningsLine(q.meanings)}${picked}` : "";
+  const room = DONE_TEXT_MAX - head.length - release.length - tail.length;
+  return head + (!cut || question.length <= room ? question : `${question.slice(0, Math.max(0, room - 1))}…`) + release + tail;
 };
 export const doneCard = (q: Question, w: DiscordWords, ownerId = ""): object[] => {
   const shown = ownerId ? shownOption(q, ownerId, w) : undefined;
@@ -523,7 +532,7 @@ export class QuestionCards {
     let qid: string;
     let value: string;
     let kind: AnswerKind;
-    let index: number | undefined;
+    let tap: Tap | undefined;
     if (i.type === COMPONENT && cid.startsWith("q:")) {
       const [, id = "", opt = ""] = cid.split(":");
       const q = this.store.get(id);
@@ -535,7 +544,7 @@ export class QuestionCards {
         return { kind: "modal", qid: id };
       }
       [qid, value, kind] = [id, q?.options[Number(opt)] ?? "", "button"];
-      index = value ? Number(opt) : undefined;
+      tap = value ? { index: Number(opt), by: user } : undefined;
     } else if (i.type === MODAL_SUBMIT && cid.startsWith("m:")) {
       [qid, value, kind] = [cid.slice(2), modalValue(i.data?.components).trim(), "text"];
     } else return { kind: "ignored" };
@@ -560,10 +569,10 @@ export class QuestionCards {
     try {
       const fresh = release ? this.store.get(qid) : current;
       const at = this.at();
-      const folded: Question | null = value && fresh?.status === "open" ? { ...fresh, status: "answered", answer: value, answerKind: kind, ...(index === undefined ? {} : { answerIndex: index }), answeredAt: at } : null;
+      const folded: Question | null = value && fresh?.status === "open" ? { ...fresh, status: "answered", answer: value, answerKind: kind, ...tapped(tap), answeredAt: at } : null;
       const shown = folded ?? fresh;
       await this.respond(i, shown ? { type: UPDATE_MESSAGE, data: { components: this.card(shown) } } : { type: ACK_UPDATE });
-      const answered = folded ? await this.store.answerPatiently(qid, value, kind, at, index) : null;
+      const answered = folded ? await this.store.answerPatiently(qid, value, kind, at, tap) : null;
       return answered ? { kind: "answered", question: answered } : { kind: "stale", qid };
     } finally {
       release?.();

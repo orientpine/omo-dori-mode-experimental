@@ -749,10 +749,22 @@ test("a release-ask card needs one known meaning per option, and meanings belong
   expect(store.all()).toEqual([]);
 });
 
-test("a folded release-ask card keeps its marker in the record line and the question stays marked", async () => {
+test("a folded release-ask card keeps its marker, meanings and (for a button) who picked which between the question and the answer; the last two lines stay the answer and its by-line", async () => {
   const { cards, store, json } = setup();
-  await cards.ask("Release?", ["Yes", "No"], { releaseAsk: true, meanings: ["go", "no"] });
+  await cards.ask("Release?", ["Yes", "Later", "No"], { releaseAsk: true, meanings: ["go", "later", "no"] });
   await cards.handle(tap("q:Q1:1"));
-  expect(json(1).data.components[0].components[0].content).toBe("[answered] **Q1** [release-ask] Release?\n→ **No**\n-# button · 1/2, 03:04");
-  expect(store.get("Q1")).toMatchObject({ status: "answered", answer: "No", answerIndex: 1, releaseAsk: true });
+  const text = json(1).data.components[0].components[0].content as string;
+  expect(text).toBe(`[answered] **Q1** [release-ask] Release?\n-# [release-ask] meanings: 1=go 2=later 3=no\n-# [release-ask] picked: 2 by ${OWNER}\n→ **Later**\n-# button · 1/2, 03:04`);
+  expect(text.split("\n").slice(-2)).toEqual(["→ **Later**", "-# button · 1/2, 03:04"]);
+  expect(store.get("Q1")).toMatchObject({ status: "answered", answer: "Later", answerIndex: 1, answerBy: OWNER, releaseAsk: true });
+});
+
+test("a typed answer on a release-ask card folds with the meanings line and no picked line; a plain card's fold is unchanged", async () => {
+  const { cards, json } = setup();
+  await cards.ask("Release?", ["Yes", "No"], { releaseAsk: true, meanings: ["go", "no"] });
+  await cards.handle({ ...tap("m:Q1"), type: 5, data: { custom_id: "m:Q1", components: [{ type: 1, components: [{ type: 4, custom_id: "answer", value: "maybe monday" }] }] } });
+  expect(json(1).data.components[0].components[0].content).toBe("[answered] **Q1** [release-ask] Release?\n-# [release-ask] meanings: 1=go 2=no\n→ **maybe monday**\n-# typed · 1/2, 03:04");
+  await cards.ask("Plain?", ["Yes"]);
+  await cards.handle(tap("q:Q2:0"));
+  expect(json(3).data.components[0].components[0].content).toBe("[answered] **Q2** Plain?\n→ **Yes**\n-# button · 1/2, 03:04");
 });
