@@ -33,20 +33,18 @@ test("a review whose reviewer cannot start leaves the head free for the next one
   expect((await reviewPr(d, PR, { dir: DIR })).at(-1)).toMatch(/verdict=CLEAR/);
 });
 
-const run = (conclusion: string | null, status = "completed") => JSON.stringify({ total_count: 1, workflow_runs: [{ name: "ci", event: "pull_request", head_sha: A, status, conclusion }] });
+const run = (conclusion: string | null, status = "completed") => JSON.stringify({ total_count: 1, workflow_runs: [{ id: 1, workflow_id: 9, name: "ci", event: "pull_request", head_sha: A, status, conclusion }] });
 
-test("a pull_request run waiting for approval, with no check run, is refused by review and merge (#280)", async () => {
+test("a pull_request run waiting for approval, with no check run, refuses the merge, not the review (#280)", async () => {
   const w = world();
   const d = deps(w);
-  await reviewPr(d, PR, { dir: DIR });
   w.runs = run("action_required");
-  await expect(mergePr(d, PR)).rejects.toThrow("MERGE_REFUSED acme/app#7 unsupported:workflows (1 pull_request workflow run at this head: ci completed/action_required; this gate is for repos without CI)");
+  expect((await reviewPr(d, PR, { dir: DIR })).at(-1)).toMatch(/verdict=CLEAR/);
+  await expect(mergePr(d, PR)).rejects.toThrow("MERGE_REFUSED acme/app#7 workflows:not-green (1 pull_request workflow run at this head: ci completed/action_required; every run must finish green before dori merge)");
   expect(merges(w)).toEqual([]);
-  const tested = w.calls.filter((c) => c[0] === "bun").length;
-  await expect(reviewPr(d, PR, { dir: DIR })).rejects.toThrow(/^REVIEW_REFUSED acme\/app#7 unsupported:workflows \(1 pull_request workflow run at this head: ci completed\/action_required/);
-  expect(w.calls.filter((c) => c[0] === "bun")).toHaveLength(tested);
   w.runs = run(null, "queued");
-  await expect(mergePr(d, PR)).rejects.toThrow(/unsupported:workflows \(1 pull_request workflow run at this head: ci queued\/-/);
+  await expect(mergePr(d, PR)).rejects.toThrow(/workflows:not-green \(1 pull_request workflow run at this head: ci queued\/-/);
+  expect(merges(w)).toEqual([]);
 });
 
 test("runs that cannot be read or do not parse refuse instead of counting as none (#280)", async () => {
@@ -56,7 +54,7 @@ test("runs that cannot be read or do not parse refuse instead of counting as non
   w.runsFail = true;
   await expect(mergePr(d, PR)).rejects.toThrow(/^MERGE_REFUSED acme\/app#7 cannot read the pull_request workflow runs at aaaaaaaaaaaa: HTTP 502/);
   w.runsFail = false;
-  for (const bad of ["{", '{"total_count":2,"workflow_runs":[]}', '{"workflow_runs":"x"}']) {
+  for (const bad of ["{", '{"total_count":2,"workflow_runs":[]}', '{"workflow_runs":"x"}', '{"total_count":1,"workflow_runs":[{"name":"ci","status":"completed","conclusion":"success"}]}']) {
     w.runs = bad;
     await expect(mergePr(d, PR)).rejects.toThrow(/^MERGE_REFUSED acme\/app#7 cannot read the pull_request workflow runs at aaaaaaaaaaaa/);
   }

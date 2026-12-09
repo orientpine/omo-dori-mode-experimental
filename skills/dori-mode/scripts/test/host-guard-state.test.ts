@@ -47,7 +47,12 @@ test("dori guard prints its alert on a host without the flock program (macOS) an
   // Given: a PATH with every program of this host but flock(1), a memory floor every host is under
   const bin = join(state.dir, "bin");
   mkdirSync(bin);
-  for (const d of ["/usr/local/bin", "/usr/bin", "/bin"]) if (existsSync(d)) for (const n of readdirSync(d)) if (n !== "flock" && !existsSync(join(bin, n))) symlinkSync(join(d, n), join(bin, n));
+  // by name, not existsSync: a dangling link of the host (/usr/bin/grub-ntldr-img on GitHub's runner) would be linked twice
+  const linked = new Set(["flock"]);
+  for (const d of ["/usr/local/bin", "/usr/bin", "/bin"]) if (existsSync(d)) for (const n of readdirSync(d)) if (!linked.has(n)) {
+    linked.add(n);
+    symlinkSync(join(d, n), join(bin, n));
+  }
   const config = join(state.dir, "config.json");
   writeFileSync(config, JSON.stringify({ stateDir: join(state.dir, "state"), guard: { memFreeMinPct: 101, diskFreeMinGb: 0, panesMax: 0 } }));
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("DORI_"))), PATH: bin, DORI_CONFIG: config, DORI_ENV_FILE: join(state.dir, "none.env") };

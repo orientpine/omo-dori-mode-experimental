@@ -6,8 +6,8 @@ export const USAGE_MIDDLE = `  review <owner/repo#N> [--dir CHECKOUT] [--model M
                                        test rule, its reason kept in the tests receipt); mergeGate.testCommand next (TESTS_OK, or
                                        REVIEW_TESTS_FAILED and no review); then a fresh reviewer of another family than
                                        the lane's model reads the diff and the code and ends with VERDICT: CLEAR|BLOCK
-                                       (exit 1 on BLOCK). For repos without CI: a PR with GitHub checks or auto-merge is
-                                       refused (unsupported). Receipts: <stateDir>/receipts/<repo>_<N>@<sha>.<kind>.json
+                                       (exit 1 on BLOCK). A PR with auto-merge is refused (unsupported); merge also
+                                       needs green GitHub checks and pull_request runs, if any. Receipts: <stateDir>/receipts/<repo>_<N>@<sha>.<kind>.json
   merge <owner/repo#N> [--dry-run] [--delete-branch]
                                        MERGE_REFUSED <reason> unless the head has a CLEAR review receipt and a passing
                                        local test receipt; then gh pr merge --squash --match-head-commit <head>, read back

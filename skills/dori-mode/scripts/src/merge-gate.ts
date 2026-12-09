@@ -14,10 +14,10 @@ import { holdHead, prDiff } from "./merge-gate-head.ts";
 // dori review / dori merge: a PR merges only at the exact head commit a review receipt names (ported from dori-superagent
 // harness.ts review()/mergeGate(), MIT). A lane that changes a commit after its review has no receipt at the new head, so
 // dori merge refuses it, and gh pr merge --match-head-commit makes GitHub refuse a head that moved after the gate's read.
-// dori-superagent also refuses an empty check list ("never green"); the fork has no CI, so there every merge would be
-// refused. This gate is for repositories without CI: a passing local test run (dori review ran mergeGate.testCommand in
-// a clean checkout at that head) stands in for checks, and a PR that has GitHub checks or an auto-merge request is
-// refused as unsupported (MERGE_REFUSED unsupported:checks / unsupported:workflows / unsupported:queue, merge-gate-head.ts).
+// dori-superagent also refuses an empty check list ("never green"); a repo without CI would have every merge refused.
+// Here a passing local test run (dori review ran mergeGate.testCommand in a clean checkout at that head) is always needed,
+// and GitHub checks and pull_request workflow runs, when the PR has them, must all be green before dori merge
+// (checks:not-green / workflows:not-green, merge-gate-head.ts); an auto-merge request is refused (unsupported:queue).
 // The reviewer is a fresh run (explore.challengeCommand: omo -p, no session, read-only tools) of a reviewers.models id of
 // another family than the lane's model (reviewer-models.ts). A review inside the lane's own session
 // (omo-native-code-reviewer) leaves its only copy with the lane; this one the CLI runs and records itself.
@@ -218,10 +218,10 @@ export const viewPr = async (deps: Pick<FlowDeps, "run">, pr: PrRef): Promise<Vi
   return v;
 };
 
-// what this gate does not handle: GitHub checks (it has no check logic) and auto-merge or a merge queue (a merge that
-// happens later could take another head)
+// what this gate does not handle: auto-merge or a merge queue (a merge that happens later could take another head);
+// GitHub checks are judged at merge (merge-gate-head.ts)
 export const unsupported = (v: View): string | undefined =>
-  v.statusCheckRollup?.length ? `unsupported:checks (${v.statusCheckRollup.length} GitHub checks; this gate is for repos without CI)` : v.autoMergeRequest ? "unsupported:queue (auto-merge is on for this PR)" : undefined;
+  v.autoMergeRequest ? "unsupported:queue (auto-merge is on for this PR)" : undefined;
 
 export const REVIEW_SYSTEM = "You are a code reviewer. You may read files with the read, grep, find and ls tools; you cannot change anything or run code. Your final message is the review the user asks for, ending with the VERDICT line. You never ask questions.";
 
@@ -242,7 +242,7 @@ const cut = (text: string, max: number, file: string): string => {
 export const reviewPrompt = (pr: PrRef, sha: string, title: string, diff: string, root: string, diffFile: string, prior?: Prior): string => [
   `You are a code reviewer. Review pull request ${pr.id} ("${title}") at exactly head ${sha}.`,
   `The diff is below. The repository checked out at that head is ${root}; read files there with the read, grep, find and ls tools when the diff alone does not show whether the change is right.`,
-  "Context: this repository has no CI. dori merge refuses a PR that has GitHub checks, pull_request workflow runs or auto-merge (unsupported:checks / unsupported:workflows / unsupported:queue) and merges only at once, at this exact head, so paths that need CI checks, a merge queue or auto-merge cannot run here. Grade each finding by whether it can happen in this repository.",
+  "Context: dori merge needs a passing local test run at this exact head and merges only at once, at that head; GitHub checks and pull_request workflow runs, when the PR has them, must all be green first (checks:not-green / workflows:not-green), and a PR with auto-merge is refused (unsupported:queue), so paths that need a merge queue or auto-merge cannot run here. Grade each finding by whether it can happen in this repository.",
   "Check the change against the PR's stated goal: correctness, regressions, missing tests for changed behaviour, security issues (secrets, injection, unsafe shell use), and scope creep. Ignore style nits a formatter would fix.",
   "<<<DIFF",
   cut(diff, DIFF_BYTES, diffFile),
@@ -275,7 +275,7 @@ const tailOf = (r: Ran): string => `${r.out}\n${r.err}`.trim().slice(-1500);
 
 export type ReviewOptions = { readonly dir: string; readonly model?: string | undefined; readonly lane?: Lane | null; readonly noTest?: string };
 
-// dori review <pr>: the checkout at dir must be the PR's head, clean. A PR with checks or auto-merge is refused; the tests run there first
+// dori review <pr>: the checkout at dir must be the PR's head, clean. A PR with auto-merge is refused; the tests run there first
 // (a failing run writes its receipt and no review is asked for); then reviewers are tried in order until one prints a
 // VERDICT line. Each receipt is keyed by the head SHA it was made at. The checkout and the PR head are read again after
 // the tests, after the diff and after the review: a test run that edits files, or a push meanwhile, writes no receipt (a
@@ -371,8 +371,8 @@ export const reviewPr = async (deps: FlowDeps, pr: PrRef, opts: ReviewOptions): 
   throw new GateRefusal(`REVIEW_FAILED ${pr.id}: no reviewer printed a VERDICT line: ${failures.join(" | ")}`);
 };
 
-// dori merge <pr>: refuses with MERGE_REFUSED <reason> unless the current head has a CLEAR review receipt and a passing
-// local test receipt and the PR has no checks or auto-merge; then merges with --match-head-commit at that head.
+// dori merge <pr>: MERGE_REFUSED <reason> unless the head has a CLEAR review receipt, a passing local test receipt, only
+// green GitHub checks and pull_request runs (if any) and no auto-merge; then merges with --match-head-commit at that head.
 export const mergePr = async (deps: FlowDeps, pr: PrRef, opts: { readonly dryRun?: boolean; readonly deleteBranch?: boolean } = {}): Promise<string> => {
   const v = await viewPr(deps, pr);
   if (v.state !== "OPEN") throw new GateRefusal(`MERGE_REFUSED ${pr.id} is ${v.state}, not open`);
