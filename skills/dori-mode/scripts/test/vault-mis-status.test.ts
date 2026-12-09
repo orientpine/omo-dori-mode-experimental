@@ -40,7 +40,7 @@ test("second projection discards upstream secrets and refuses unrecognized statu
 const url = "https://example.invalid/list";
 const OWNER_TABS = ["owner-mail", "owner-mis"];
 const SECRET = ["Fiction Person", "DOC2026120700002", "20261201", "done-label"] as const;
-type Scenario = { href?: string; password?: boolean; dialog?: boolean; status?: number; total?: number; loadingPolls?: number };
+type Scenario = { href?: string; password?: boolean; dialog?: boolean; status?: number; total?: number; loadingPolls?: number; hop?: number };
 
 // Fake Edge DevTools on a Unix socket: owner tabs exist, our tab starts blank,
 // navigation and page evaluation run against a fictional Nexacro list.
@@ -53,7 +53,7 @@ function fakeEdge(lock: string, sc: Scenario = {}) {
   const log = { created: [] as string[], closed: [] as string[], attached: [] as string[], listed: 0, lockHeld: [] as boolean[], cmds: [] as string[] };
   const held = () => { const r = tryEdgeLock(lock); r?.(); log.lockHeld.push(!r); };
   const tabs = new Map<string, { href: string }>();
-  let evals = 0;
+  let evals = 0, hops = 0;
   const data = { getRowCount: () => rows.length, getColCount: () => 4,
     getColID: (i: number) => ["owner", "id", "phase", "day"][i],
     getColumnInfo: () => ({ type: "STRING", size: 32 }),
@@ -96,7 +96,8 @@ function fakeEdge(lock: string, sc: Scenario = {}) {
       if (p.method !== "Runtime.evaluate") { reply({}); return; }
       evals++;
       const win = {}; Object.assign(win, { top: win });
-      const value = runInNewContext(p.params.expression, { window: win, location: { href: tab.href },
+      const href = sc.hop && hops < sc.hop ? (hops++, "https://sso.example.invalid/ticket") : tab.href;
+      const value = runInNewContext(p.params.expression, { window: win, location: { href },
         document: { readyState: "complete", querySelector: (q: string) => sc.password && q === "input[type=password]" ? {} : null },
         nexacro: { getApplication: () => app } });
       reply({ result: { value } });
@@ -145,6 +146,14 @@ test.skipIf(process.platform === "win32")("a sign-in page or auth prompt closes 
       expect(edge.log.cmds).not.toContain("Input.dispatchKeyEvent");
     } finally { await edge.stop(); }
   }
+});
+
+test.skipIf(process.platform === "win32")("a transient sign-in hop that returns to the list is not a sign-in page", async () => {
+  const edge = fakeEdge(lockFile(), { hop: 3 });
+  try {
+    expect(await listRead(site, q, edge.sock, now)).toEqual({ status: "completed", date: "2026-12-01" });
+    expect(edge.log.closed).toEqual(["own-1"]);
+  } finally { await edge.stop(); }
 });
 
 test.skipIf(process.platform === "win32")("an incomplete list never answers and the tab is still closed", async () => {

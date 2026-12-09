@@ -34,13 +34,14 @@ BASE_CHECKER = "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a
 FILES = ("vault-edge.ts", "mis-status.ts", "mis-owner-read", "keep.ts")
 PINS = {
     "vault-edge.ts": "6becb6c18e14a4f8593f674443f28894484d893a0b8badf838db93f0c50cd047",
-    "mis-status.ts": "c150f628e2ced2a5b4456ce8ef58c3ad722d9422a4a7318ead1a34a8581ad999",
+    "mis-status.ts": "77b28015e59afba9d863083474980ae02a56452c2951576f2f217b2328cc672f",
     "mis-owner-read": "ccad72b54988270d026bc58c30511248238fee2b2c4a0bc01f4669364549d6e6",
     "keep.ts": "d095ff954a86d9079b9a147279231029557f5e133428249330b982dff64367ad",
     "mis-request.json": "11430f85beedad5cb668650f073f3a552e30f1dbcdaa442bae3d47141ea6480d",
 }
 STATES = ("draft", "pending", "in_progress", "completed", "returned", "withdrawn")
 NAME = re.compile(r"[A-Za-z_]\w{0,63}")
+MARKER = b"mis-status install maintenance\n"
 IDLE = re.compile(r"\S+ (VPN_KEEP_ON .*|RELOGIN OK(?: connected .*)?|UP after \d+ failed rounds?|GIVEUP after .*)")
 URL = re.compile(r"https://[^\s@/]+/\S{0,2000}")
 
@@ -231,20 +232,50 @@ def logs(i):
 
 
 def drain(pause, interval):
-    """Fence the next tick with our own marker (never someone's STOP), then
-    require the old keeper's last event to be idle before replacing it."""
-    need(not os.path.lexists(pause))
+    """With our marker already fencing the next tick, require the running keeper's
+    last event to be idle before it is replaced."""
     ident = invocation()
-    marker = b"mis-status install maintenance\n"
-    fd = os.open(pause, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o644)
-    os.write(fd, marker)
-    os.fsync(fd)
-    os.close(fd)
     time.sleep(2 * interval)
-    need(invocation() == ident and pause.read_bytes() == marker)
+    if invocation() != ident or pause.read_bytes() != MARKER:
+        raise RuntimeError("keeper restarted or wrote its own pause during the drain; nothing installed")
     last = next((r for r in reversed(logs(ident)) if r.strip()), "")
-    need(IDLE.fullmatch(last))
-    return ident, marker
+    if not IDLE.fullmatch(last):
+        raise RuntimeError("keeper is not idle (mid-round or unknown last event); nothing installed, re-run later")
+    return ident
+
+
+def reason(e):
+    return str(e) if isinstance(e, RuntimeError) else type(e).__name__
+
+
+def transaction(root, stage, uid, pause, interval, cdp_port, vault_uid=VAULT_UID):
+    """Marker, drain, install and verified restart. The marker is ours only if we
+    created it, and it is removed on every outcome while it still holds our bytes."""
+    if os.path.lexists(pause):
+        raise RuntimeError("keeper pause file exists (STOP or another maintenance); it is never cleared here")
+    fd = os.open(pause, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o644)
+    try:
+        os.write(fd, MARKER)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    try:
+        ident = drain(pause, interval)
+        apply(root, stage, uid, vault_uid)
+        try:
+            restart(ident)
+            need(not tcp_listener(cdp_port))
+        except BaseException as e:
+            undo(root, stage)
+            try:
+                restart(invocation())
+                back = "ok"
+            except Exception as again:
+                back = f"FAILED ({reason(again)}); run: systemctl restart {UNIT}"
+            raise RuntimeError(f"install failed: {reason(e)}; files restored; previous keeper restart: {back}") from e
+    finally:
+        if pause.exists() and pause.read_bytes() == MARKER:
+            pause.unlink()
 
 
 def restart(previous):
@@ -329,19 +360,7 @@ def main(argv):
     need(pause.parent == Path("/") / STATE)
     interval = keep.get("intervalMs", 60000) / 1000
     need(0 < interval <= 300)
-    ident, marker = drain(pause, interval)
-    try:
-        apply(Path("/"), stage, 0)
-        try:
-            restart(ident)
-            need(not tcp_listener(keep.get("cdpPort", 9224)))
-        except BaseException:
-            undo(Path("/"), stage)
-            restart(invocation())
-            raise
-    finally:
-        if pause.read_bytes() == marker:
-            pause.unlink()
+    transaction(Path("/"), stage, 0, pause, interval, keep.get("cdpPort", 9224))
     print("INSTALLED; keeper restarted on the new release", flush=True)
     probe_and_policy(url, stage)
 
@@ -352,4 +371,4 @@ if __name__ == "__main__":
     except SystemExit:
         raise
     except Exception as e:
-        sys.exit("mis-status v2 stopped: " + (str(e) if isinstance(e, RuntimeError) else type(e).__name__))
+        sys.exit("mis-status v2 stopped: " + reason(e))

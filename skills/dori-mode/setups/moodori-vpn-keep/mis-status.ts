@@ -22,6 +22,7 @@ export type Load = { sleep: (ms: number) => Promise<void>; deadlineMs: number };
 const realLoad: Load = { sleep: ms => Bun.sleep(ms), deadlineMs: 12_000 };
 
 const AUTH = "owner_auth_required";
+const OFF_POLLS = 4; // consecutive loaded off-list polls (about 1 s) before it counts as a sign-in page
 const fail = (): never => { throw new Error("unavailable"); };
 const day = (value: unknown): value is string => typeof value === "string" && /^\d{4}-\d\d-\d\d$/.test(value)
   && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
@@ -38,18 +39,21 @@ export function project(raw: unknown, kind: Query["kind"]): Answer {
   return fail();
 }
 
-// Serialized into our own tab: "wait" while loading, "auth" on anything that
-// looks like a sign-in (redirect away from the list, a password field), "ready"
+// Serialized into our own tab: "wait" while loading, "auth" on a password field,
+// "off" for a fully loaded page that is not the list (load() treats it as a
+// sign-in only if it persists, so a transient SSO hop is tolerated), "ready"
 // when the configured list reports its server total (or, for the probe, when
 // the Nexacro application exists).
-function pageState(s: { url: string; dataset?: string[]; total?: string[] }) {
+export function pageState(s: { url: string; dataset?: string[]; total?: string[] }) {
   const g = globalThis as unknown as {
     location: { href: string }; document: { readyState: string; querySelector(q: string): unknown };
     nexacro?: { getApplication?: () => Record<string, unknown> };
   };
   if (g.location.href === "about:blank") return "wait";
-  if (g.location.href !== s.url || g.document.querySelector("input[type=password]")) return "auth";
-  if (g.document.readyState !== "complete" || typeof g.nexacro?.getApplication !== "function") return "wait";
+  if (g.document.querySelector("input[type=password]")) return "auth";
+  if (g.document.readyState !== "complete") return "wait";
+  if (g.location.href !== s.url) return "off";
+  if (typeof g.nexacro?.getApplication !== "function") return "wait";
   if (!s.dataset || !s.total) return "ready";
   try {
     const app = g.nexacro.getApplication();
@@ -236,6 +240,8 @@ export async function ownTab<T>(sock: string, use: (tab: Tab) => Promise<T>, max
   const res = await fetch("http://localhost/json/new?about:blank", { method: "PUT", unix: sock, redirect: "error", signal: AbortSignal.timeout(2000) });
   if (!res.ok) return fail();
   const t = await res.json() as { id?: unknown; type?: unknown; webSocketDebuggerUrl?: unknown };
+  // Known limitation: a target id we cannot validate cannot be closed safely by
+  // id, so that tab is left open (real Edge always returns a valid id).
   if (typeof t.id !== "string" || !/^[A-Za-z0-9-]{1,80}$/.test(t.id)) return fail();
   const id = t.id;
   let result: T;
@@ -252,22 +258,23 @@ export async function ownTab<T>(sock: string, use: (tab: Tab) => Promise<T>, max
   return result;
 }
 
-async function evaluate(tab: Tab, expression: string): Promise<unknown> {
+export async function evaluate(tab: Tab, expression: string): Promise<unknown> {
   const r = await tab.call("Runtime.evaluate", { expression, returnByValue: true, silent: true, timeout: 1500 });
   return r.result?.value;
 }
 
 // Navigates our tab to the list and waits until it is loaded. Never types,
 // clicks or submits anything: a sign-in screen is a fixed failure.
-async function load(tab: Tab, url: string, check: string, o: Load) {
+export async function load(tab: Tab, url: string, check: string, o: Load) {
   await tab.call("Page.enable");
   await tab.call("Network.enable");
   const nav = await tab.call("Page.navigate", { url }, 8000);
   if (nav.errorText) fail();
   const end = Date.now() + o.deadlineMs;
-  for (;;) {
+  for (let off = 0; ;) {
     const st = await evaluate(tab, check);
-    if (tab.auth() || st === "auth") throw new Error(AUTH);
+    off = st === "off" ? off + 1 : 0;
+    if (tab.auth() || st === "auth" || off >= OFF_POLLS) throw new Error(AUTH);
     if (st === "ready") return;
     if (Date.now() > end) fail();
     await o.sleep(250);

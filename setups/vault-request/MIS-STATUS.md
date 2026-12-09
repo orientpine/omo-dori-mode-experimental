@@ -30,9 +30,13 @@ tab, so the owner's own tabs are untouched. Freshness is this load; no
 auto-refreshing tab is needed.
 
 The read never types, clicks or submits. These end the read with the fixed code
-`owner_auth_required` and close the tab: a redirect away from the exact list URL, a
-password field, any JavaScript dialog (session-expired or sign-in prompt) and an HTTP
-401/407 on the page. Signing in stays the owner's or the keeper's job; the keeper's
+`owner_auth_required` and close the tab: a fully loaded page other than the exact list
+URL that persists for four polls (about 1 s; a transient SSO hop that returns to the
+list is tolerated), a password field, any JavaScript dialog (session-expired or
+sign-in prompt) and an HTTP 401/407 on the page. The policy `url` should be
+redirect-free when signed in; the installer's probe confirms that, because it loads
+the same URL with the same rule. The owner message is still consumed before the read
+starts (ledger unchanged), so a read that ends here needs a fresh owner message. Signing in stays the owner's or the keeper's job; the keeper's
 STOP rule is unchanged. A list whose row count does not equal its server total
 within the wait is `unavailable`.
 
@@ -99,14 +103,18 @@ What it checks and does, in order:
    registered and none of the new helpers present.
 2. Drain: refuses if the keeper's `pauseFile` exists (a STOP is never cleared). Writes
    its own marker there, waits two intervals, and requires the running keeper's last
-   journal event to be idle (`VPN_KEEP_ON`, `RELOGIN OK`, `UP after`, `GIVEUP after`).
+   journal event to be idle (`VPN_KEEP_ON`, `RELOGIN OK`, `UP after`, `GIVEUP after`);
+   otherwise it stops with "keeper is not idle ... re-run later". The marker is removed
+   on every outcome while it still holds the installer's bytes, so a refused or failed
+   run never leaves the keeper paused and can simply be re-run.
 3. Snapshot `keep.ts` and the request config to `before-mis-status/` in the stage,
    publish `keep.ts`, `vault-edge.ts`, `mis-status.ts`, `mis-owner-read`, then add the
    request, preserving every existing name.
 4. Restart the unit; require a new invocation logging `VPN_KEEP_ON` with no `ERR`,
    `STOP` or lock failure, and no TCP listener left on the old CDP port. On failure it
-   restores the snapshot and restarts the previous keeper. The marker is removed only
-   if it is still ours.
+   restores the snapshot, restarts the previous keeper and reports both outcomes:
+   `install failed: <why>; files restored; previous keeper restart: ok` or
+   `... FAILED (<why>); run: systemctl restart dori-vault-vpn-keep.service`.
 5. Wait up to 3 minutes for the keeper's readiness permit, run the probe as the vault
    user, save it, then run the policy writer.
 
