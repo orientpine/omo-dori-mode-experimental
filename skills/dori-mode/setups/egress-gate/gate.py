@@ -2285,20 +2285,24 @@ class Gate:
         A handoff carries the owner's authority, so its client must be out of the lead's reach. The whole list is
         dropped (GATE_HANDOFF_OFF overlap) when any entry is the lead's own account (LEAD_UIDS, LEAD_USERS), one in
         owner_proof.lead_reachable_uids (the accounts the lead can sudo into), or a UID the gate already serves for
-        anything else (clients, admins, token_clients, ask_clients, receipt_clients, pick_clients)."""
+        anything else (clients, admins, token_clients, ask_clients, receipt_clients, pick_clients). Any of these lists
+        that is present but not a list of integer UIDs (a scalar, a name, a nested value) turns it off as well
+        (GATE_HANDOFF_OFF invalid): a reach the gate cannot read must not let a client through."""
         proof = self.config["owner_proof"]
         wanted = proof.get("handoff_clients") or []
-        if not isinstance(wanted, list) or not all(type(uid) is int for uid in wanted):
+        others = [proof.get("lead_reachable_uids"), self.config.get("clients"), self.config.get("admins"),
+                  self.config.get("token_clients"), proof.get("ask_clients"), proof.get("receipt_clients"),
+                  proof.get("pick_clients")]
+        if not all(isinstance(values, list) and all(type(uid) is int for uid in values)
+                   for values in [wanted] + [values for values in others if values is not None]):
             print("GATE_HANDOFF_OFF invalid", file=sys.stderr, flush=True)
             return []
         reach = set(LEAD_UIDS)
         for name in LEAD_USERS:
             with contextlib.suppress(KeyError):
                 reach.add(pwd.getpwnam(name).pw_uid)
-        for values in (proof.get("lead_reachable_uids"), self.config.get("clients"), self.config.get("admins"),
-                       self.config.get("token_clients"), proof.get("ask_clients"), proof.get("receipt_clients"),
-                       proof.get("pick_clients")):
-            reach.update(values if isinstance(values, list) else [])
+        for values in others:
+            reach.update(values or [])
         if reach & set(wanted):
             print("GATE_HANDOFF_OFF overlap", file=sys.stderr, flush=True)
             return []
@@ -2316,13 +2320,14 @@ class Gate:
         if settings is None or not key or not Path(key).is_file() or not re.fullmatch(r"[1-9][0-9]{0,19}", channel):
             raise Refused("handoff-unavailable", 503)
         try:
-            data = strict_json(raw) if len(raw) <= 4096 else None
+            # 1500 characters of Korean escaped as \uXXXX by an ASCII JSON writer take 9000 bytes.
+            data = strict_json(raw) if len(raw) <= 16384 else None
         except (ValueError, RecursionError):
             data = None
         if not isinstance(data, dict) or set(data) != {"call_id", "text", "phone_mark"}:
             raise Refused("invalid-handoff", 400)
         call, text, mark = data["call_id"], data["text"], data["phone_mark"]
-        if (not isinstance(call, str) or not CALL_ID.fullmatch(call) or type(mark) is not bool
+        if (not isinstance(call, str) or not CALL_ID.fullmatch(call) or not call.strip(".") or type(mark) is not bool
                 or not isinstance(text, str) or not 0 < len(text) <= 1500 or text != text.strip()
                 or not text.isprintable() or any(c in text for c in "<>@`\\") or URL.search(text)):
             raise Refused("invalid-handoff", 400)
@@ -2404,8 +2409,9 @@ class Gate:
                                                            base64.b64decode(row["signature"], validate=True)):
                 return None
             receipt = strict_json(row["receipt"].encode())
-            if (receipt.get("kind") != PHONE_HANDOFF or receipt.get("v") != 1 or receipt.get("message") != message
-                    or receipt.get("channel") != channel
+            if (receipt.get("kind") != PHONE_HANDOFF or type(receipt.get("v")) is not int or receipt.get("v") != 1
+                    or receipt.get("message") != message or receipt.get("channel") != channel
+                    or receipt.get("guild") != str(self.config["owner_guild"]) or receipt.get("app") != str(author["id"])
                     or receipt.get("call") != shaped["call"] or receipt.get("mark") is not bool(shaped["mark"])
                     or receipt.get("text_sha256") != hashlib.sha256(shaped["text"].encode()).hexdigest()):
                 return None

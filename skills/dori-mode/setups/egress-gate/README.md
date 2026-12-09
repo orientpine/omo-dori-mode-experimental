@@ -199,11 +199,13 @@ A handoff client must be out of the lead's reach. The gate drops the whole `hand
 `GATE_HANDOFF_OFF overlap` (at start and on each call) and refuses every caller when any entry is the lead's own
 account (uid 1001 and the `oriclaw` account, built in), a UID in `lead_reachable_uids`, or a UID the gate already
 serves for anything else: `clients`, `admins`, `token_clients`, `ask_clients`, `receipt_clients` or `pick_clients`.
-An entry that is not an integer turns the list off too (`GATE_HANDOFF_OFF invalid`).
+If `handoff_clients` or any of those lists is present but is not a list of integer UIDs (a single number, a name
+such as `"dori-voice"`, `"1002"`, `true`, a nested list), the list is off too (`GATE_HANDOFF_OFF invalid`): a reach
+the gate cannot read never lets a client through.
 
 `POST /_gate/handoff` takes exactly `{"call_id": "<KAT call id>", "text": "<what he ordered>", "phone_mark": false}`
-(4 KiB at most). `text` is one line of 1 to 1500 printable characters with no `<`, `>`, `@`, backtick, backslash or
-link. `phone_mark: true` adds the ` (전화로 알림)` head. The bridge's own flags prove nothing. The gate asks KAT itself
+(16 KiB at most, room for 1500 Korean characters escaped as `\uXXXX`). `text` is one line of 1 to 1500 printable
+characters with no `<`, `>`, `@`, backtick, backslash or link, and `call_id` is a KAT id that is not only dots. `phone_mark: true` adds the ` (전화로 알림)` head. The bridge's own flags prove nothing. The gate asks KAT itself
 for the call, with the same checks as an `owner_call` relay (stream call, connected, the other party `OWNER_PHONE`),
 and the request must arrive inside that call's window. It then posts
 `형 통화 지시[ (전화로 알림)]: <text>\n(형 번호 통화 <call id>)` with its own bot (`allowed_mentions` none, no embeds)
@@ -230,7 +232,8 @@ With `phone_handoff.on` true, `proof()` accepts a phone call basis only when all
 - it is unedited (no `edited_timestamp`) and shaped exactly as the head, one line of text and the call line;
 - exactly one receipt row names that channel and message within `max_age_hours`, and its signature verifies under the
   gate key;
-- the receipt's call id, mark and `text_sha256` match the post.
+- the receipt's call id, mark and `text_sha256` match the post, and its `guild` is `owner_guild`, its `app` the
+  post's author and its `v` the integer 1.
 
 The `owner_call` relay branch is skipped then, so no other bot's post counts, ZzangDori's and the voice bot's
 included. Change records keep the same `owner_call: {"kat", "direction", "call_at"}`. With the switch off (or
