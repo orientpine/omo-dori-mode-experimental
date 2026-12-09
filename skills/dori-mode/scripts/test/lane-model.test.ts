@@ -122,18 +122,22 @@ test("withoutModel drops only an argument that is exactly {model} (with the opti
   expect(withoutModel(["omo", "--model", "{model}", "{prompt}"])).toEqual(["omo", "{prompt}"]);
   expect(withoutModel(["omo", "-m", "{model}", "--model={model}", "-x=keep", "{prompt}"])).toEqual(["omo", "-x=keep", "{prompt}"]);
   expect(withoutModel(["run", "{model}", "{prompt}"])).toEqual(["run", "{prompt}"]);
+  expect(withoutModel(["tool", "--verbose", "{model}", "{prompt}"])).toEqual(["tool", "--verbose", "{prompt}"]);
   for (const t of [["sh", "-c", "omo --model {model} {prompt}"], ["omo", "--model", "p/{model}"], ["omo", "--model=x-{model}"]]) {
     expect(() => withoutModel(t)).toThrow(ModelTemplateError);
     expect(() => withoutModel(t)).toThrow(/^AGENT_COMMAND_MODEL_EMBEDDED agentCommand argument ".*\{model\}.*" holds \{model\} inside it/);
   }
 });
 
-test("launch with no model chosen refuses an agentCommand whose {model} sits inside a larger argument, before any tab opens", async () => {
+test("launch with no model chosen refuses an agentCommand whose {model} sits inside a larger argument before any thread, brief or tab", async () => {
   const brief = join(dir, "brief.md");
   await Bun.write(brief, "# brief\n");
   const deps = omo({ agentCommand: ["sh", "-c", "omo --model {model} {prompt}"] });
-  const failure = await launchLane({ ...deps, readGoal: async () => ({ status: "active" }) }, { noThread: "QA", key: "embedded", title: "embedded", brief, done: "file /x", cwd: "/tmp" }).catch((e: unknown) => e);
+  let opened = 0;
+  const failure = await launchLane({ ...deps, readGoal: async () => ({ status: "active" }), openThread: async () => `discord:${++opened}` }, { thread: "new", key: "embedded", title: "embedded", brief, done: "file /x", cwd: "/tmp" }).catch((e: unknown) => e);
   expect(failure).toBeInstanceOf(ModelTemplateError);
+  expect(opened).toBe(0);
+  expect(await Bun.file(brief).text()).toBe("# brief\n");
   expect(world.calls.some((c) => c[1] === "tab" && c[2] === "create")).toBe(false);
   expect(await deps.registry.read("embedded")).toBeNull();
 });

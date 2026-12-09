@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { DoriConfig } from "./config.ts";
 import { argvSessionLog, herdrLeadSession, readHerdrSessions, sessionModel } from "./herdr-sessions.ts";
 import { splitModel } from "./model-ref.ts";
@@ -22,12 +24,28 @@ export const leadModel = (config: Pick<DoriConfig, "stateDir" | "leadPane">): st
 export const laneModel = (config: Pick<DoriConfig, "defaultModel">, lane: Pick<Lane, "model" | "modelPinned">, chosen?: string): string | undefined =>
   chosen || (lane.modelPinned ? lane.model : undefined) || config.defaultModel || undefined;
 
+// The model omo starts a session on when none is given: "<defaultProvider>/<defaultModel>" of its settings.json, in its
+// agent dir (the parent of sessionsDir, ~/.omo/agent by default); undefined when that file names no model (omo then
+// uses its built-in default, which dori cannot read).
+export const omoDefaultModel = (config: Pick<DoriConfig, "sessionsDir">): string | undefined => {
+  let settings: { readonly defaultProvider?: unknown; readonly defaultModel?: unknown };
+  try {
+    settings = JSON.parse(readFileSync(join(dirname(config.sessionsDir), "settings.json"), "utf8"));
+  } catch {
+    return undefined;
+  }
+  const { defaultProvider: provider, defaultModel: model } = settings;
+  if (typeof model !== "string" || !model) return undefined;
+  return model.includes("/") || typeof provider !== "string" || !provider ? model : `${provider}/${model}`;
+};
+
 // The model a lane runs on now, for what needs its family (the merge gate's reviewer of another family): the one it was
-// told, else the last its session log shows (omo's pick), else a configured defaultModel, else the lead's (same omo
-// settings); undefined when nothing tells.
+// told, else the last its session log shows, else a configured defaultModel, else omo's settings.json default (what a
+// lane with no model starts on), else the lead's (an approximation: a /model in the lead moves it); undefined when
+// nothing tells.
 export const runningModel = (config: Pick<DoriConfig, "agentCommand" | "sessionsDir" | "defaultCwd" | "defaultModel" | "stateDir" | "leadPane">, lane?: Pick<Lane, "model" | "session" | "cwd"> | null): string | undefined => {
   const log = lane?.session ? argvSessionLog(config.agentCommand, config.sessionsDir, lane.cwd ?? config.defaultCwd, lane.session) : undefined;
-  return lane?.model || (log ? sessionModel(log) : undefined) || config.defaultModel || leadModel(config);
+  return lane?.model || (log ? sessionModel(log) : undefined) || config.defaultModel || omoDefaultModel(config) || leadModel(config);
 };
 
 // An omo agent's argv with a model's level as its own --thinking, (aoe.ts herdrAgentArgv: omo

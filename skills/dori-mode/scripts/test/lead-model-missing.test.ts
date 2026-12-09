@@ -88,6 +88,20 @@ test("with no defaultModel and no lead model (an aoe lead records none) the back
   }
 });
 
+test("with no defaultModel the backlog checks the quota of omo's settings.json default (defaultProvider/defaultModel) before the lead's model", async () => {
+  writeFileSync(join(dir, "credential-pool-state.json"), JSON.stringify({ providers: { "anthropic-subscription": { lanes: { a: { slots: { s: { blockedUntil: Date.now() + 3_600_000 } } } } } } }));
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ defaultProvider: "anthropic-subscription", defaultModel: "claude-opus-5-5", defaultThinkingLevel: "max" }));
+  recordHerdrSession(dir, "w2:p2", { session: ID, cwd: dir, model: LEAD, at: new Date(0).toISOString() });
+  for (const backend of ["aoe", "herdr"] as const) {
+    const deps = omo({ backend, leadPane: "w2:p2", sessionsDir: join(dir, "sessions") });
+    const { backlogDeps } = makeBacklogDeps({ config: deps.config, deps, discordToken: undefined });
+    expect(await backlogDeps().limited()).toContain("no anthropic-subscription account is free");
+  }
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ defaultThinkingLevel: "max" }));
+  const herdr = omo({ leadPane: "w2:p2", sessionsDir: join(dir, "sessions") });
+  expect(await makeBacklogDeps({ config: herdr.config, deps: herdr, discordToken: undefined }).backlogDeps().limited()).toBeUndefined();
+});
+
 test.if(readsLogs)("a /model reaches the lead's record within 10 minutes though owner-row session reads keep rewriting its time", async () => {
   const id = "11111111-2222-4333-8444-555555555555";
   const patch = { backend: "herdr" as const, leadPane: "w1:p1", leadReviveMin: 5, sessionsDir: dir };

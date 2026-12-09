@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { resolveLeadModel } from "./lane-model.ts";
+import { omoDefaultModel, resolveLeadModel } from "./lane-model.ts";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import { type FeedTodo, feedIntake, inboxReader, instanceOf, orderIntake, pairIntake, type TickDeps } from "./backlog.ts";
@@ -57,9 +57,10 @@ export const makeBacklogDeps = (cli: Pick<Cli, "config" | "deps" | "discordToken
       return { pane: r.lane.pane ?? "?", startup: r.startup };
     },
     limited: async () => {
-      // the provider a backlog lane will run on: a configured defaultModel's, else omo's pick, which the lead runs on too;
-      // none known (an aoe lead records no model): no quota to check, and launch needs no model, so the start goes on
-      const chosen = config.defaultModel || (await resolveLeadModel(deps.run, config).catch(() => undefined));
+      // the provider a backlog lane will run on: a configured defaultModel's, else omo's settings.json default, else the
+      // lead's (an approximation of omo's pick: a /model in the lead moves it); none known (an aoe lead records no model):
+      // no quota to check, and launch needs no model, so the start goes on
+      const chosen = config.defaultModel || omoDefaultModel(config) || (await resolveLeadModel(deps.run, config).catch(() => undefined));
       const provider = chosen?.split("/")[0] ?? "";
       return !provider || poolFree(config.sessionsDir, provider, Date.now()) ? undefined : `usage limit: no ${provider} account is free in omo's credential pool`;
     },

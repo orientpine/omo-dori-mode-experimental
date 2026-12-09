@@ -18,6 +18,7 @@ import { briefAnchor } from "./launch-footer.ts";
 import { reopenLaneThread } from "./launch-state.ts";
 import { renderBrief } from "./launch-render.ts";
 import { laneModel } from "./lane-model.ts";
+import { withoutModel } from "./model-ref.ts";
 import { HcStartupError } from "./hc-pane.ts";
 import { HerdrStartupError } from "./herdr.ts";
 
@@ -33,6 +34,8 @@ export const launchLane = async (deps: FlowDeps, input: LaunchInput, warn: (line
   }
   // --model, else a configured defaultModel, else none: the agent starts with no --model / --thinking and omo's settings pick
   const model = laneModel(deps.config, {}, input.model);
+  // a template that cannot run with no model (AGENT_COMMAND_MODEL_EMBEDDED) is refused here, before any thread, brief or tab
+  if (!model && deps.config.backend !== "aoe") withoutModel(deps.config.agentCommand);
   const cwd = input.cwd ?? deps.config.defaultCwd;
   const weak = await doneWeakWarning(input, cwd);
   if (weak) {
