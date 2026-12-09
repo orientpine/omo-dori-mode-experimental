@@ -67,7 +67,7 @@ export const scopeArgv = (unit: string, limitBytes: number, cmd: readonly string
   "systemd-run",
   "--user",
   "--scope",
-  "--quiet",
+  "--quiet", "--expand-environment=no", // newer systemd-run (259 on GitHub's runner, not 255) expands $VAR and $$ in a scope's argv too
   "--unit",
   unit,
   "-p",
@@ -89,12 +89,12 @@ export const userBusEnv = (env: Readonly<Record<string, string | undefined>> = p
   return existsSync(dir) ? { XDG_RUNTIME_DIR: dir } : {};
 };
 
-// a user scope can be made here: Linux with a reachable systemd user manager
+// a user scope can be made here: Linux with a reachable systemd user manager and --expand-environment (systemd 254+)
 export const canScope = async (): Promise<string | undefined> => {
   if (process.platform !== "linux") return `no systemd on ${process.platform}`;
   if (!Bun.which("systemd-run")) return "no systemd-run";
   try {
-    const p = Bun.spawn(["systemd-run", "--user", "--scope", "--quiet", "--", "true"], { env: { ...process.env, ...userBusEnv() }, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
+    const p = Bun.spawn(["systemd-run", "--user", "--scope", "--quiet", "--expand-environment=no", "--", "true"], { env: { ...process.env, ...userBusEnv() }, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
     const code = await p.exited;
     return code === 0 ? undefined : `systemd-run --user failed (${code}): ${(await new Response(p.stderr).text()).trim().slice(0, 160)}`;
   } catch (e) {
