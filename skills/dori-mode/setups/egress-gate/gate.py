@@ -1568,39 +1568,67 @@ class Gate:
 
         Discord sets interaction_metadata (the interacting user, the interaction type) on a message created as an
         interaction response or follow-up; the bot that posts it cannot choose that user. Only the answering user is
-        checked (lead decision 2026-12-09): the owner, on a component (3) or modal submit (5) interaction. The
-        webhook an interaction response arrives through is the application's own, so webhook_id must be the author."""
+        checked (lead decision 2026-12-09): the owner, on a component (3) or modal submit (5) interaction, on a card of
+        that bot that asks a question (open with its pick buttons, or folded into its answer); a dashboard todo button
+        is no answer. The webhook an interaction response arrives through is the application's own, so webhook_id must
+        be the author. dori-tools intake posts one such "형 답: <label>" follow-up per owner answer."""
         author, meta = data.get("author"), data.get("interaction_metadata")
         if (not self.card_answers_on() or str(data.get("id")) != message or str(data.get("channel_id")) != channel
                 or not isinstance(author, dict) or author.get("bot") is not True or not isinstance(meta, dict)
                 or data.get("webhook_id") not in (None, author.get("id"))):
             return False
         user = meta.get("user") if isinstance(meta.get("user"), dict) else {}
-        return (meta.get("type") in (3, 5) and str(user.get("id", "")) == str(self.config["owner_id"])
-                and await self.card_bot(str(author.get("id")), authorization))
+        trigger = meta.get("triggering_interaction_metadata") if meta.get("type") == 5 else meta
+        card = str((trigger if isinstance(trigger, dict) else {}).get("interacted_message_id", ""))
+        if (meta.get("type") not in (3, 5) or str(user.get("id", "")) != str(self.config["owner_id"])
+                or not re.fullmatch(r"[1-9][0-9]{0,19}", card)
+                or not await self.card_bot(str(author.get("id")), authorization)):
+            return False
+        try:
+            asked = await self.discord_json(f"/channels/{channel}/messages/{card}", authorization)
+        except (Refused, OSError, ValueError, KeyError, TypeError):
+            return False
+        return ((asked.get("author") or {}).get("id") == author.get("id") and not asked.get("webhook_id")
+                and self.question_card(asked))
 
     def card_receipt(self, row: dict) -> None:
         """Write one card receipt and release writes waiting for that card (proof)."""
         self.append("card-receipts.jsonl", {"ts": utc(), **row})
         waiting = self.receipt_waits.pop((row.get("channel"), row.get("message")), None)
-        if waiting and not waiting.done():
-            waiting.set_result(None)
+        if waiting and not waiting[0].done():
+            waiting[0].set_result(None)
 
-    async def card_answer_wait(self, data: dict, channel: str, message: str, authorization: str) -> dict | None:
-        """Hold a write citing an open question card until the owner's answer is on record, up to
-        owner_proof.card_wait_seconds (600). Discord's 3 s interaction ACK is the answering app's business, not the
-        proof window (lead decision 2026-12-09)."""
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + self.config["owner_proof"].get("card_wait_seconds", 600)
-        while (left := deadline - loop.time()) > 0:
-            waiting = self.receipt_waits.get((channel, message))
-            if waiting is None or waiting.done():
-                waiting = self.receipt_waits[(channel, message)] = loop.create_future()
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(asyncio.shield(waiting), left)
+    async def open_card_answer(self, data: dict, channel: str, message: str, authorization: str,
+                               wait: bool) -> dict | None:
+        """A cited open question card. Only the gate bot's own cards get a receipt here (its gateway session sees
+        their presses), so only they are held for one, up to owner_proof.card_wait_seconds (600): Discord's 3 s ACK
+        is the answering app's business, not the proof window (lead decision 2026-12-09). Another card bot's card
+        never gets a receipt in the gate; its owner answer is the bot's interaction follow-up, so that is refused at
+        once with cite-answer-followup."""
+        author = data.get("author") or {}
+        if author.get("bot") is not True or data.get("webhook_id") or not self.has_question_button(data.get("components")):
+            return None
+        if str(author.get("id")) != await self.gate_bot(authorization):
+            if str(author.get("id")) in {str(b) for b in self.config["owner_proof"].get("card_bots", [])}:
+                raise Refused("cite-answer-followup", extra={"message": "Cite the owner's answer follow-up message "
+                                                                     "(형 답: ...), not the card."})
+            return None
+        if not wait:
+            return None
+        key = (channel, message)
+        entry = self.receipt_waits.setdefault(key, [asyncio.get_running_loop().create_future(), 0])
+        entry[1] += 1
+        try:
             if (found := await self.owner_card_answer(data, channel, message, authorization)) is not None:
                 return found
-        return None
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(entry[0]), self.config["owner_proof"].get("card_wait_seconds", 600))
+        finally:
+            entry[1] -= 1
+            if not entry[1] and self.receipt_waits.get(key) is entry:
+                self.receipt_waits.pop(key)
+                entry[0].cancel()
+        return await self.owner_card_answer(data, channel, message, authorization)
 
     async def gate_bot(self, authorization: str) -> str:
         key = ("me", hashlib.sha256(authorization.encode()).hexdigest())
@@ -1872,7 +1900,7 @@ class Gate:
                         status, _, _ = await self.fetch("POST", f"{base}/interactions/{iid}/{token}/callback",
                                                         {"Content-Type": "application/json"}, json_bytes(body),
                                                         timeout=budget)
-                except (OSError, http.client.HTTPException, TimeoutError):
+                except (OSError, http.client.HTTPException, TimeoutError, Refused):
                     print(f"GATE_ASK callback-lost {qid}", file=sys.stderr, flush=True)
             if not accept:
                 return
@@ -2126,20 +2154,35 @@ class Gate:
                             call_at=str(found["createdAt"]))
 
     @staticmethod
-    def has_question_button(components) -> bool:
-        pending = list(components) if isinstance(components, list) else []
+    def buttons(components) -> list[str]:
+        """The custom_id of every button in a message's components, nested containers and accessories included."""
+        found, pending = [], list(components) if isinstance(components, list) else []
         while pending:
             item = pending.pop()
             if not isinstance(item, dict):
                 continue
-            custom_id = str(item.get("custom_id"))
-            if item.get("type") == 2 and (ASK_PICK.fullmatch(custom_id)
-                    or re.fullmatch(r"q:Q[1-9][0-9]*:(?:[0-8]|other)", custom_id)):
-                return True
+            if item.get("type") == 2:
+                found.append(str(item.get("custom_id")))
             if isinstance(item.get("components"), list):
                 pending.extend(item["components"])
             pending.append(item.get("accessory"))
-        return False
+        return found
+
+    @classmethod
+    def has_question_button(cls, components) -> bool:
+        return any(ASK_PICK.fullmatch(custom_id) or re.fullmatch(r"q:Q[1-9][0-9]*:(?:[0-8]|other)", custom_id)
+                   for custom_id in cls.buttons(components))
+
+    @classmethod
+    def question_card(cls, data: dict) -> bool:
+        """A question card open with its pick buttons, or one intake folded into its answer ("✅ **<id>** ...\n→ **...**",
+        as plain content or one components-v2 text) with no button left."""
+        components = data.get("components")
+        texts = [data.get("content")] + [part.get("content") for box in components or [] if isinstance(box, dict)
+                                         and box.get("type") == 17 for part in box.get("components") or []
+                                         if isinstance(part, dict) and part.get("type") == 10]
+        folded = any(isinstance(t, str) and re.match(r"✅ \*\*[^*\n]+\*\* ", t) and "\n→ **" in t for t in texts)
+        return cls.has_question_button(components) or (folded and not cls.buttons(components))
 
     async def proof(self, headers: dict, write: bool = False, wait: bool = True) -> str:
         """The owner's basis for a request.
@@ -2176,10 +2219,7 @@ class Gate:
                 stamp = data["timestamp"]
             elif (await self.owner_card_answer(data, channel, message, authorization)
                   or await self.owner_interaction_answer(data, channel, message, authorization)
-                  or (author := data.get("author") or {}).get("bot") is True and not data.get("webhook_id")
-                  and self.has_question_button(data.get("components"))
-                  and wait and await self.card_bot(str(author.get("id")), authorization)
-                  and await self.card_answer_wait(data, channel, message, authorization)):
+                  or await self.open_card_answer(data, channel, message, authorization, wait)):
                 # The card's 24 hours run from its posting (the message id's time), which no later edit can move;
                 # edited_timestamp would restart with any edit of the bot's own message (review 3 of #370).
                 stamp = dt.datetime.fromtimestamp(((int(message) >> 22) + DISCORD_EPOCH_MS) / 1000,
@@ -2195,7 +2235,9 @@ class Gate:
             maximum = self.config["owner_proof"].get("max_age_hours", 24) * 3600
             if age < 0 or age > maximum:
                 raise Refused("owner-message-required")
-        except Refused:
+        except Refused as error:
+            if error.reason == "cite-answer-followup":
+                raise
             raise Refused("owner-message-required") from None
         except (OSError, ValueError, KeyError, TypeError):
             raise Refused("owner-message-required") from None

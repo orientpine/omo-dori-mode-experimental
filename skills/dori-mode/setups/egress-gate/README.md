@@ -212,10 +212,16 @@ historical wake route is retired; `pick_clients` grants no access.
 
 Cards from other bots count too: `owner_proof.card_bots` lists their user IDs (ZzangDori's app). A message such a
 bot (or the gate bot) posted as the response or follow-up to an interaction carries Discord's own
-`interaction_metadata`; when its user is the owner and its type is a button press (3) or a form submit (5), citing
-that message is the owner's basis. The bot cannot choose that user. A cited open question card of a card bot is held
-until the owner's answer is on record, up to `owner_proof.card_wait_seconds` (600), instead of being refused at
-Discord's 3 s ACK.
+`interaction_metadata`; when its user is the owner, its type is a button press (3) or a form submit (5) and the
+pressed message (`interacted_message_id`, for a form the triggering press's) is that bot's question card, open with
+its pick buttons or folded into its answer, citing that message is the owner's basis. The bot cannot choose that
+user. A dashboard todo button is no answer. dori-tools intake posts one such `형 답: <label>` follow-up per owner
+answer.
+
+A cited open question card of the gate bot is held until its gateway session records the owner's answer, up to
+`owner_proof.card_wait_seconds` (600), instead of being refused at Discord's 3 s ACK. An open card of another card
+bot never gets a receipt in the gate, so citing it is refused at once with `cite-answer-followup`: cite the owner's
+answer follow-up instead.
 
 For **gate-owned basis cards**, set `owner_proof.ask_clients` to the caller UIDs, `ask_app_id` to the gate-only
 application ID, `ask_channels` to its allowed channel IDs and `ask_socket` to the absolute private socket path.

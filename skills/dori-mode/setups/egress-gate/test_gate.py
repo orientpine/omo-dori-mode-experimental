@@ -1328,45 +1328,102 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_card_bots_answer_message_from_the_owners_interaction_is_owner_basis(self):
         # Cards ZzangDori's app posts: Discord's own interaction_metadata names who answered; the bot cannot set it.
+        # dori-tools #6: intake folds the card, then posts "형 답: <label>" as the interaction's follow-up.
         self.config["owner_proof"]["card_bots"] = ["55"]
         answer = snowflake(dt.timedelta(minutes=5))
+        press = {"id": "9", "type": 3, "user": {"id": "1"}, "interacted_message_id": CARD}
         base = {"id": answer, "channel_id": "20", "author": {"id": "55", "bot": True}, "webhook_id": "55",
-                "content": "✅ Q13", "interaction_metadata": {"id": "9", "type": 3, "user": {"id": "1"},
-                                                           "interacted_message_id": CARD}}
-        for name, change in (("a button press", {}),
-                             ("a form submit", {"interaction_metadata": {**base["interaction_metadata"], "type": 5}}),
-                             ("the gate bot's own follow-up", {"author": {"id": "7", "bot": True}, "webhook_id": "7"})):
+                "content": "형 답: 둘 다 둔다", "interaction_metadata": press}
+        folded = {"flags": 32768, "components": [{"type": 17, "components": [
+            {"type": 10, "content": "✅ **Q13** 하나 지울까?\n→ **2. 둘 다 둔다**"}]}]}
+
+        def card(author="55", **fields):
+            self.open_card(CARD)
+            self.card_answers[CARD].update(author={"id": author, "bot": True}, **fields)
+        accepted = (("a press on the card intake folded", lambda: card(**folded), {}),
+                    ("a press on a plain-content card intake folded",
+                     lambda: card(content="✅ **dc-1** 고를까?\n→ **2. B**", components=[]), {}),
+                    ("a press on a card still open", card, {}),
+                    ("a form submit from the card's other button", lambda: card(**folded),
+                     {"interaction_metadata": {"id": "8", "type": 5, "user": {"id": "1"},
+                                              "triggering_interaction_metadata": press}}),
+                    ("the gate bot's own follow-up on its card", lambda: card("7", **folded),
+                     {"author": {"id": "7", "bot": True}, "webhook_id": "7"}))
+        for name, setup, change in accepted:
             with self.subTest(name):
                 self.service.cache.clear()
+                setup()
                 self.card_answers[answer] = {**base, **change}
                 self.assertEqual(await self.basis(origin=f"20/{answer}"),
                                  (200, f"https://discord.com/channels/10/20/{answer}".encode()))
-        refused = (("another user answered", {"interaction_metadata": {**base["interaction_metadata"], "user": {"id": "2"}}}),
-                   ("a slash command, not an answer", {"interaction_metadata": {**base["interaction_metadata"], "type": 2}}),
-                   ("no interaction metadata", {"interaction_metadata": None}),
-                   ("a bot not listed", {"author": {"id": "56", "bot": True}, "webhook_id": "56"}),
-                   ("a webhook that is not the app", {"webhook_id": "57"}),
-                   ("not a bot", {"author": {"id": "55", "bot": False}}),
-                   ("card answers off", {}))
-        for name, change in refused:
+        todo = {"content": "할 일 42", "flags": 0, "components": [{"type": 1, "components": [{"type": 2, "custom_id": "todo:42"}]}]}
+        refused = (("another user answered", lambda: card(**folded), {"interaction_metadata": {**press, "user": {"id": "2"}}}),
+                   ("a slash command, not an answer", lambda: card(**folded), {"interaction_metadata": {**press, "type": 2}}),
+                   ("no interaction metadata", lambda: card(**folded), {"interaction_metadata": None}),
+                   ("a bot not listed", lambda: card("56", **folded), {"author": {"id": "56", "bot": True}, "webhook_id": "56"}),
+                   ("a webhook that is not the app", lambda: card(**folded), {"webhook_id": "57"}),
+                   ("not a bot", lambda: card(**folded), {"author": {"id": "55", "bot": False}}),
+                   ("a dashboard todo button", lambda: card(**todo), {}),
+                   ("a press on another bot's card", lambda: card("7", **folded), {}),
+                   ("no pressed message named", lambda: card(**folded),
+                    {"interaction_metadata": {k: v for k, v in press.items() if k != "interacted_message_id"}}),
+                   ("the pressed card is gone", lambda: self.card_answers.pop(CARD, None), {}),
+                   ("card answers off", lambda: card(**folded), {}))
+        for name, setup, change in refused:
             with self.subTest(name):
                 self.service.cache.clear()
+                setup()
                 self.card_answers[answer] = {**base, **change}
                 self.config["owner_proof"]["card_answers"] = name != "card answers off"
                 self.assertEqual(await self.basis(origin=f"20/{answer}"),
                                  (403, gate.json_bytes({"error": "owner-message-required"})))
 
-    async def test_a_cited_open_card_is_held_until_the_owners_answer_arrives(self):
-        # Lead decision 2026-12-09: the citation waits for the receipt (card_wait_seconds), not Discord's 3 s ACK.
+    async def test_another_card_bots_open_card_is_refused_at_once_asking_for_its_follow_up(self):
+        # Review of #612: no receipt ever reaches the gate for ZzangDori's card, so it must not be held for one.
         self.config["owner_proof"].update(intake_picks=True, card_wait_seconds=30, card_bots=["55"])
         self.open_card(CARD)
         self.card_answers[CARD]["author"] = {"id": "55", "bot": True}
+        status, body = await asyncio.wait_for(self.basis(origin=f"20/{CARD}"), 5)
+        self.assertEqual((status, json.loads(body)["error"]), (403, "cite-answer-followup"))
+        self.assertEqual(self.service.receipt_waits, {})
+        status, body = await self.web("/fetch?url=" + quote("https://example.net/page", safe=""), origin=f"20/{CARD}")
+        self.assertEqual((status, json.loads(body)["error"]), (403, "cite-answer-followup"))
+        self.assertIn("follow-up", json.loads(body)["message"])
+        status, _ = await asyncio.wait_for(self.request(origin=f"20/{CARD}"), 5)  # a write needs no basis (Q850)
+        self.assertEqual((status, self.changes()[-1]["owner_message"]), (200, gate.WRITE_WITHOUT_COMMAND))
+
+    async def test_a_cited_open_card_is_held_until_the_owners_answer_arrives(self):
+        # Lead decision 2026-12-09: the citation waits for the receipt (card_wait_seconds), not Discord's 3 s ACK.
+        # The gate bot's own card: its gateway session sees the owner's press and writes the receipt.
+        self.config["owner_proof"].update(intake_picks=True, card_wait_seconds=30, card_bots=["55"])
+        self.open_card(CARD)
         asking = asyncio.create_task(self.basis(origin=f"20/{CARD}"))
-        while ("20", CARD) not in self.service.receipt_waits:
-            await asyncio.sleep(0)
+
+        async def held():
+            while ("20", CARD) not in self.service.receipt_waits:
+                await asyncio.sleep(0)
+        await asyncio.wait_for(held(), 5)
         self.assertFalse(asking.done())
-        self.service.card_receipt(dict(channel="20", message=CARD, qid="Q13", answer="fixture choice", user="1"))
+        press = {"id": snowflake(dt.timedelta(seconds=1)), "application_id": "7", "type": 3, "guild_id": "10",
+                 "channel_id": "20", "member": {"user": {"id": "1"}}, "message": self.card_answers[CARD],
+                 "data": {"component_type": 2, "custom_id": "q:Q13:0"}}
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            await self.run_dispatches([{"op": 0, "t": "READY", "d": {"application": {"id": "7"}, "user": {"id": "7"}}},
+                                       {"op": 0, "t": "INTERACTION_CREATE", "d": {**press, "id": snowflake(dt.timedelta(seconds=2)),
+                                                                                     "member": {"user": {"id": "2"}}}},
+                                       {"op": 0, "t": "INTERACTION_CREATE", "d": press}])
+        self.assertIn("GATE_PICK recorded", log.getvalue().splitlines())
         self.assertEqual(await asyncio.wait_for(asking, 5), (200, f"https://discord.com/channels/10/20/{CARD}".encode()))
+        self.assertEqual(self.service.receipt_waits, {})
+
+    async def test_a_held_citation_that_gets_no_answer_leaves_nothing_waiting(self):
+        self.config["owner_proof"].update(intake_picks=True, card_wait_seconds=0.2)
+        self.open_card(CARD)
+        first, second = await asyncio.wait_for(asyncio.gather(self.basis(origin=f"20/{CARD}"),
+                                                              self.basis(origin=f"20/{CARD}")), 5)
+        self.assertEqual(first, (403, gate.json_bytes({"error": "owner-message-required"})))
+        self.assertEqual(second, first)
+        self.assertEqual(self.service.receipt_waits, {})
 
     async def test_full_client_cutover_retains_reads_but_not_write_authority(self):
         self.config["clients"] = [1005, 1001]
@@ -1633,16 +1690,21 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             return {"id": snowflake(ago), "type": 3, "application_id": "7", "guild_id": "10", "channel_id": "20",
                     "message": self.card_answers[CARD], "member": {"user": {"id": user}}, "token": "fixture",
                     "data": {"component_type": 2, "custom_id": "q:QG13:0"}}
-        for name, ago, lose, fold in (("pressed after the ACK window", dt.timedelta(seconds=40), False, True),
-                                      ("the callback answer lost", dt.timedelta(milliseconds=100), True, True),
-                                      ("the callback and the edit both lost", dt.timedelta(seconds=40), True, False)):
+        for name, ago, lose, fold, lost in (
+                ("pressed after the ACK window", dt.timedelta(seconds=40), False, True, TimeoutError),
+                ("the callback answer lost", dt.timedelta(milliseconds=100), True, True, TimeoutError),
+                ("the callback refused upstream", dt.timedelta(milliseconds=100), True, True,
+                 gate.Refused("upstream-unavailable", 502)),
+                ("the callback and the edit both lost", dt.timedelta(seconds=40), True, False, TimeoutError)):
             with self.subTest(name):
                 path.write_text(json.dumps(dict(id="QG13", question="Proceed?", options=["Yes"], channel="20", messageId=CARD)))
                 (self.state / "card-receipts.jsonl").unlink(missing_ok=True)
                 self.seen.clear()
 
                 async def fetch(method, url, *args, **kwargs):
-                    if lose and ("/interactions/" in url or not fold):
+                    if lose and "/interactions/" in url:
+                        raise lost
+                    if lose and not fold:
                         raise TimeoutError
                     return await real(method, url, *args, **kwargs)
                 with (patch.object(self.service, "fetch", side_effect=fetch),

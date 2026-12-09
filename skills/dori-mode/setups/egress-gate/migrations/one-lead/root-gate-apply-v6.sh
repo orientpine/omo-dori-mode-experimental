@@ -7,8 +7,8 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 077
 base=/var/backups/dori-gate-unlimit-v6
 live_sha=786cd1310f1ccb1b64c413112d436281cde82a912c96bfbcfb35164872e7f71f
-gate_sha=86b7e6083f949e08a09d45b7d800bb84e92faebe1629985a4075cc4d740b9046
-test_sha=43777df705239508293fce447d5cf60566c56b16079893249304651d1faa19c2
+gate_sha=d19dd59a9dbb9138c8745b1aa07cd70901b25c346173768a03c520570f58a078
+test_sha=172ce16ffdb6def4cefa029cd62048948ce2087cdd0f68604aae8aea187e3154
 undo_sha=2baa4993baf1185c83873468992741eff5b63ffd109afa5831dad8a04f19760c
 card_bot=1555209184281100320
 check() { printf '%s  %s\n' "$1" "$2" | sha256sum --check --status; }
@@ -146,6 +146,8 @@ unshare --net /bin/bash -ec '
       GateTests.test_a_card_bots_answer_message_from_the_owners_interaction_is_owner_basis \
       GateTests.test_any_owner_answer_on_a_card_is_recorded_and_only_its_text_needs_the_unedited_card \
       GateTests.test_a_cited_open_card_is_held_until_the_owners_answer_arrives \
+      GateTests.test_another_card_bots_open_card_is_refused_at_once_asking_for_its_follow_up \
+      GateTests.test_a_held_citation_that_gets_no_answer_leaves_nothing_waiting \
       GateTests.test_a_late_or_lost_owner_press_on_a_gate_card_is_still_the_answer \
       GateTests.test_gate_owned_ask_end_to_end GateTests.test_intake_pick_basis
 ' fixture "$stage/fixture" >"$stage/fixture.log" 2>&1 || {
