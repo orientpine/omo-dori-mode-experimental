@@ -1195,6 +1195,18 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         status, body = await self.request(origin=f"20/{other}")
         self.assertEqual((status, json.loads(body)["error"]), (403, "owner-message-required"))
 
+    async def test_calendar_insert_from_legacy_owner_card_receipt(self):
+        # Pre-intake rows have no interaction field. Exercise the original on-disk schema, not a new writer.
+        self.answer_card(receipt=False)
+        self.assertEqual((await self.request(origin=f"20/{CARD}"))[0], 403)
+        row = dict(ts=gate.utc(), channel="20", message=CARD, qid="Q13", answer="fixture choice", user="1")
+        (self.state / "card-receipts.jsonl").write_text(json.dumps(row) + "\n")
+        status, _ = await self.request(origin=f"20/{CARD}")
+        self.assertEqual(status, 200)
+        self.assertEqual([(r[0], r[1].split("?")[0]) for r in self.writes()],
+                         [("POST", "/calendar/v3/calendars/primary/events")])
+        self.assertEqual(self.changes()[0]["owner_message"], f"https://discord.com/channels/10/20/{CARD}")
+
     async def test_intake_pick_basis(self):
         self.config["owner_proof"]["intake_picks"] = True
         self.open_card(CARD)

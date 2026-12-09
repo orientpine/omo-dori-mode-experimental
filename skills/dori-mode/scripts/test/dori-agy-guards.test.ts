@@ -18,7 +18,7 @@ test("a prompt in private/ is refused however it is named: relative from inside 
   mkdirSync(priv);
   writeFileSync(join(priv, "note.txt"), "plain text");
   symlinkSync(join(priv, "note.txt"), join(t.dir, "link.txt"));
-  const inside = Bun.spawn([TOOL, "-f", "note.txt", "--data", "public"], { cwd: priv, env: { ...process.env, DORI_AGY_BIN: bin, DORI_AGY_STATE: t.state }, stdout: "pipe", stderr: "pipe" });
+  const inside = Bun.spawn([TOOL, "-f", "note.txt", "--data", "public"], { cwd: priv, env: { ...process.env, HOME: t.dir, DORI_AGY_BIN: bin, DORI_AGY_STATE: t.state }, stdout: "pipe", stderr: "pipe" });
   expect((await finish(inside)).code).toBe(9);
   expect((await finish(run(bin, ask(join(t.dir, "link.txt"))))).code).toBe(9);
   expect(calls()).toBe(0);
