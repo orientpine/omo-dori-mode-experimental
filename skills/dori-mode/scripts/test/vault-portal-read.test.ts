@@ -4,20 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { guardedRead } from "../../setups/moodori-vpn-keep/mis-status.ts";
-import { portalProbe, project, type Query, type Source, sourceRead, validQuery, validSource } from "../../setups/moodori-vpn-keep/portal-read.ts";
+import { portalProbe, type Query, sourceRead } from "../../setups/moodori-vpn-keep/portal-read.ts";
 import { tryEdgeLock } from "../../setups/moodori-vpn-keep/vault-edge.ts";
+import { ask, board, edu, eduQ, iris, irisQ, SECRET, sources } from "./portal-fixtures.ts";
 
 const dirs: string[] = [];
 const makeDir = () => { const d = mkdtempSync(join(tmpdir(), "portal-")); dirs.push(d); return d; };
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 const lockFile = () => { const l = join(makeDir(), "lock"); writeFileSync(l, "", { mode: 0o600 }); return l; };
 
-// Fictional data only. None of these may appear in any answer or probe unless
-// the query asked for that title.
-const SECRET = { person: "Fiction Person", other: "Other Person", body: "confidential body text", project: "PRJ2026000017", label: "label-ongoing" };
-const iris = "https://iris.example.invalid/list";
-const board = "https://intra.example.invalid/board";
-const edu = "https://intra.example.invalid/edu";
 const OWNER_TABS = ["owner-mail", "owner-mis"];
 
 type Cell = string;
@@ -38,20 +33,21 @@ const pages: Record<string, Page> = {
   ] },
 };
 
-type Scenario = { href?: string; password?: boolean; dialog?: boolean; status?: number; hop?: number };
+type Scenario = { href?: string; password?: boolean; dialog?: boolean; status?: number; hop?: number; placeholder?: number };
 function fakeEdge(lock: string, sc: Scenario = {}) {
   const sock = join(makeDir(), "edge.sock");
   const log = { created: [] as string[], closed: [] as string[], attached: [] as string[], listed: 0, lockHeld: [] as boolean[], cmds: [] as string[] };
   const held = () => { const r = tryEdgeLock(lock); r?.(); log.lockHeld.push(!r); };
   const tabs = new Map<string, { href: string }>();
-  const context = (href: string) => {
+  const context = (href: string, loading: boolean) => {
     const page = pages[href];
     const rows = page?.nexacro ?? [];
     const cols = Object.keys(rows[0] ?? {});
     const ds = { getRowCount: () => rows.length, getColCount: () => cols.length, getColID: (i: number) => cols[i],
       getColumnInfo: () => ({ type: "STRING", size: 64 }), getColumn: (i: number, c: string) => rows[i]?.[c] };
     const cell = (tagName: string) => (textContent: string) => ({ tagName, textContent });
-    const tables = page?.table ? [{ rows: [{ cells: page.head!.map(cell("TH")) }, ...page.table.map(r => ({ cells: r.map(cell("TD")) }))] }] : [];
+    const body = loading ? [["loading…"]] : page?.table ?? [];
+    const tables = page?.table ? [{ rows: [{ cells: page.head!.map(cell("TH")) }, ...body.map(r => ({ cells: r.map(cell("TD")) }))] }] : [];
     const win = {}; Object.assign(win, { top: win });
     return { window: win, location: { href },
       document: { readyState: "complete", querySelector: (q: string) => sc.password && q === "input[type=password]" ? {} : null,
@@ -91,25 +87,16 @@ function fakeEdge(lock: string, sc: Scenario = {}) {
       if (p.method !== "Runtime.evaluate") { reply({}); return; }
       // An SSO hop: the first `hop` polls see a loaded sign-on page, then the target.
       const hopping = sc.hop !== undefined && sc.hop-- > 0;
-      reply({ result: { value: runInNewContext(p.params.expression, context(hopping ? "https://sso.example.invalid/hop" : tab.href)) } });
+      // An AJAX list: the first `placeholder` polls see a one-cell "loading" row.
+      const loading = sc.placeholder !== undefined && sc.placeholder-- > 0;
+      reply({ result: { value: runInNewContext(p.params.expression, context(hopping ? "https://sso.example.invalid/hop" : tab.href, loading)) } });
     } },
   });
   return { sock, log, stop: () => server.stop(true) };
 }
 
-const sources: Record<string, Source> = {
-  iris: { url: iris, mode: "nexacro", dataset: ["mainframe", "form", "ds_pjt"], total: ["mainframe", "form", "cnt"], key: "PJT",
-    owner: { column: "OWN", value: SECRET.person },
-    columns: { title: "NM", start: "PRD", end: "PRD", evaluation: "EVL", budget: "BDG", report: "RPT" },
-    mapping: { [SECRET.label]: "in_progress", "approved-label": "accepted", "not-yet": "not_started" } },
-  board: { url: board, mode: "table", table: 0, skip: 1, cols: 4, columns: { title: 1, date: 3 } },
-  education: { url: edu, mode: "table", table: 0, skip: 1, cols: 6, key: 0, owner: { column: 5, value: SECRET.person },
-    columns: { required_hours: 1, done_hours: 2, state: 3, due: 4 }, mapping: { [SECRET.label]: "in_progress" } },
-};
-const ask = (q: Partial<Query>): Query => ({ request: "portal.company.lookup", source: "board", kind: "list", owner_text: "fictional ask", limit: 20, ...q });
-const irisQ: Query = { request: "portal.iris.lookup", source: "iris", kind: "record", owner_text: "fictional ask", key: SECRET.project,
-  fields: ["title", "start", "end", "evaluation", "budget", "report"] };
 const fast = { sleep: async () => {}, deadlineMs: 60_000 };
+const short = { sleep: async () => {}, deadlineMs: 30 };
 
 test.skipIf(process.platform !== "linux")("IRIS record and company lists each open, read and close their own tab under the edge lock", async () => {
   const lock = lockFile();
@@ -123,7 +110,7 @@ test.skipIf(process.platform !== "linux")("IRIS record and company lists each op
     expect(await read("board", ask({ match: "regulation" }))).toMatchObject({ rows: [{ title: "Fictional regulation update", date: "2026-12-01" }], count: 1 });
     expect(await read("board", ask({ from: "2026-11-01", to: "2026-11-30" }))).toMatchObject({ rows: [{ title: "Old notice", date: "2026-11-01" }], count: 1 });
     expect(await read("board", ask({ url: `${board}?q=empty` }))).toMatchObject({ rows: [], count: 0 });
-    const e = await read("education", ask({ source: "education", kind: "record", key: "Mandatory safety 2026", fields: ["required_hours", "done_hours", "state", "due"] }));
+    const e = await read("education", eduQ);
     expect(e).toMatchObject({ fields: { required_hours: 12, done_hours: 7.5, state: "in_progress", due: "2026-12-31" } });
     const text = JSON.stringify([a, b, e]);
     for (const s of [SECRET.person, SECRET.other, SECRET.body, SECRET.project, SECRET.label]) expect(text).not.toContain(s);
@@ -162,12 +149,34 @@ test.skipIf(process.platform === "win32")("a short SSO hop on a table page is to
   } finally { await edge.stop(); }
 });
 
+test.skipIf(process.platform === "win32")("a one-cell loading placeholder is waited out; one that never resolves or an unknown one-cell line is unavailable", async () => {
+  let edge = fakeEdge(lockFile(), { placeholder: 3 });
+  try {
+    expect(await sourceRead("board", sources["board"]!, ask({ limit: 1 }), edge.sock, fast)).toMatchObject({ rows: [{ title: "Winter safety notice" }], count: 3 });
+    expect(await sourceRead("education", sources["education"]!, eduQ, edge.sock, fast)).toMatchObject({ fields: { done_hours: 7.5 } });
+  } finally { await edge.stop(); }
+  edge = fakeEdge(lockFile(), { placeholder: Number.POSITIVE_INFINITY });
+  try {
+    await expect(sourceRead("board", sources["board"]!, ask({}), edge.sock, short)).rejects.toThrow("unavailable");
+    await expect(sourceRead("education", sources["education"]!, eduQ, edge.sock, short)).rejects.toThrow("unavailable");
+    expect(edge.log.closed).toEqual(edge.log.created);
+  } finally { await edge.stop(); }
+  edge = fakeEdge(lockFile());
+  try {
+    const { empty: _, ...noMarker } = sources["board"]!;
+    await expect(sourceRead("board", noMarker, ask({ url: `${board}?q=empty` }), edge.sock, short)).rejects.toThrow("unavailable");
+    await expect(sourceRead("board", { ...sources["board"]!, empty: "nothing here" }, ask({ url: `${board}?q=empty` }), edge.sock, short)).rejects.toThrow("unavailable");
+  } finally { await edge.stop(); }
+});
+
 test.skipIf(process.platform === "win32")("missing record, unmapped state and a short table row all fail closed with the tab closed", async () => {
   const edge = fakeEdge(lockFile());
   try {
     await expect(sourceRead("iris", sources["iris"]!, { ...irisQ, key: "PRJ-none" }, edge.sock, fast)).rejects.toThrow("not_found");
+    // A table shows one page only: a missing row there is not proof of absence.
+    await expect(sourceRead("education", sources["education"]!, { ...eduQ, key: "Course on page 2" }, edge.sock, fast)).rejects.toThrow("unavailable");
     await expect(sourceRead("iris", { ...sources["iris"]!, mapping: { "not-yet": "not_started" } }, irisQ, edge.sock, fast)).rejects.toThrow("unavailable");
-    await expect(sourceRead("board", { ...sources["board"]!, cols: 5, columns: { title: 1, date: 3 } }, ask({}), edge.sock, fast)).rejects.toThrow("unavailable");
+    await expect(sourceRead("board", { ...sources["board"]!, cols: 5, columns: { title: 1, date: 3 } }, ask({}), edge.sock, short)).rejects.toThrow("unavailable");
     expect(edge.log.closed).toEqual(edge.log.created);
   } finally { await edge.stop(); }
 });
@@ -185,30 +194,4 @@ test.skipIf(process.platform === "win32")("probe is masked: table shapes for HTM
     for (const s of [...Object.values(SECRET), "Mandatory", "12시간", "2026.12.31", "Fictional robot arm"]) expect(text).not.toContain(s);
     expect(edge.log.closed).toEqual(edge.log.created);
   } finally { await edge.stop(); }
-});
-
-test("policy validation: fields per source, same-origin query URL, list bounds", () => {
-  expect(validSource("board", sources["board"]!)).toBe(true);
-  expect(validSource("board", { ...sources["board"]!, columns: { title: 1, date: 3, budget: 2 } })).toBe(false);
-  expect(validSource("library", { ...sources["board"]!, columns: { title: 9, date: 3 } })).toBe(false);
-  expect(validSource("iris", { ...sources["iris"]!, mapping: { x: "approved" as "accepted" } })).toBe(false);
-  expect(validSource("iris", { ...sources["iris"]!, url: "http://iris.example.invalid/list" })).toBe(false);
-  expect(validSource("payroll", sources["board"]!)).toBe(false);
-  const b = sources["board"]!;
-  expect(validQuery(ask({}), b)).toBe(true);
-  expect(validQuery(ask({ url: "https://elsewhere.example.invalid/board" }), b)).toBe(false);
-  expect(validQuery(ask({ limit: 21 }), b)).toBe(false);
-  expect(validQuery(ask({ from: "2026-12-01" }), b)).toBe(false);
-  expect(validQuery(ask({ kind: "record", key: "x", fields: ["title"] }), b)).toBe(false);
-});
-
-test("second projection keeps only typed fields and drops everything else", () => {
-  expect(() => project({ fields: { start: "2026-01-01", body: SECRET.body } }, irisQ)).toThrow();
-  expect(() => project({ fields: { title: "t", start: "2026-01-01", end: "2026-02-30", evaluation: "active", budget: "active", report: "active" } }, irisQ)).toThrow();
-  expect(() => project({ fields: { title: "t", start: "2026-01-01", end: "2026-02-01", evaluation: "approved", budget: "active", report: "active" } }, irisQ)).toThrow();
-  const ok = project({ fields: { title: "t", start: "2026-01-01", end: "2026-02-01", evaluation: "active", budget: "closed", report: "draft", body: SECRET.body } }, irisQ, Date.UTC(2026, 11, 9));
-  expect(ok).toEqual({ fields: { title: "t", start: "2026-01-01", end: "2026-02-01", evaluation: "active", budget: "closed", report: "draft" }, as_of: "2026-12-09" });
-  expect(() => project({ rows: [{ title: "a\u0000b", date: "2026-01-01" }], count: 1, complete: false }, ask({}))).toThrow();
-  expect(() => project({ rows: [], count: 0, complete: false, extra: 1, rowsBody: [SECRET.body] }, ask({}))).not.toThrow();
-  expect(JSON.stringify(project({ rows: [{ title: "a", date: "2026-01-01", body: SECRET.body }], count: 1, complete: true }, ask({})))).not.toContain(SECRET.body);
 });

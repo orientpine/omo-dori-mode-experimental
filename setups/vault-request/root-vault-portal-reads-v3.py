@@ -19,8 +19,8 @@ V2_NAME = "root-vault-mis-status-v2.py"
 # v2's final installer. Its PINS are the installed state this release requires.
 V2_PIN = "24c4b6f9d5ce10938dad61961c357652a5da563af9e928a6c3a11d48f54b3941"
 PINS = {
-    "portal-read.ts": "308b569f96a43b3d98fe70f57d8278549af86adc74cd9f4d6a2a2c602bddd7ec",
-    "portal-owner-read": "d10984d64abc1b149d7d30a501016cda384e7a505ae57b712a898e94e4b1aa36",
+    "portal-read.ts": "8318296bc98da3fc036912bfa8caf6b590ad24dfe0e79d9f8e31857c23038f25",
+    "portal-owner-read": "651a9bc88f3527dd508fab43ea8fe8791c12f38ef031e988179449307773647d",
     "portal-request.json": "b5c3bc0abc90aff771ff35f848799803f1354682fd2cf1f3ba0f5849e5fea917",
 }
 FILES = ("portal-read.ts", "portal-owner-read")
@@ -74,6 +74,12 @@ def apply(root, stage, uid, base):
     need(digest(regular(root / base["LIB"] / "check-card-discord", uid)) == base["BASE_CHECKER"])
     files = paths(root, base)
     cfg = root / base["CFG"]
+    # Same rule as v2: every directory we write under is root-owned and not group/world-writable.
+    for d in (cfg.parent, *[p.parent for p in files.values()]):
+        while d != root:
+            st = d.lstat()
+            need(stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o022)
+            d = d.parent
     original = regular(cfg, uid)
     conf = json.loads(original)
     need(conf["requests"].get("portal.mis.status") == mis["portal.mis.status"])
@@ -135,6 +141,10 @@ def write_source(probe, name, url, target, ask, secret, say, group, base, guild_
         skip = ask(f"header rows to skip [{t['head']}]: ").strip()
         src = {"url": url, "mode": "table", "table": i, "skip": int(skip) if skip else t["head"], "cols": t["cols"]}
         need(0 <= src["skip"] <= 20 and 1 <= t["cols"] <= 64)
+        empty = " ".join(ask("the list's no-results line exactly as shown (empty: none, an empty list is then unavailable): ").split())
+        if empty:
+            need(len(empty) <= 200)
+            src["empty"] = empty
 
         def col(v):
             need(v.isdigit() and int(v) < t["cols"])
@@ -203,13 +213,25 @@ def probe_and_policies(urls, stage, base):
     group = pwd.getpwuid(VAULT_UID).pw_gid
     mis = Path("/") / MIS_POLICY
     hint = json.loads(mis.read_bytes()).get("guild") if mis.exists() else None
+    probes = {}
     for name, url in urls.items():
         try:
-            result = probe(url, stage, name, base)
+            probes[name] = (probe(url, stage, name, base), url)
         except RuntimeError as e:
             print(f"{e}; other sources continue", flush=True)
-            continue
-        write_source(result, name, url, Path("/") / POLICY, input, getpass.getpass, print, group, base, hint)
+    write_sources(probes, Path("/") / POLICY, input, getpass.getpass, print, group, base, hint)
+
+
+def write_sources(probes, target, ask, secret, say, group, base, hint=None):
+    """One bad answer drops only that source; re-run --probe for it later."""
+    written = []
+    for name, (result, url) in probes.items():
+        try:
+            if write_source(result, name, url, target, ask, secret, say, group, base, hint):
+                written.append(name)
+        except (ValueError, KeyError, IndexError, TypeError):
+            say(f"{name}: policy not written")
+    return written
 
 
 def parse(argv):

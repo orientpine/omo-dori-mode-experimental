@@ -34,7 +34,9 @@ def main(words):
         return False
     site = json.loads(data)
     query = site["queries"][ref]
-    if query["request"] != request or query["source"] not in SOURCES[request]:
+    # Never spend the owner's message on a query the read would refuse anyway.
+    if (query["request"] != request or query["source"] not in SOURCES[request]
+            or not isinstance(site.get("sources", {}).get(query["source"]), dict)):
         return False
     if not query["owner_text"] or sum(q["owner_text"] == query["owner_text"] for q in site["queries"].values()) != 1:
         return False

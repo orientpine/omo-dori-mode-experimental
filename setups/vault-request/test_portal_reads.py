@@ -26,11 +26,12 @@ class PortalReads(unittest.TestCase):
             d = Path(temp)
             ledger = d / "replay"
             ledger.touch(mode=0o600)
-            ch, mid, ref, foreign = "1" * 18, "2" * 18, "a" * 32, "b" * 32
+            ch, mid, ref, foreign, absent = "1" * 18, "2" * 18, "a" * 32, "b" * 32, "c" * 32
             profile = d / "portal-sources.json"
-            profile.write_text(json.dumps({"guild": "g", "sources": {}, "queries": {
+            profile.write_text(json.dumps({"guild": "g", "sources": {"board": {}, "iris": {}}, "queries": {
                 ref: {"request": "portal.company.lookup", "source": "board", "owner_text": "board titles this week"},
-                foreign: {"request": "portal.company.lookup", "source": "iris", "owner_text": "iris via company"}}}))
+                foreign: {"request": "portal.company.lookup", "source": "iris", "owner_text": "iris via company"},
+                absent: {"request": "portal.company.lookup", "source": "library", "owner_text": "library not set up"}}}))
             policy = SimpleNamespace(owner_id="own", channel_ids={ch}, replay_ledger=ledger, token_env=None)
             msg = dict(id=mid, channel_id=ch, author={"id": "own"}, timestamp=dt.datetime.now(dt.timezone.utc).isoformat(),
                        edited_timestamp=None, content="board titles this week")
@@ -46,6 +47,8 @@ class PortalReads(unittest.TestCase):
                 self.assertFalse(OWNER["main"](["portal.iris.lookup", ref, f"{ch}/{mid}", digest]))
                 msg["content"] = "iris via company"
                 self.assertFalse(OWNER["main"](["portal.company.lookup", foreign, f"{ch}/{mid}", digest]))
+                msg["content"] = "library not set up"
+                self.assertFalse(OWNER["main"](["portal.company.lookup", absent, f"{ch}/{mid}", digest]))
                 msg["content"] = "board titles this week"
                 self.assertFalse(OWNER["main"](["portal.company.lookup", ref, f"{ch}/{mid}", "0" * 64]))
                 self.assertEqual(ledger.read_bytes(), b"")
@@ -92,6 +95,11 @@ class PortalReads(unittest.TestCase):
                 self.assertFalse((stage / "before-portal-reads").exists())
                 self.assertFalse(any(p.exists() for p in files.values()))
 
+            keep = root / base["KEEP"]
+            for d in (keep, keep.parent, root / base["LIB"], cfg.parent):
+                d.chmod(0o770)
+                refused_before_writes()
+                d.chmod(0o700)
             installed = base["paths"](root)["mis-status.ts"]
             good = installed.read_bytes()
             installed.write_bytes(good + b"// drift")
@@ -135,18 +143,19 @@ class PortalReads(unittest.TestCase):
                                           lambda _: owner, shown.append, os.getgid(), base)
 
             before = target.read_bytes()
-            self.assertFalse(run(TABLES, "board", ["0", "", "1", "3", "", "", "n"]))
+            self.assertFalse(run(TABLES, "board", ["0", "", "", "1", "3", "", "", "n"]))
             self.assertEqual(target.read_bytes(), before)
-            for bad in (["0", "", "9"], ["0", "", "1", ""], ["0", "", "x"], ["1"]):
+            for bad in (["0", "", "", "9"], ["0", "", "", "1", ""], ["0", "", "", "x"], ["1"], ["0", "", "x" * 201]):
                 with self.assertRaises((ValueError, StopIteration)):
                     run(TABLES, "board", bad)
             self.assertEqual(target.read_bytes(), before)
-            self.assertTrue(run(TABLES, "board", ["0", "", "1", "3", "0", "2", "y"]))
+            self.assertTrue(run(TABLES, "board", ["0", "", "  No   posts found. ", "1", "3", "0", "2", "y"]))
             self.assertEqual(target.stat().st_mode & 0o777, 0o640)
             self.assertEqual(json.loads(target.read_text()), {"guild": "1" * 18, "queries": {"a" * 32: {"x": 1}}, "sources": {
                 "iris": {"kept": True},
                 "board": {"url": "https://example.invalid/board", "mode": "table", "table": 0, "skip": 1, "cols": 4,
-                          "columns": {"title": 1, "date": 3}, "key": 0, "owner": {"column": 2, "value": "self-value"}}}})
+                          "empty": "No posts found.", "columns": {"title": 1, "date": 3}, "key": 0,
+                          "owner": {"column": 2, "value": "self-value"}}}})
             self.assertFalse(any("self-value" in line for line in shown))
             nexacro = {"mode": "nexacro", "nexacro": {
                 "datasets": [{"path": ["mainframe", "form", "ds"], "rows": 2, "columns": [
@@ -159,6 +168,17 @@ class PortalReads(unittest.TestCase):
             self.assertEqual(iris["mapping"], {"ongoing": "in_progress"})
             with self.assertRaises(ValueError):
                 run(nexacro, "iris", ["0", "0", "", "PRD", "PRD", "", "EVL", "", "", "", "", "ongoing", "approved"])
+            # One bad answer drops only that source; the next one is still offered and written.
+            after_iris = json.loads(target.read_text())
+            replies = iter(["x", "0", "", "", "1", "3", "", "", "y"])
+            shown.clear()
+            written = V3["write_sources"]({"board": (TABLES, "https://example.invalid/b"), "library": (TABLES, "https://example.invalid/l")},
+                                          target, lambda _: next(replies), lambda _: "", shown.append, os.getgid(), base)
+            self.assertEqual(written, ["library"])
+            self.assertIn("board: policy not written", shown)
+            now = json.loads(target.read_text())
+            self.assertEqual(now["sources"]["board"], after_iris["sources"]["board"])
+            self.assertEqual(now["sources"]["library"]["url"], "https://example.invalid/l")
 
 
 if __name__ == "__main__":

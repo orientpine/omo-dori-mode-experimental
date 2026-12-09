@@ -39,6 +39,8 @@ export type Source = {
   table?: number; skip?: number; cols?: number;
   key?: Col; owner?: { column: Col; value: string };
   columns: Record<string, Col>; mapping?: Record<string, State>;
+  // Table mode: the page's exact no-results line. Without it an empty list is unavailable.
+  empty?: string;
 };
 export type Query = {
   request: string; source: string; kind: "record" | "list"; owner_text: string; url?: string;
@@ -75,6 +77,7 @@ export function validSource(name: string, s: Source): boolean {
   if (!fields.length || !fields.every(f => allowed.includes(f) && col(s.columns[f]))) return false;
   if (s.key !== undefined && !col(s.key)) return false;
   if (s.owner !== undefined && (!col(s.owner.column) || !text(s.owner.value, 200))) return false;
+  if (s.empty !== undefined && (s.mode !== "table" || !text(s.empty, 200))) return false;
   const states = fields.some(f => FIELDS[f] === "state");
   return !states || (!!s.mapping && Object.keys(s.mapping).length > 0
     && Object.entries(s.mapping).every(([k, v]) => text(k, 200) && STATES.includes(v)));
@@ -95,13 +98,15 @@ export function validQuery(q: Query, s: Source): boolean {
 
 // Serialized into our own tab after #607's pageState has ruled out a sign-in
 // (it alone decides "auth" and "off", which load() counts as a sign-in only if
-// the off-page persists, so SSO hops pass). An HTML table page is ready once the configured
-// table (or, for the probe, any table) has a row past its header: a data row
-// or the one-cell "no results" line. A table that never fills in times out.
-function tableState(s: { url: string; table?: number; skip?: number }) {
+// the off-page persists, so SSO hops pass). An HTML table page is ready only
+// when every row past the header has the configured cell count, or the one row
+// left is exactly the policy's no-results line. Anything else (a "loading"
+// placeholder, a half-rendered list) is "wait" until the deadline: unavailable.
+// For the probe, any table with a data cell (or a Nexacro app) is enough.
+function tableState(s: { url: string; table?: number; skip?: number; cols?: number; empty?: string }) {
   const g = globalThis as unknown as {
     location: { href: string }; nexacro?: { getApplication?: unknown };
-    document: { readyState: string; querySelectorAll(q: string): ArrayLike<{ rows: ArrayLike<{ cells: ArrayLike<{ tagName: string }> }> }> };
+    document: { readyState: string; querySelectorAll(q: string): ArrayLike<{ rows: ArrayLike<{ cells: ArrayLike<{ tagName: string; textContent: string | null }> }> }> };
   };
   if (g.location.href !== s.url || g.document.readyState !== "complete") return "wait";
   const all = Array.from(g.document.querySelectorAll("table"));
@@ -110,12 +115,16 @@ function tableState(s: { url: string; table?: number; skip?: number }) {
       || all.some(t => Array.from(t.rows).some(r => Array.from(r.cells).some(c => c.tagName === "TD"))) ? "ready" : "wait";
   }
   const t = all[s.table];
-  return t && t.rows.length > s.skip! ? "ready" : "wait";
+  const rows = t ? Array.from(t.rows).slice(s.skip) : [];
+  if (!rows.length) return "wait";
+  if (rows.every(r => r.cells.length === s.cols)) return "ready";
+  const only = rows.length === 1 && rows[0]!.cells.length === 1 ? (rows[0]!.cells[0]!.textContent ?? "").replace(/\s+/g, " ").trim() : null;
+  return s.empty !== undefined && only === s.empty ? "ready" : "wait";
 }
 
 const check = (url: string, src?: Source) => src?.mode === "nexacro"
   ? `(${pageState.toString()})(${JSON.stringify({ url, dataset: src.dataset, total: src.total })})`
-  : `((m, t) => { const a = m(${JSON.stringify({ url })}); return a === "auth" || a === "off" ? a : t(${JSON.stringify({ url, table: src?.table, skip: src?.skip })}); })`
+  : `((m, t) => { const a = m(${JSON.stringify({ url })}); return a === "auth" || a === "off" ? a : t(${JSON.stringify({ url, table: src?.table, skip: src?.skip, cols: src?.cols, empty: src?.empty })}); })`
     + `(${pageState.toString()}, ${tableState.toString()})`;
 
 type PageSpec = Omit<Source, "url" | "mapping"> & { url: string; types: Record<string, string>; mapping: Record<string, string> };
@@ -158,8 +167,8 @@ function readPage(s: PageSpec, q: PageQuery) {
     cell = (i, c) => d.getColumn(i, c as string);
   } else {
     const rows = Array.from(g.document.querySelectorAll("table")[s.table!]!.rows).slice(s.skip);
-    // A single one-cell row is the page's "no results" line.
-    const empty = rows.length === 1 && rows[0]!.cells.length === 1 && s.cols! > 1;
+    const empty = s.empty !== undefined && rows.length === 1 && rows[0]!.cells.length === 1 && s.cols! > 1
+      && norm(rows[0]!.cells[0]!.textContent) === s.empty;
     if (!empty && rows.some(r => r.cells.length !== s.cols)) return null;
     n = empty ? 0 : rows.length;
     if (n > 9999) return null;
@@ -178,7 +187,8 @@ function readPage(s: PageSpec, q: PageQuery) {
         found[f] = v;
       }
     }
-    return found ? { fields: found } : { missing: true };
+    // Only a complete list (Nexacro, checked against its server total) can say "no such row".
+    return found ? { fields: found } : { missing: true, complete: s.mode === "nexacro" };
   }
   const hits: { title: string; date: string }[] = [];
   for (let i = 0; i < n; ++i) {
@@ -209,7 +219,7 @@ export function project(raw: unknown, q: Query, now = Date.now()): Answer {
   if (!raw || typeof raw !== "object") return fail();
   const r = raw as { missing?: unknown; fields?: Record<string, unknown>; rows?: unknown; count?: unknown; complete?: unknown };
   if (q.kind === "record") {
-    if (r.missing === true) throw new Error("not_found");
+    if (r.missing === true) { if (r.complete === true) throw new Error("not_found"); return fail(); }
     if (!r.fields || typeof r.fields !== "object") return fail();
     const fields: Record<string, string | number> = {};
     for (const f of q.fields!) {
@@ -223,6 +233,30 @@ export function project(raw: unknown, q: Query, now = Date.now()): Answer {
   const rows = r.rows.map((x: { title?: unknown; date?: unknown } | null) =>
     x && title(x.title) && day(x.date) ? { title: x.title, date: x.date } : fail());
   return { rows, count: r.count as number, complete: r.complete, as_of };
+}
+
+export type Plan = { probe: string }
+  | { request: string; ref: string; coordinate: string; digest: string; name: string; source: Source; query: Query };
+// The whole argv and policy gate, pure (the caller reads the policy file).
+// `--probe` is reachable only by root/vault directly: both request allowlists
+// put a fixed group word first. A query must be valid for its own request,
+// source group and source before any owner message is spent on it.
+export function plan(argv: readonly string[], profile?: Uint8Array): Plan {
+  const [first, second, third, ...extra] = argv;
+  if (!first || !second || extra.length) return fail();
+  if (first === "--probe") return third === undefined && httpsUrl(second) ? { probe: second } : fail();
+  if (!Object.hasOwn(requests, first) || !/^[a-f0-9]{32}$/.test(second) || !/^[1-9]\d{16,19}\/[1-9]\d{16,19}$/.test(third ?? "") || !profile)
+    return fail();
+  const group = first as Group;
+  let policy: { sources?: Record<string, Source>; queries?: Record<string, Query> } | null;
+  try { policy = JSON.parse(Buffer.from(profile).toString("utf8")); } catch { return fail(); }
+  const query = policy?.queries && Object.hasOwn(policy.queries, second) ? policy.queries[second] : undefined;
+  if (!query || query.request !== requests[group] || !sourcesOf[group].includes(query.source)
+      || !policy?.sources || !Object.hasOwn(policy.sources, query.source)) return fail();
+  const source = policy.sources[query.source]!;
+  if (!validSource(query.source, source) || !validQuery(query, source)) return fail();
+  return { request: requests[group], ref: second, coordinate: third!, name: query.source, source, query,
+    digest: createHash("sha256").update(profile).digest("hex") };
 }
 
 export async function sourceRead(name: string, src: Source, q: Query, sock: string, o: Load = realLoad): Promise<Answer> {
@@ -297,23 +331,16 @@ export async function portalProbe(url: string, sock: string, o: Load = realLoad)
 
 if (import.meta.main) {
   try {
-    const [first, second, third, ...extra] = process.argv.slice(2);
-    if (process.geteuid?.() !== 994 || !first || !second || extra.length) fail();
+    const argv = process.argv.slice(2);
+    if (process.geteuid?.() !== 994) fail();
+    const p = plan(argv, argv[0] === "--probe" ? undefined : readFileSync("/etc/dori-vault/portal-sources.json"));
     let read: () => Promise<unknown>;
-    // `--probe` is reachable only by root/vault directly: both request
-    // allowlists put a fixed group word first.
-    if (first === "--probe" && third === undefined) read = () => portalProbe(second!, socketPath);
+    if ("probe" in p) read = () => portalProbe(p.probe, socketPath);
     else {
-      if (!Object.hasOwn(requests, first!) || !/^[a-f0-9]{32}$/.test(second!) || !/^[1-9]\d{16,19}\/[1-9]\d{16,19}$/.test(third ?? "")) fail();
-      const group = first as Group;
-      const profile = readFileSync("/etc/dori-vault/portal-sources.json");
-      const digest = createHash("sha256").update(profile).digest("hex");
-      if (spawnSync("/usr/local/libexec/dori-vault/portal-owner-read", [requests[group], second!, third!, digest],
+      // The policy entry is valid before the owner message is consumed.
+      if (spawnSync("/usr/local/libexec/dori-vault/portal-owner-read", [p.request, p.ref, p.coordinate, p.digest],
         { stdio: "ignore", timeout: 7500 }).status !== 0) fail();
-      const policy = JSON.parse(profile.toString("utf8")) as { sources: Record<string, Source>; queries: Record<string, Query> };
-      const q = policy.queries[second!];
-      if (!q || q.request !== requests[group] || !sourcesOf[group].includes(q.source) || !Object.hasOwn(policy.sources, q.source)) fail();
-      read = () => sourceRead(q!.source, policy.sources[q!.source]!, q!, socketPath);
+      read = () => sourceRead(p.name, p.source, p.query, socketPath);
     }
     // Same keeper gate as mis-status.ts (its v2 payload is pinned byte-for-byte).
     const c = keepConfig(JSON.parse(readFileSync("/etc/dori-vault/vpn-keep.json", "utf8")));

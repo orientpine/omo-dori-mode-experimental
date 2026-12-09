@@ -41,10 +41,18 @@ authentication therefore answer `owner_auth_required` until he signs in himself 
 that Edge.
 
 Pages are either a Nexacro application (dataset plus server total, as MIS) or an HTML
-table. An HTML table page is ready once the configured table has a row past its header
-(a data row or the one-cell "no results" line). Its lists cannot be checked against a
-server total, so list answers say `"complete": false` (first page only), and Nexacro
-lists say `true`.
+table. An HTML table page is ready only when every row past its header has the configured
+cell count, or the single row left is exactly the policy's `empty` line (the page's
+no-results text). Any other one-cell row, such as an AJAX "loading" placeholder, keeps
+the read waiting. If it never resolves, the read ends `unavailable` at the deadline,
+never as an empty list. Without an `empty` line in the policy, an empty table is
+always `unavailable`.
+
+A table page shows one page of results and has no server total, so:
+- list answers say `"complete": false` (first page only); Nexacro lists say `true`;
+- a table-mode record lookup whose key is not on that page is `unavailable`, not
+  `not_found`. Only a Nexacro list checked against its server total can answer
+  `not_found`.
 
 ## Answers
 
@@ -61,7 +69,7 @@ Rebuilt outside the page from typed values only:
 Never a document body, attachment, person, owner value, unmapped site label, other
 column or page text. An unmapped state label, an unparseable value, a row with the wrong
 cell count or two records with the same key fail the read with `unavailable`. A record
-key with no row is `not_found`. Failures print `{"error": "keeper_busy" |
+key with no row is `not_found` on a Nexacro source and `unavailable` on a table source. Failures print `{"error": "keeper_busy" |
 "vpn_unavailable" | "owner_auth_required" | "not_found" | "unavailable"}` and exit
 nonzero.
 
@@ -74,7 +82,7 @@ nonzero.
  "sources": {"<iris|board|library|education>": {
    "url": "<exact https URL as the address bar shows it after loading>",
    "mode": "nexacro", "dataset": ["..."], "total": ["..."],
-   "mode": "table", "table": 0, "skip": 1, "cols": 4,
+   "mode": "table", "table": 0, "skip": 1, "cols": 4, "empty": "<the page's exact no-results line>",
    "columns": {"<field>": "<column id | column index>"},
    "key": "<column>", "owner": {"column": "<column>", "value": "<owner's own value>"},
    "mapping": {"<site state label>": "<state>"}}},
@@ -89,7 +97,10 @@ nonzero.
 (Use one `mode` block per source and one `kind` block per query.) Fields allowed per
 source: `iris` title/start/end/due/evaluation/budget/report; `board` and `library`
 title/date; `education` title/date/due/state/required_hours/done_hours. Use unique
-`owner_text` per query and never change a query's meaning in place. Do **not** put site
+`owner_text` per query and never change a query's meaning in place. Both
+`portal-read.ts` (its exported `plan` gate) and `portal-owner-read` refuse a query whose
+source is missing or invalid **before** the owner message is consumed, so a broken policy
+entry never spends a message. Do **not** put site
 data, personal identifiers or real fixtures in the fork.
 
 ### Structure probe (root/vault only)
@@ -114,8 +125,12 @@ request. No keeper drain or restart is needed: the keeper never loads these file
 then waits up to 3 minutes for the keeper's readiness permit and, for each source
 given, probes the page (saved root-only 0600 as `probe-<source>.json` in the stage) and
 writes that source's policy only after the owner picks the list and columns from the
-masked shapes, types his own owner-column value (not echoed) and the state labels, and
-confirms with `y`. A source whose probe fails is skipped and the others continue.
+masked shapes, types the table's no-results line, his own owner-column value (not
+echoed) and the state labels, and confirms with `y`. A source whose probe fails, or for
+which an answer is invalid, is reported as `<source>: policy not written` and the others
+continue. Re-run that source with `--probe`. Before any write, `--install` also
+re-checks that every directory it writes under is root-owned and not group- or
+world-writable, as v2 does.
 
 ```sh
 sudo bash -c 'set -e; c=<merged commit>; g="git -c safe.directory=* -C /home/oriclaw/.dori/src"; d=$(mktemp -d /root/portal-v3.XXXXXX); cd "$d"; for f in setups/vault-request/{root-vault-portal-reads-v3.py,root-vault-mis-status-v2.py,mis-request.json,portal-request.json,portal-owner-read} skills/dori-mode/setups/moodori-vpn-keep/portal-read.ts; do $g show "$c:$f" > "${f##*/}"; done; $g show "$c:setups/vault-request/portal-reads-v3.sha256" | sha256sum -c; echo "<installer sha256>  root-vault-portal-reads-v3.py" | sha256sum -c; /usr/bin/python3 -I ./root-vault-portal-reads-v3.py --install --iris "<IRIS list URL>" --board "<board list URL>" --library "<library list URL>" --education "<education status URL>"'
