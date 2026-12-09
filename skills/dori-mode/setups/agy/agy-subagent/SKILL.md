@@ -1,6 +1,6 @@
 ---
 name: agy-subagent
-description: Hands one self-contained job to Antigravity (agy: Gemini Neon/Hydrogen, or Claude/GPT through the owner's Antigravity plan) as a subagent from inside a dori lane, via dori-agy, and gets its text answer back. Use for polishing Korean writing, a second opinion from another model family, a review of a diff or report, or reading, summarizing or translating a long public document. Only on a Dori where agy is set up (skills/dori-mode/setups/agy/README.md).
+description: Hands one self-contained job to Antigravity (agy: Gemini Neon/Hydrogen/Carbon, or Claude/GPT through the owner's Antigravity plan) as a subagent from inside a dori lane, via dori-agy, and gets its text answer back. Use for polishing Korean writing, a second opinion from another model family, a review of a diff or report, or reading, summarizing or translating a long public document. Only on a Dori where agy is set up (skills/dori-mode/setups/agy/README.md).
 ---
 
 # agy-subagent
@@ -16,12 +16,15 @@ It works only where agy is installed and logged in on this account. Elsewhere `d
 
 ```bash
 f=$(mktemp); printf '%s' "<the whole task, self-contained>" > "$f"
-dori-agy -f "$f" --data public --task polish|review|summarize|translate|research [--timeout 1200]; echo "exit=$?"
+dori-agy -f "$f" --data public --task polish|review|summarize|translate|research|design|debug [--weight light|normal|heavy] [--timeout 1200]; echo "exit=$?"
 ```
 
-- The answer is on stdout; one status line (`DORI_AGY_OK conversation=... seconds=... tokens=... model=...`) is on stderr.
-- `--task` picks the model for the job (table: setups/agy/README.md, "Models by job"), and the second choice when the
-  first one's quota is used up. Give it on every call; `--model <slug>` only to override the table.
+- The answer is on stdout; one status line (`DORI_AGY_OK conversation=... seconds=... tokens=... weight=... model=...`) is on stderr.
+- `--task` and `--weight` pick the model for the job (table: setups/agy/README.md, "Models by job"), and the next one
+  when a quota is used up. Give `--task` on every call. Without `--weight` a prompt of at most 600 characters is light
+  and a longer one normal. Say `--weight normal` for short text that goes to the owner or outside, `--weight light` for
+  a long but routine job, and `--weight heavy` (Carbon: minutes per call, five times Neon's quota) only for a `design` or
+  `debug` job that Neon xhigh did not settle. `--model <slug>` only to override the table.
 - `--data` is required and states whose material the prompt carries:
   - `public`: public documents, our own code, diffs, reports and test text.
   - `personal`: the owner's, his family's, or another person's personal material.

@@ -84,15 +84,18 @@ settings; that is why `dori-agy` refuses personal and company material until a p
 ## Call
 
 ```sh
-dori-agy -f <prompt file> --data public|personal|company [--task polish|review|summarize|translate|research] [--model <slug>] [--conversation <id>] [--timeout <s>] [--raw]
+dori-agy -f <prompt file> --data public|personal|company [--task polish|review|summarize|translate|research|design|debug] [--weight light|normal|heavy] [--model <slug>] [--conversation <id>] [--timeout <s>] [--raw]
 ```
 
-- `--task` picks the model for the kind of job from the table under "Models by job"; `--model` always wins over it, and
-  with neither agy uses its saved model, as before. The status line ends with the model sent (`model=...`, `default`
-  when none), and `calls.jsonl` records `task` and `model`.
+- `--task` and `--weight` pick the model for the job from the table under "Models by job"; `--model` always wins over
+  them, and with neither agy uses its saved model, as before. The status line ends with the weight and the model sent
+  (`weight=... model=...`, `model=default` when none; no weight when `--model` decides), and `calls.jsonl` records
+  `task`, `weight` and `model`.
 
 - The prompt comes from a file and goes to agy on stdin, never on the command line or in a log. The answer is on
-  stdout, one status line (`DORI_AGY_OK conversation=... seconds=... tokens=... model=...`) on stderr.
+  stdout; the last line on stderr is the status line (`DORI_AGY_OK conversation=... seconds=... tokens=... weight=... model=...`),
+  after one `DORI_AGY_SKIP ...` line for each candidate of the table that was passed over (`DORI_AGY_QUOTA` only ever
+  comes with exit 8).
 - agy runs with a home of its own, `~/.gemini/dori-agy/home` (beside your login file), so it never reads your agy settings, rules, skills, custom agents,
   hooks, plugins or MCP servers in `~/.gemini` (saved settings would outrank plan mode, and rules and skill descriptions
   would go into every prompt). That home holds only a link to your login file
@@ -134,23 +137,38 @@ mobile number is refused, also when it is reached through a link or a relative p
 
 ## Models by job
 
-`--task` takes the first choice, or the second when the first one's quota group is stopped and `agy usage` still shows
-it used up (a quota answer itself is never retried: the call that got it ends with exit 8, and the next call goes to the
-second choice). The second is from the other quota group on purpose: a used-up Gemini quota stops every Gemini model.
+`--task` names the job and `--weight` how heavy it is. Without `--weight`, a prompt file of at most 600 characters is
+`light` and anything longer `normal`; `heavy` is only ever asked for. The call goes to the first candidate of its cell
+whose quota group is not stopped (a quota answer itself is never retried: the call that got it ends with exit 8, and the
+next call moves on). Carbon also goes out only while `agy usage` shows at least 40% of the Gemini five-hour quota left
+(`DORI_AGY_CARBON_FLOOR`; the weekly quota is not checked, and a Carbon named with `--model` is not held back); otherwise the call says `DORI_AGY_SKIP ...` on stderr and
+takes the next candidate. Every cell
+ends with Sonnet, from the other quota group on purpose: Neon, Hydrogen and Carbon share one Gemini quota, so a used-up
+Gemini quota stops all three.
 
-| `--task` | for | first | second |
-|---|---|---|---|
-| `polish` | Korean documents, mail and notices before they go out | `gemini-4-neon-high` | `claude-sonnet-5-5-high` |
-| `review` | a diff, code or a report | `gemini-4-neon-high` | `claude-sonnet-5-5-high` |
-| `summarize` | reading and summarizing a long public document | `gemini-4-neon-high` | `claude-sonnet-5-5-high` |
-| `translate` | Korean to English and back | `gemini-4-neon-high` | `claude-sonnet-5-5-high` |
-| `research` | short factual questions to check | `gemini-4-neon-high` | `claude-sonnet-5-5-high` |
+| `--task` | for | `light` | `normal` | `heavy` |
+|---|---|---|---|---|
+| `polish` | Korean documents, mail and notices before they go out | Hydrogen | Neon | Neon |
+| `review` | a diff, code or a report | Hydrogen | Neon | Neon |
+| `summarize` | reading and summarizing a public document | Hydrogen | Neon | Neon |
+| `translate` | Korean to English and back | Hydrogen | Neon | Neon |
+| `research` | short factual questions to check | Hydrogen | Neon | Neon |
+| `design` | a system or architecture design | Neon | Neon xhigh | Carbon, then Neon xhigh |
+| `debug` | finding the causes of a hard bug | Neon | Neon xhigh | Carbon, then Neon xhigh |
 
-The table comes from one comparison on 2026-12-09 (8 jobs of these kinds, made-up or public inputs, five models at
-high effort, scored by hand and by a blind judge of a third model family). Neon had the best or tied-best score in every
-kind and never broke the instruction; Hydrogen was 1 to 3 points behind at about half the time; Carbon matched Hydrogen
-at five to ten times the time and the most quota; of the Claude group Sonnet scored at or above Opus at less than half
-its quota, while Opus added a signature and remarks it was not asked for. Every model kept every number and name.
+Hydrogen is `gemini-4-hydrogen-high`, Neon `gemini-4-neon-high`, Neon xhigh `gemini-4-neon-xhigh`, Carbon
+`gemini-4-carbon-high`; the last candidate everywhere is `claude-sonnet-5-5-high`. Give `--weight normal` for short text
+that goes to the owner or outside, `--weight light` for a long but routine job, `--weight heavy` only for a design or a
+bug that Neon xhigh did not settle.
+
+The table comes from two comparisons on 2026-12-09 (made-up or public inputs, serial calls). In the first (8 jobs, five
+models) Neon had the best or tied-best score in every kind; Hydrogen was 1 to 3 points behind on the longer jobs, Carbon no
+better than Hydrogen at five to ten times the time, and of the Claude group Sonnet scored at or above Opus at less than
+half its quota. In the second, on six short jobs Hydrogen and Neon tied (every number and name kept, both planted bugs of
+a small diff found); on a hard debugging job, a design and a long reasoning puzzle Neon, Neon xhigh and Carbon were all
+right (four of four planted causes, every puzzle answer), Neon xhigh and Carbon covered more of the design, and per call
+Carbon took about five points of the Gemini five-hour quota where Neon and Neon xhigh took one, at two to three times the
+time.
 
 ## Limits
 
