@@ -84,11 +84,15 @@ settings; that is why `dori-agy` refuses personal and company material until a p
 ## Call
 
 ```sh
-dori-agy -f <prompt file> --data public|personal|company [--model <slug>] [--conversation <id>] [--timeout <s>] [--raw]
+dori-agy -f <prompt file> --data public|personal|company [--task polish|review|summarize|translate|research] [--model <slug>] [--conversation <id>] [--timeout <s>] [--raw]
 ```
 
+- `--task` picks the model for the kind of job from the table under "Models by job"; `--model` always wins over it, and
+  with neither agy uses its saved model, as before. The status line ends with the model sent (`model=...`, `default`
+  when none), and `calls.jsonl` records `task` and `model`.
+
 - The prompt comes from a file and goes to agy on stdin, never on the command line or in a log. The answer is on
-  stdout, one status line (`DORI_AGY_OK conversation=... seconds=... tokens=...`) on stderr.
+  stdout, one status line (`DORI_AGY_OK conversation=... seconds=... tokens=... model=...`) on stderr.
 - agy runs with a home of its own, `~/.gemini/dori-agy/home` (beside your login file), so it never reads your agy settings, rules, skills, custom agents,
   hooks, plugins or MCP servers in `~/.gemini` (saved settings would outrank plan mode, and rules and skill descriptions
   would go into every prompt). That home holds only a link to your login file
@@ -127,6 +131,26 @@ mobile number is refused, also when it is reached through a link or a relative p
 | 9 | `DORI_AGY_PRIVATE` | that material does not go to agy; tell the lead if the job needs it |
 | 11 | `DORI_AGY_CONTEXT` | agy would put workspace rules into the prompt, unchecked beside it: `AGENTS.md`, `GEMINI.md` or `.agents/` in `<state>/work`, or in a folder above it up to the repository root when it is in one: move them away for dori-agy's calls |
 | 75 | (busy) | another call on this account held the lock past `DORI_AGY_LOCK_WAIT` (900 s; at once with `0`): wait, or go on without agy |
+
+## Models by job
+
+`--task` takes the first choice, or the second when the first one's quota group is stopped and `agy usage` still shows
+it used up (a quota answer itself is never retried: the call that got it ends with exit 8, and the next call goes to the
+second choice). The second is from the other quota group on purpose: a used-up Gemini quota stops every Gemini model.
+
+| `--task` | for | first | second |
+|---|---|---|---|
+| `polish` | Korean documents, mail and notices before they go out | `gemini-4-neon-high` | `claude-sonnet-5-5-high` |
+| `review` | a diff, code or a report | `gemini-4-neon-high` | `claude-sonnet-5-5-high` |
+| `summarize` | reading and summarizing a long public document | `gemini-4-neon-high` | `claude-sonnet-5-5-high` |
+| `translate` | Korean to English and back | `gemini-4-neon-high` | `claude-sonnet-5-5-high` |
+| `research` | short factual questions to check | `gemini-4-neon-high` | `claude-sonnet-5-5-high` |
+
+The table comes from one comparison on 2026-12-09 (8 jobs of these kinds, made-up or public inputs, five models at
+high effort, scored by hand and by a blind judge of a third model family). Neon had the best or tied-best score in every
+kind and never broke the instruction; Hydrogen was 1 to 3 points behind at about half the time; Carbon matched Hydrogen
+at five to ten times the time and the most quota; of the Claude group Sonnet scored at or above Opus at less than half
+its quota, while Opus added a signature and remarks it was not asked for. Every model kept every number and name.
 
 ## Limits
 
