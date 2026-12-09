@@ -35,7 +35,7 @@ BASE_CHECKER = "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a
 FILES = ("vault-edge.ts", "mis-status.ts", "mis-owner-read", "keep.ts")
 PINS = {
     "vault-edge.ts": "6becb6c18e14a4f8593f674443f28894484d893a0b8badf838db93f0c50cd047",
-    "mis-status.ts": "89be84f8cd9dfaba61eb0761b49c9827ddcec63e7b5ff5294bdde2908d74ffd6",
+    "mis-status.ts": "13d3d1a440fcb6575a38c7d42c90e3a5cf057b2c945f783373459fba0ca66137",
     "mis-owner-read": "ccad72b54988270d026bc58c30511248238fee2b2c4a0bc01f4669364549d6e6",
     "keep.ts": "d095ff954a86d9079b9a147279231029557f5e133428249330b982dff64367ad",
     "mis-request.json": "11430f85beedad5cb668650f073f3a552e30f1dbcdaa442bae3d47141ea6480d",
@@ -176,6 +176,14 @@ def show_probe(probe, say):
         say(f"[t{i}] total {'.'.join(t['path'])} equals rows of {t['rows_of']}")
 
 
+def index(text, n, what):
+    """A list position typed by the owner: digits only and inside 0..n-1 (no -1 = last)."""
+    text = text.strip()
+    if not text.isdigit() or not int(text) < n:
+        raise RuntimeError(f"{what}: enter a number from 0 to {n - 1}; nothing written")
+    return int(text)
+
+
 def choose_menu(tree, ask, say):
     rows = [r for m in tree["menus"] for r in m["rows"]]
     if not rows:
@@ -188,12 +196,12 @@ def choose_menu(tree, ask, say):
     pick = ask("menu number (empty = no menu): ").strip()
     if not pick:
         return None
-    row = shown[int(pick)]
+    row = shown[index(pick, len(shown), "menu number")]
     calls = tree["calls"]
     need(calls)
     for i, c in enumerate(calls):
         say(f"({i}) {'.'.join(c)}")
-    call = calls[int(ask("open it with call number: "))]
+    call = calls[index(ask("open it with call number: "), len(calls), "call number")]
     # A frame's set_formurl takes the form path; the app's own open function the menu id.
     arg = row["form"] if call[-1] == "set_formurl" else row["id"]
     say(f"menu: {row['label']} -> {'.'.join(call)}({arg})")
@@ -205,13 +213,12 @@ def choose_menu(tree, ask, say):
 def write_policy(probe, url, target, ask, secret, say, group, menu=None):
     show_probe(probe, say)
     ds = probe["datasets"]
-    i = int(ask("dataset number: "))
-    need(0 <= i < len(ds))
+    i = index(ask("dataset number: "), len(ds), "dataset number")
     totals = [t for t in probe["totals"] if i in t["rows_of"]]
     need(totals)
     for j, t in enumerate(totals):
         say(f"  ({j}) {'.'.join(t['path'])}")
-    total = totals[int(ask("server total number: "))]["path"]
+    total = totals[index(ask("server total number: "), len(totals), "server total number")]["path"]
     cols = {c["id"] for c in ds[i]["columns"] if c.get("id")}
     picked = {}
     for key, label in (("ownerColumn", "owner"), ("idColumn", "document id"), ("stateColumn", "state"), ("dateColumn", "date")):
@@ -233,7 +240,7 @@ def write_policy(probe, url, target, ask, secret, say, group, menu=None):
             say(f"  ({j}) {'.'.join(c)}")
         pick = ask("search call the list needs after opening (empty = none, the default): ").strip()
         if pick:
-            menu = {**menu, "search": probe["calls"][int(pick)]}
+            menu = {**menu, "search": probe["calls"][index(pick, len(probe["calls"]), "search call number")]}
     old = json.loads(target.read_bytes()) if target.exists() else {}
     guild = old.get("guild") or ask("owner guild id: ").strip()
     need(re.fullmatch(r"[1-9]\d{16,19}", guild))

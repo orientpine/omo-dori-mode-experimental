@@ -252,6 +252,9 @@ class MisStatus(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "menu not confirmed"):
             run(["ext", "0", "0", "n"])
         self.assertIsNone(INSTALL["choose_menu"]({"menus": [], "calls": []}, None, lambda _: None))
+        for bad in (["", "-1"], ["", "2"], ["", "x"], ["", "0", "-1"], ["", "0", "9"]):
+            with self.assertRaisesRegex(RuntimeError, "enter a number from 0 to 1"):
+                run(bad)
 
     def test_policy_is_written_only_from_confirmed_probe_columns(self):
         with tempfile.TemporaryDirectory() as temp:

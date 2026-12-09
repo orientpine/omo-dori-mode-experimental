@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
-import { cleanProbe, guardedRead, listRead, menuTreeRead, probeRead, project } from "../../setups/moodori-vpn-keep/mis-status.ts";
+import { cleanMenuTree, cleanProbe, guardedRead, listRead, menuTreeRead, probeRead, project } from "../../setups/moodori-vpn-keep/mis-status.ts";
 import { tryEdgeLock } from "../../setups/moodori-vpn-keep/vault-edge.ts";
 
 const dirs: string[] = [];
@@ -40,7 +40,8 @@ test("second projection discards upstream secrets and refuses unrecognized statu
 const url = "https://example.invalid/list";
 const OWNER_TABS = ["owner-mail", "owner-mis"];
 const SECRET = ["Fiction Person", "DOC2026120700002", "20261201", "done-label"] as const;
-type Scenario = { href?: string; password?: boolean; dialog?: boolean; status?: number; total?: number; loadingPolls?: number; hop?: number; spa?: boolean };
+type Scenario = { href?: string; password?: boolean; dialog?: boolean; status?: number; total?: number; loadingPolls?: number; hop?: number; spa?: boolean;
+  late?: "rows" | "empty" };
 
 // Fake Edge DevTools on a Unix socket: owner tabs exist, our tab starts blank,
 // navigation and page evaluation run against a fictional Nexacro list.
@@ -66,8 +67,19 @@ function fakeEdge(lock: string, sc: Scenario = {}) {
   // Single-page app: the list form only exists after the app's own navigation opens it.
   const table = (rs: Record<string, string>[]) => ({ getRowCount: () => rs.length, getColCount: () => Object.keys(rs[0]!).length,
     getColID: (i: number) => Object.keys(rs[0]!)[i], getColumn: (r: number, c: string) => rs[r]?.[c] });
-  const listForm = () => ({ ds_list: data, cnt: rows.length,
-    fn_search() { log.invoked.push("fn_search"); }, fn_save() { log.invoked.push("fn_save"); } });
+  const empty = { ...data, getRowCount: () => 0 };
+  // late: the opened form first shows an empty list with total 0 (rows) or no total
+  // yet (empty); its own server load lands three evaluations later.
+  const listForm = () => {
+    const opened = evals;
+    const landed = () => evals - opened > 3;
+    let current: typeof data = data;
+    return {
+      get ds_list() { return !sc.late || (landed() && sc.late === "rows") ? current : empty; },
+      get cnt() { return !sc.late ? rows.length : landed() ? (sc.late === "rows" ? rows.length : 0) : sc.late === "rows" ? 0 : undefined; },
+      fn_search() { log.invoked.push("fn_search"); current = { ...data }; }, fn_save() { log.invoked.push("fn_save"); },
+    };
+  };
   const frame: Record<string, unknown> = { form: {}, set_formurl(u: string) { log.invoked.push(`set_formurl ${u}`); frame["form"] = listForm(); } };
   const spa = { mainframe: {
     frame,
@@ -237,6 +249,38 @@ test.skipIf(process.platform === "win32")("menu-tree probe prints menu rows and 
     expect(edge.log.invoked).toEqual(["set_formurl work::ext_list.xfdl"]);
     expect(edge.log.closed).toEqual(["own-1", "own-2"]);
   } finally { await edge.stop(); }
+});
+
+test.skipIf(process.platform === "win32")("an opened list that first shows 0 rows with total 0 is not read until its own load lands", async () => {
+  const count = { ...q, kind: "count" as const, from: "2026-12-01", to: "2026-12-01" };
+  const late = fakeEdge(lockFile(), { spa: true, late: "rows" });
+  try { expect(await listRead(spaSite, count, late.sock, now)).toMatchObject({ count: 1 }); }
+  finally { await late.stop(); }
+  const empty = fakeEdge(lockFile(), { spa: true, late: "empty" });
+  try { expect(await listRead(spaSite, count, empty.sock, now)).toMatchObject({ count: 0 }); }
+  finally { await empty.stop(); }
+});
+
+test.skipIf(process.platform === "win32")("a menu argument the app's own menu does not offer is never called", async () => {
+  const edge = fakeEdge(lockFile(), { spa: true });
+  try {
+    await expect(listRead({ ...spaSite, menu: { ...listMenu, arg: "work::payroll_edit.xfdl" } }, q, edge.sock, { ...now, deadlineMs: -1 }))
+      .rejects.toThrow("unavailable");
+    expect(edge.log.invoked).toEqual([]);
+    expect(edge.log.closed).toEqual(edge.log.created);
+  } finally { await edge.stop(); }
+});
+
+test("menu-tree output is rebuilt outside the page: control characters, long or non-form values, bad paths and write calls dropped", () => {
+  const ok = { id: "M1", label: "list", form: "work::a.xfdl" };
+  expect(cleanMenuTree({
+    menus: [
+      { path: ["mainframe", "ds_menu"], rows: [ok, { ...ok, label: "a\u0007b" }, { ...ok, id: "x".repeat(101) }, { ...ok, form: "javascript:alert(1)" },
+        { ...ok, form: "work::a.xfdl\n" }, { ...ok, label: "" }, { id: 7, label: "n", form: "work::b.xfdl" }], extra: SECRET[0] },
+      { path: ["mainframe", SECRET[1]], rows: [ok] }, { path: ["__proto__"], rows: [ok] },
+    ],
+    calls: [["mainframe", "gfn_openMenu"], ["mainframe", "fn_menuSave"], ["mainframe", SECRET[1]], ["constructor"], "mainframe.x"],
+  })).toEqual({ menus: [{ path: ["mainframe", "ds_menu"], rows: [ok] }], calls: [["mainframe", "gfn_openMenu"]] });
 });
 
 test("probe output is rebuilt outside the page: values, data-shaped names and extra fields are dropped", () => {

@@ -37,7 +37,18 @@ off), calls that no-argument search function of the opened form before waiting f
 the list's server total. Nothing else is called: no field is typed into, no button is
 pressed, and a `call` or `search` whose function name suggests a write (save, submit,
 insert, update, delete, remove, approve, confirm, send, exec, register, cancel,
-upload, print) is refused before any tab opens.
+upload, print) is refused before any tab opens. `menu.arg` must also be a menu id or
+form path that the app's own menu table offers at that moment; otherwise nothing is
+called. Limit: the name check covers only the functions the read calls. A form whose
+own `onload` writes would still do so when opened, so root picks only a list form
+from the menu tree (the policy and this choice are root-only).
+
+After each call the list may still show its pre-load state (for example an empty
+dataset whose total is already 0). A list counts as ready only after its own load was
+observed (rows not matching the total, or no total yet) or after it visibly changed
+(a new dataset object, or a different row count or total) since the call; an empty
+list (0 rows, total 0) only after an observed load. A load too fast to observe that
+leaves the list unchanged ends as `unavailable`, never as a stale answer.
 
 The read never types, clicks or submits. These end the read with the fixed code
 `owner_auth_required` and close the tab: a fully loaded page other than the exact list
@@ -83,8 +94,8 @@ a lane cannot reach them). Under the same lock each opens its own tab and loads 
 URL with the same sign-in refusal.
 
 `--menu-tree` prints the app's menu: the rows of tables that have a menu id, a menu
-label and a form column, keeping only rows whose form value names a Nexacro form
-(labels are UI names), and the property paths that can open a form: frames with
+label (column named like `MENU_NM`/`MNU_NAME`) and a form column with unique ids,
+keeping only rows whose form value names a Nexacro form (labels are UI names), and the property paths that can open a form: frames with
 `set_formurl` and app functions named like open/menu/move/goto/link (write-named ones
 dropped). Root picks the list's row and how to open it from this output.
 

@@ -190,14 +190,15 @@ function menuTree() {
         if (typeof c === "string") ids.push(c);
       }
       const col = (re: RegExp) => ids.find(c => re.test(c));
-      const id = col(/(MENU|MNU).*(ID|CD)/i), label = col(/(MENU|MNU).*(NM|NAME)|TITLE/i), form = col(/URL|PATH|PGM|FORM|SCRN/i);
+      const id = col(/(MENU|MNU).*(ID|CD)/i), label = col(/(MENU|MNU).*(NM|NAME)/i), form = col(/URL|PATH|PGM|FORM|SCRN/i);
       if (!id || !label || !form) return;
       const rows = [];
       for (let r = 0; r < Math.min(d.getRowCount(), 3000); ++r) {
         const f = d.getColumn(r, form);
         if (typeof f === "string" && /::|\.xfdl\b/i.test(f)) rows.push({ id: String(d.getColumn(r, id)), label: String(d.getColumn(r, label)), form: f });
       }
-      if (rows.length >= 3) menus.push({ path, rows });
+      // A menu has one row per id; a document list with repeated ids is not a menu.
+      if (rows.length >= 3 && new Set(rows.map(x => x.id)).size === rows.length) menus.push({ path, rows });
       return;
     }
     if ("nodeType" in o) return;
@@ -214,6 +215,22 @@ function menuTree() {
   };
   walk(g.nexacro.getApplication() as Record<string, unknown>, []);
   return { menus: menus.slice(0, 8), calls: calls.slice(0, 100) };
+}
+
+// Serialized: the list dataset's row count and total, and whether this dataset
+// object is new since the last mark (page-side WeakSet; app objects untouched).
+function listSignal(s: { dataset: string[]; total: string[] }, mark: boolean) {
+  const g = globalThis as unknown as Record<symbol, WeakSet<object> | undefined> & { nexacro: { getApplication(): object } };
+  const key = Symbol.for("dori.mis.seen");
+  const seen = g[key] ??= new WeakSet<object>();
+  try {
+    const at = (path: string[]) => path.reduce<unknown>((o, k) => o == null ? undefined : (o as Record<string, unknown>)[k], g.nexacro.getApplication());
+    const d = at(s.dataset) as { getRowCount?: () => number } | undefined, total = at(s.total);
+    if (!d || typeof d.getRowCount !== "function") return { has: false };
+    const fresh = !seen.has(d);
+    if (mark) seen.add(d);
+    return { has: true, fresh, n: d.getRowCount(), total: Number.isSafeInteger(total) ? total as number : null };
+  } catch { return { has: false }; }
 }
 
 // Serialized: calls the function at `path` (from the application object) on its
@@ -365,21 +382,24 @@ export async function evaluate(tab: Tab, expression: string): Promise<unknown> {
 
 // Navigates our tab to the list and waits until it is loaded. Never types,
 // clicks or submits anything: a sign-in screen is a fixed failure.
-export async function load(tab: Tab, url: string, check: string, o: Load) {
+export async function load(tab: Tab, url: string, check: string, o: Load, loaded?: () => Promise<boolean>) {
   await tab.call("Page.enable");
   await tab.call("Network.enable");
   const nav = await tab.call("Page.navigate", { url }, 8000);
   if (nav.errorText) fail();
-  await until(tab, check, o);
+  await until(tab, check, o, loaded);
 }
 
-async function until(tab: Tab, check: string, o: Load) {
+// `loaded`, when given, is consulted on every poll (so it can observe a load in
+// progress) and must also agree before a "ready" page counts.
+async function until(tab: Tab, check: string, o: Load, loaded?: () => Promise<boolean>) {
   const end = Date.now() + o.deadlineMs;
   for (let off = 0; ;) {
     const st = await evaluate(tab, check);
     off = st === "off" ? off + 1 : 0;
     if (tab.auth() || st === "auth" || off >= OFF_POLLS) throw new Error(AUTH);
-    if (st === "ready") return;
+    const ok = !loaded || await loaded();
+    if (st === "ready" && ok) return;
     if (Date.now() > end) fail();
     await o.sleep(250);
   }
@@ -389,20 +409,55 @@ async function call(tab: Tab, path: string[], arg: string | null) {
   if (await evaluate(tab, `(${invoke.toString()})(${JSON.stringify(path)},${JSON.stringify(arg)})`) !== true) fail();
 }
 
+type Signal = { has: boolean; fresh?: boolean; n?: number; total?: number | null };
+const signal = async (tab: Tab, list: { dataset: string[]; total: string[] }, mark: boolean) =>
+  await evaluate(tab, `(${listSignal.toString()})(${JSON.stringify(list)},${mark})`) as Signal;
+
+// After a navigation or search the list may still show its pre-load state. A
+// "ready" list counts only once a load was observed (rows not matching the
+// total, or no total yet) or the list visibly changed (a new dataset object or a
+// different row count/total) since `before`; an empty list (0 rows, total 0)
+// only after an observed load.
+function afterLoad(tab: Tab, list: { dataset: string[]; total: string[] }, before: Signal) {
+  let sawLoad = false;
+  return async () => {
+    const s = await signal(tab, list, false);
+    if (!s.has) return false;
+    if (s.total === null || s.n !== s.total) { sawLoad = true; return false; }
+    if (s.n === 0) return sawLoad;
+    return sawLoad || !!s.fresh || !before.has || s.n !== before.n || s.total !== before.total;
+  };
+}
+
+// Opens only what the app's own menu offers: the argument must be a menu id or
+// form path in the app's current menu table.
+async function menuOffers(tab: Tab, arg: string, o: Load) {
+  for (const end = Date.now() + o.deadlineMs; ;) {
+    const t = cleanMenuTree(await evaluate(tab, `(${menuTree.toString()})()`));
+    if (t.menus.some(m => m.rows.some(r => r.id === arg || r.form === arg))) return;
+    if (Date.now() > end) fail();
+    await o.sleep(250);
+  }
+}
+
 const stateCheck = (s: { url: string; dataset?: string[]; total?: string[] }) => `(${pageState.toString()})(${JSON.stringify(s)})`;
 
 // Loads the page; in a single-page app opens the list form through the app's own
 // navigation and, when configured, its own search, then waits for the list.
-async function openList(tab: Tab, url: string, list: { dataset?: string[]; total?: string[] }, menu: Menu | undefined, o: Load) {
-  if (!menu) return load(tab, url, stateCheck({ url, ...list }), o);
+async function openList(tab: Tab, url: string, list: { dataset: string[]; total: string[] } | undefined, menu: Menu | undefined, o: Load) {
+  if (!menu) return list ? load(tab, url, stateCheck({ url, ...list }), o, afterLoad(tab, list, { has: false }))
+    : load(tab, url, stateCheck({ url }), o);
   await load(tab, url, stateCheck({ url }), o);
+  await menuOffers(tab, menu.arg, o);
+  let before: Signal = list ? await signal(tab, list, true) : { has: false };
   await call(tab, menu.call, menu.arg);
-  if (!list.dataset) return;
+  if (!list) return;
   if (menu.search) {
     await until(tab, stateCheck({ url, dataset: list.dataset }), o);
+    before = await signal(tab, list, true);
     await call(tab, menu.search, null);
   }
-  await until(tab, stateCheck({ url, ...list }), o);
+  await until(tab, stateCheck({ url, ...list }), o, afterLoad(tab, list, before));
 }
 
 const httpsUrl = (url: string) => {
@@ -446,7 +501,7 @@ export async function menuTreeRead(url: string, sock: string, o: Load = realLoad
 export async function probeRead(url: string, sock: string, o: Load = realLoad, menu?: Menu): Promise<Probe> {
   if (!httpsUrl(url) || (menu && !validMenu(menu))) return fail();
   return ownTab(sock, async tab => {
-    await openList(tab, url, {}, menu, o);
+    await openList(tab, url, undefined, menu, o);
     // Forms load after the application: keep looking until a list has rows.
     for (const end = Date.now() + o.deadlineMs; ;) {
       const p = cleanProbe(await evaluate(tab, `(${structure.toString()})()`));
