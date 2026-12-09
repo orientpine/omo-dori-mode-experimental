@@ -1377,6 +1377,62 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.request(origin=f"20/{CARD}"))[0], 403)
         self.assertEqual((await self.request())[0], 200)
 
+    async def run_dispatches(self, frames):
+        # Exercise one session from READY through a reconnect, with no external gateway or credentials.
+        writer = AsyncMock(spec=asyncio.StreamWriter)
+        messages = [(1, json.dumps(frame).encode()) for frame in [*frames, {"op": 7}]]
+        with patch.object(gate, "ws_open", return_value=(None, writer)), patch.object(gate, "ws_read", side_effect=messages):
+            await self.service.gateway_session()
+
+    async def test_mismatched_ready_only_rejects_the_intake_observer(self):
+        ready = {"op": 0, "t": "READY", "d": {"application": {"id": "8"}, "user": {"id": "7"}}}
+        self.open_card(CARD)
+        interaction = {"op": 0, "t": "INTERACTION_CREATE", "d": {
+            "id": snowflake(dt.timedelta(seconds=5)), "application_id": "7", "type": 3, "guild_id": "10", "channel_id": "20",
+            "member": {"user": {"id": "1"}}, "message": self.card_answers[CARD], "data": {"component_type": 2, "custom_id": "q:Q13:0"}}}
+        self.config["owner_proof"]["intake_picks"] = True
+        with self.assertRaisesRegex(ValueError, "gateway identity mismatch"):
+            await self.run_dispatches([ready, interaction])
+        self.assertFalse(self.service.taps)
+        self.assertFalse(self.service.records("card-receipts.jsonl"))
+        self.config["owner_proof"]["intake_picks"] = False
+        await self.run_dispatches([ready, interaction])
+        self.assertTrue(await self.service.owner_tap(interaction["d"]["id"], [self.ANSWER]))
+        self.assertFalse(self.service.records("card-receipts.jsonl"))
+
+    async def test_corrupt_receipts_hold_pick_without_dropping_gateway(self):
+        self.config["owner_proof"]["intake_picks"] = True
+        self.open_card(CARD)
+        path = self.state / "card-receipts.jsonl"
+        path.write_text("{incomplete fixture\n")
+        event = {"id": snowflake(dt.timedelta(seconds=5)), "application_id": "7", "type": 3, "guild_id": "10", "channel_id": "20",
+                 "member": {"user": {"id": "1"}}, "message": self.card_answers[CARD], "data": {"component_type": 2, "custom_id": "q:Q13:0"}}
+        later = {**event, "id": snowflake(dt.timedelta(seconds=2)), "type": 5, "data": {"custom_id": "m:Q13"}}
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            await self.run_dispatches([{"op": 0, "t": "READY", "d": {"application": {"id": "7"}, "user": {"id": "7"}}},
+                                       {"op": 0, "t": "INTERACTION_CREATE", "d": event}, {"op": 0, "t": "INTERACTION_CREATE", "d": later}])
+        self.assertIn("GATE_PICK error", log.getvalue().splitlines())
+        self.assertNotIn("incomplete fixture", log.getvalue())
+        self.assertIn(later["id"], self.service.taps)
+        self.assertEqual(path.read_text(), "{incomplete fixture\n")
+        self.assertEqual((await self.request(origin=f"20/{CARD}"))[0], 403)
+        self.assertFalse(self.writes())
+
+    async def test_dashboard_button_is_not_a_question_pick(self):
+        self.config["owner_proof"]["intake_picks"] = True
+        self.answer_card(receipt=False, components=[{"type": 1, "components": [{"type": 2, "custom_id": "todo:42"}]}])
+        status, body = await self.request(origin=f"20/{CARD}")
+        self.assertEqual((status, json.loads(body)["error"]), (403, "owner-message-required"))
+
+    async def test_intake_profile_refuses_proxied_type_seven_fold(self):
+        self.config["owner_proof"]["intake_picks"] = True
+        self.open_card()
+        self.press()
+        status, body = await self.tap_update()
+        self.assertEqual((status, json.loads(body)["error"]), (403, "card-answer-forged"))
+        self.assertFalse(any("/interactions/" in path for _, path, *_ in self.seen))
+        self.assertFalse(self.service.records("card-receipts.jsonl"))
+
     async def test_the_gateway_session_identifies_and_records_each_tap(self):
         # A fake Discord gateway: HELLO, then READY and one INTERACTION_CREATE after the gate identifies.
         identified = asyncio.get_running_loop().create_future()

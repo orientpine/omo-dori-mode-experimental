@@ -1568,7 +1568,11 @@ class Gate:
                    for c in box.get("components") or [] if isinstance(c, dict)], at=now)
         if (session_app and self.config["owner_proof"].get("intake_picks") is True and self.card_answers_on()
                 and self.taps[identity]["custom_id"].startswith("q:")):
-            result = self.record_intake_pick(event, self.taps[identity], session_app)
+            try:
+                result = self.record_intake_pick(event, self.taps[identity], session_app)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                # Unreadable state cannot establish a first decision. Never skip corrupt rows or log their contents.
+                result = "error"
             print("GATE_PICK " + result, file=sys.stderr, flush=True)
         waiting = self.tap_waits.pop(identity, None)
         if waiting:
@@ -1695,7 +1699,7 @@ class Gate:
         Returns on a reconnect or invalid-session request; raises on a broken connection."""
         token = Path(self.config["owner_proof"]["token_file"]).read_text().strip()
         reader, writer = await ws_open(self.config["owner_proof"].get("gateway_url", GATEWAY_URL))
-        session_app = ""
+        session_app = None  # None before READY; empty for legacy observations without an app binding
         sequence = {"s": None}
         heart = None
         send = lambda op, d: writer.write(ws_frame(1, json.dumps({"op": op, "d": d}).encode()))  # noqa: E731
@@ -1732,12 +1736,16 @@ class Gate:
                     ready = event["d"]
                     app = (ready.get("application") or {}).get("id")
                     if not isinstance(app, str) or app != (ready.get("user") or {}).get("id") or not app.isdecimal():
-                        raise ValueError("gateway identity mismatch")
-                    session_app = app
-                    print("GATE_GATEWAY_APP " + app, file=sys.stderr, flush=True)
+                        print("GATE_GATEWAY_APP_MISMATCH", file=sys.stderr, flush=True)
+                        if self.config["owner_proof"].get("intake_picks") is True:
+                            raise ValueError("gateway identity mismatch")
+                        session_app = ""
+                    else:
+                        session_app = app
+                        print("GATE_GATEWAY_APP " + app, file=sys.stderr, flush=True)
                     print("GATE_GATEWAY_READY", file=sys.stderr, flush=True)
                 elif op == 0 and kind == "INTERACTION_CREATE" and isinstance(event.get("d"), dict):
-                    if session_app:
+                    if session_app is not None:
                         self.saw_interaction(event["d"], session_app)
                 await writer.drain()
         finally:
@@ -1875,6 +1883,20 @@ class Gate:
         return posted, dict(kat=call, direction="inbound" if found["isInbound"] else "outbound",
                             call_at=str(found["createdAt"]))
 
+    @staticmethod
+    def has_question_button(components) -> bool:
+        pending = list(components) if isinstance(components, list) else []
+        while pending:
+            item = pending.pop()
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == 2 and re.fullmatch(r"q:Q[1-9][0-9]*:(?:[0-8]|other)", str(item.get("custom_id"))):
+                return True
+            if isinstance(item.get("components"), list):
+                pending.extend(item["components"])
+            pending.append(item.get("accessory"))
+        return False
+
     async def proof(self, headers: dict) -> str:
         if not headers.get("x-dori-owner-message") and headers.get("x-dori-owner-order"):
             return await self.order_proof(headers)
@@ -1904,7 +1926,8 @@ class Gate:
                 stamp = dt.datetime.fromtimestamp(kakao[0], dt.timezone.utc).isoformat()
             elif (call := await self.owner_phone_call(data, (channel, message))) is not None:
                 stamp = dt.datetime.fromtimestamp(call[0], dt.timezone.utc).isoformat()
-            elif self.config["owner_proof"].get("intake_picks") is True and data.get("components") and (data.get("author") or {}).get("bot") is True:
+            elif (self.config["owner_proof"].get("intake_picks") is True and (data.get("author") or {}).get("bot") is True
+                  and self.has_question_button(data.get("components"))):
                 raise Refused("verified-card-pick-required")
             else:
                 raise Refused("owner-message-required")

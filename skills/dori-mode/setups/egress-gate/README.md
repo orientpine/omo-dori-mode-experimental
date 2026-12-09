@@ -193,7 +193,10 @@ fail (the owner sees Discord's interaction failure) and his typed messages keep 
 false` turns card answers off (no session, no card proof). `GATE_GATEWAY_READY` / `GATE_GATEWAY_DOWN <error>` log the
 session.
 
-With `owner_proof.intake_picks: true`, **intake owns all card callbacks**. The gate independently
+With `owner_proof.intake_picks: true`, **intake owns all card callbacks**: it ACKs directly at Discord's
+interaction endpoint and edits the original via the webhook endpoint. Neither request uses the gate. A type-7
+button-answer fold through the proxy is refused (`card-answer-forged`), even for an observed owner tap.
+The gate independently
 records a numbered pick from its authenticated Gateway session, not from a local API. READY's bot/app ID,
 the dispatch application, guild, owner, message author and coordinates must agree. The numbered button and
 option text come from Discord's *unedited* original card snapshot; a modal, edited card or missed event leaves
@@ -222,9 +225,17 @@ curl -q --noproxy '*' --fail-with-body -sS -H "X-Dori-Owner-Message: ${CHANNEL_I
 ```
 
 Use the owner message or verified card's own channel/message IDs, not the interaction ID.
-The gate uses the interaction snowflake's creation time to share a 2.5-second deadline across the observer wait
-and callback. Upstream refusals log the HTTP status, not the callback token or response text.
-Once claimed, a refused or timed-out callback leaves no basis and cannot be retried for that interaction.
+For a **fresh one-lead migration from the pre-v4 baseline**, use `migrations/one-lead/root-gate-apply-v5.sh`
+with `root-gate-rollback-v5.sh`. Its default dry run checks the payload pins in the same checkout. Apply requires
+the matching payloads on merged local main; v5 checks the retired route returns 404, then runs the named gate
+fixtures offline. It removes obsolete `pick_clients` from the migrated config and stores a distinct v5 backup.
+The v4 installer/rollback are historical pinned payloads, not installers for this gate. For an already migrated
+v4 host, use the separately pinned **gate-only** upgrade fragment in the keeper transaction, not this cold migration.
+
+The observer identity check is required only in the intake profile. A mismatched READY grants no intake proof;
+legacy tap observation does not require equal application and bot IDs. `GATE_PICK error` signals that the pick
+could not be recorded (for example an unreadable receipt ledger); the observer keeps its session, and no new
+proof is issued. Diagnose the ledger rather than trusting intake's fold.
 
 Every other Discord write carrying a button answer (`-# <button word> ·` beside `→`: a message, an edit, a webhook, a
 callback that posts) is refused `card-answer-forged`, since the node (cytoplasm's owner_origin) reads card text, not
