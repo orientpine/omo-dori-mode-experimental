@@ -22,28 +22,33 @@ type Weight = "light" | "normal";
 // points under Neon on the longer jobs of that comparison, so only a small diff goes light.
 export const LIGHT_MAX_CHANGED_LINES = 40;
 
-const changed = (diff: string): string[] => diff.split("\n").filter((l) => /^[+-]/.test(l) && !/^(\+\+\+|---) /.test(l));
+// a file header of the diff; git quotes a path with non-ASCII bytes ("a/private/\352...") and leaves one with spaces bare
+const HEADER = /^(diff --git |--- ("?a\/|\/dev\/null)|\+\+\+ ("?b\/|\/dev\/null)|rename (from|to) |similarity index )/;
+
+const changed = (diff: string): string[] => diff.split("\n").filter((l) => /^[+-]/.test(l) && !HEADER.test(l));
 
 export const weightOf = (diff: string): Weight => (changed(diff).length <= LIGHT_MAX_CHANGED_LINES ? "light" : "normal");
 
 // --data by a conservative rule (dori-agy itself only stops private/ paths and resident or mobile numbers under public):
-// personal when a changed path is a private or personal-records folder or file, or a changed line holds a resident
-// number, a mobile number or a mail address other than noreply/example; company when a changed path is a company, vault
-// or internal-systems folder or file, or a changed line is marked confidential. Personal wins when both hit.
+// personal when a path in a file header is a private or personal-records folder or file, or any line of the diff (context
+// included) or the PR title holds a resident or foreign registration number, a mobile number or a mail address other
+// than noreply/example; company when a header path names a company, vault or internal system (a word inside a path part:
+// vault_read, mis-status.ts), or the text is marked confidential. Personal wins when both hit.
 const PERSONAL_PATH = /(^|\/)(private|people|personal|contacts?|family)\/|\.private\./i;
-const PERSONAL_TEXT = /\b\d{6}-[1-4]\d{6}\b|\b01[016789]-?\d{3,4}-?\d{4}\b|[\w.+-]+@(?!(?:users\.)?noreply\.|example\.)[\w-]+(?:\.[\w-]+)+/i;
-const COMPANY_PATH = /(^|\/)[\w.-]*\b(company|corp|corporate|confidential|vault|iris|mis|portal)\b[\w.-]*(\/|$)/i;
+const PERSONAL_TEXT = /\b\d{6}-[1-8]\d{6}\b|\b01[016789]-?\d{3,4}-?\d{4}\b|[\w.+-]+@(?!(?:users\.)?noreply\.|example\.)[\w-]+(?:\.[\w-]+)+/i;
+const COMPANY_PATH = /(?<![a-z0-9])(company|corp|corporate|confidential|vault|iris|mis|portal)(?![a-z0-9])/i;
 const COMPANY_TEXT = /confidential|internal use only|대외비|사내\s?(?:한정|전용)|기밀/i;
 
-export const dataOf = (diff: string): { readonly data: Data; readonly why?: string } => {
-  const paths = [...diff.matchAll(/^diff --git a\/(\S+) b\/(\S+)$/gm)].flatMap((m) => [m[1]!, m[2]!]);
-  const lines = changed(diff).map((l) => l.slice(1));
-  const personal = paths.find((p) => PERSONAL_PATH.test(p));
-  if (personal) return { data: "personal", why: `path ${personal}` };
-  if (lines.some((l) => PERSONAL_TEXT.test(l))) return { data: "personal", why: "a changed line holds a number or mail address" };
-  const company = paths.find((p) => COMPANY_PATH.test(p));
-  if (company) return { data: "company", why: `path ${company}` };
-  if (lines.some((l) => COMPANY_TEXT.test(l))) return { data: "company", why: "a changed line is marked confidential" };
+export const dataOf = (diff: string, title = ""): { readonly data: Data; readonly why?: string } => {
+  const all = diff.split("\n");
+  const headers = all.filter((l) => HEADER.test(l)).join("\n");
+  const text = [title, ...all.filter((l) => !HEADER.test(l))].join("\n");
+  const personal = PERSONAL_PATH.exec(headers)?.[0];
+  if (personal) return { data: "personal", why: `path part ${personal}` };
+  if (PERSONAL_TEXT.test(text)) return { data: "personal", why: "the diff or title holds a number or mail address" };
+  const company = COMPANY_PATH.exec(headers)?.[0];
+  if (company) return { data: "company", why: `path part ${company}` };
+  if (COMPANY_TEXT.test(text)) return { data: "company", why: "the diff or title is marked confidential" };
   return { data: "public" };
 };
 
@@ -60,7 +65,12 @@ export const LIMITS: Limits = { timeoutS: 600, lockWaitS: 300 };
 export const receiptVerdict = (receipts: string, pr: PrRef, sha: string): Verdict | undefined => {
   const file = join(receipts, `${pr.id.replace("/", "__").replace("#", "_")}@${sha}.json`);
   if (!existsSync(file)) return undefined;
-  const v = (JSON.parse(readFileSync(file, "utf8")) as { verdict?: unknown }).verdict;
+  let v: unknown;
+  try {
+    v = (JSON.parse(readFileSync(file, "utf8")) as { verdict?: unknown }).verdict;
+  } catch {
+    return undefined;
+  }
   return v === "CLEAR" || v === "BLOCK" ? v : undefined;
 };
 
@@ -71,10 +81,16 @@ export const agyReview = async (deps: { readonly run: Runner }, prId: string, o:
   const pr = parsePr(prId);
   const v = await viewPr(deps, pr);
   const sha = v.headRefOid;
+  const gpt = receiptVerdict(o.receipts, pr, sha);
+  const done = (agy: Verdict | undefined, said: string, tail: string, answer = ""): AgyReview => {
+    const combined = !gpt ? "none" : gpt === "BLOCK" || agy === "BLOCK" ? "BLOCK" : "CLEAR";
+    const line = `AGY_REVIEW ${pr.id} head=${sha} ${said} review=${gpt ?? "none"} combined=${combined}${tail}`;
+    return { lines: [...(answer ? [answer, ""] : []), line], code: combined === "CLEAR" ? 0 : combined === "BLOCK" ? 1 : 3 };
+  };
   const d = await deps.run(["gh", "pr", "diff", pr.number, "--repo", pr.repo]);
-  if (d.code !== 0) return { lines: [`AGY_REVIEW ${pr.id} head=${sha} verdict=not-reviewed reason="agy 못 봄: the PR diff could not be read (exit ${d.code})" combined=none`], code: 3 };
+  if (d.code !== 0) return done(undefined, `verdict=not-reviewed reason="agy 못 봄: the PR diff could not be read (exit ${d.code})"`, "");
   const weight = weightOf(d.out);
-  const { data, why } = dataOf(d.out);
+  const { data, why } = dataOf(d.out, v.title ?? "");
   const note = "You cannot read files or run tools here: the checkout named below is not available to you. Judge from the diff, and say so when the diff alone cannot settle a finding.";
   const prompt = `${note}\n\n${reviewPrompt(pr, sha, v.title ?? "", d.out, "(not available to you)", "(not available to you)")}`;
   const dir = mkdtempSync(join(tmpdir(), "agy-review-"));
@@ -89,26 +105,31 @@ export const agyReview = async (deps: { readonly run: Runner }, prId: string, o:
   }
   const agy = r.code === 0 ? verdictOf(r.out) : undefined;
   const reason = r.code !== 0 ? `${EXIT_REASON[r.code] ?? "error"} (exit ${r.code}${statusOf(r.err) ? `, ${statusOf(r.err)}` : ""})` : agy ? "" : "no VERDICT line";
-  const gpt = receiptVerdict(o.receipts, pr, sha);
-  const combined = !gpt ? "none" : gpt === "BLOCK" || agy === "BLOCK" ? "BLOCK" : "CLEAR";
-  const conversation = /\bconversation=(\S+)/.exec(r.err)?.[1] ?? "-";
-  const model = /\bmodel=(\S+)/.exec(r.err)?.[1] ?? "-";
-  const head = `AGY_REVIEW ${pr.id} head=${sha}`;
-  const tail = `review=${gpt ?? "none"} combined=${combined} weight=${weight} data=${data}${why ? ` data_why="${why}"` : ""}`;
-  const line = agy
-    ? `${head} verdict=${agy} conversation=${conversation} model=${model} ${tail}`
-    : `${head} verdict=not-reviewed reason="agy 못 봄: ${reason}" ${tail}`;
-  return { lines: [...(agy ? [r.out.trim(), ""] : []), line], code: combined === "CLEAR" ? 0 : combined === "BLOCK" ? 1 : 3 };
+  const where = `conversation=${/\bconversation=(\S+)/.exec(r.err)?.[1] ?? "-"} model=${/\bmodel=(\S+)/.exec(r.err)?.[1] ?? "-"}`;
+  const tail = ` weight=${weight} data=${data}${why ? ` data_why="${why}"` : ""}`;
+  if (agy) return done(agy, `verdict=${agy} ${where}`, tail, r.out.trim());
+  return done(undefined, `verdict=not-reviewed reason="agy 못 봄: ${reason}"${r.code === 0 ? ` ${where}` : ""}`, tail);
 };
 
 if (import.meta.main) {
   const [prId, ...rest] = process.argv.slice(2);
+  const usage = "usage: agy-review <owner/repo#N>   (DORI_HOME names the dori review home whose receipts/ it reads; default ~/.dori-up)";
   if (!prId || rest.length) {
-    console.error("usage: agy-review <owner/repo#N>   (env: DORI_AGY_CMD, DORI_HOME for the dori review receipts)");
+    console.error(usage);
+    process.exit(2);
+  }
+  try {
+    parsePr(prId);
+  } catch (e) {
+    console.error(`${e instanceof Error ? e.message : String(e)}\n${usage}`);
     process.exit(2);
   }
   const receipts = join(process.env["DORI_HOME"] || join(homedir(), ".dori-up"), "receipts");
-  const r = await agyReview({ run }, prId, { agy: process.env["DORI_AGY_CMD"] || "dori-agy", receipts, limits: LIMITS });
+  // an error before agy is asked (gh cannot read the PR) is no combined verdict: exit 3, never 1, which means BLOCK
+  const r = await agyReview({ run }, prId, { agy: "dori-agy", receipts, limits: LIMITS }).catch((e: unknown): AgyReview => ({
+    lines: [`AGY_REVIEW ${prId} verdict=not-reviewed reason="agy 못 봄: ${(e instanceof Error ? e.message : String(e)).split("\n")[0]!.replaceAll('"', "'").slice(0, 200)}" combined=none`],
+    code: 3,
+  }));
   for (const l of r.lines) console.log(l);
   process.exit(r.code);
 }
