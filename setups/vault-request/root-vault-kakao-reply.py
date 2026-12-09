@@ -5,12 +5,14 @@
                        (subject, runas, command paths, the subcommands that kakao allows); refuses unless that
                        command set is exactly PARITY
                      2 install: vault-request with per-request bounds (from the pinned release only),
-                       kakao-vault, the room allow-list (asked of root), dori-kakao.json, state, the oriclaw drop-in
+                       kakao-vault, dori-kakao.json, state, the oriclaw drop-in; root only presses Y: the Discord
+                       settings are derived (ZzangDori's token copied from the lead's env file, its bot id from the
+                       token) and owner-self is the room KakaoTalk calls 나와의 채팅; n falls back to typing/picking
                      3 verify: owner, mode and sha256 of each file, visudo, and a refused probe through the wrapper
                      4 the KakaoTalk watcher on this tree (it reports name-calls): backup, swap, restart only
                        dori-kakao-watch, verify; the old tree is put back on any failure
-  --rooms            ask the room allow-list again and replace it
-  --token            replace the card reader bot token
+  --rooms            ask the room allow-list again and replace it (more rooms, ask-only rooms, confirm authors)
+  --token            copy ZzangDori's current bot token into the vault again
   --test-send ID     one fixed text to owner-self, on the owner's answer message ID (one use)
   --rollback         remove the drop-in, both JSON files and kakao-vault, put back the earlier vault-request and
                      watcher tree; ledgers, logs, token and spools stay
@@ -19,6 +21,7 @@ Every value root types stays off the screen except aliases, classes and counts; 
 from __future__ import annotations
 
 import ast
+import base64
 import fcntl
 import getpass
 import grp
@@ -60,13 +63,13 @@ LOGS = Path("var/log/dori-vault/dori-kakao")
 RULE = f"{LEAD} ALL=({ACCOUNT}) NOPASSWD: NOSETENV: /usr/local/bin/vault-request\n"
 TEST_TEXT = "짱돌 카톡 답장 시험 1회"
 PINS = {
-    "kakao-vault": "2aca569064b487786d537125221b0fe68a04305598dece5dd75a5c508ab764c2",
+    "kakao-vault": "784195dc332c80c39aa4b936c87fa765a2a012ddb77dd618d1f17be759afd54a",
     "vault-request": "5692d3364c1565cee677b6cef1654edbfd67eaa44f08048d78478bffc40171e3",
     # The wrapper the host runs now; the rollback puts exactly these bytes back.
     "vault-request.before": "2400a2c398905902d1dfcab1fb4e96ab68c1c3423594c0cf5d6d1c620fb7bd91",
 }
 # Digest of the watcher tree (skills/dori-mode of this release) as tree() computes it.
-SRC_TREE = "fbc229001336cca0c6e7656ae1a39ece8adc6efb5a40881ffca53d48ef29e3af"
+SRC_TREE = "63733301400cc92a04b80d002737f85343931a19b082f1121d4f8b82671d79e9"
 WATCH_SRC = Path("opt/dori-kakao/src")
 WATCH_NEW = Path("opt/dori-kakao/src.new")
 WATCH_BACKUP = Path("opt/dori-kakao/src.before-kakao-vault")
@@ -75,6 +78,11 @@ WATCH_LOG = Path("var/lib/dori-kakao-out/watch.log")
 BUN = "/opt/dori-kakao/bin/bun"
 PROOF_SOCKET = "dori-kakao-proof"
 CONFIRM_CHANNEL = "1555211347338199112"
+# D-K4: card and owner-reply reads use ZzangDori's own bot; its token is copied from the lead's env file.
+ZZANG_BOT = "1555209184281100320"
+LANE_ENV = Path(f"home/{LEAD}/.dori/dori.env")
+TOKEN_KEY, OWNER_KEY = "DORI_DISCORD_TOKEN", "DORI_DISCORD_OWNER"
+SELF_CHAT_NAME, SELF_CHAT_TYPE = "나와의 채팅", "MemoChat"
 LIVE_PINS = {
     CARD_CHECKER: "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a",
     KAKAO: "42502ae7002c39551df37ef9820c28a46ba720905e4e101b4f1915cbd5c375c0",
@@ -309,13 +317,23 @@ def ask_ids(ask: Callable[[str], str], prompt: str) -> list[str]:
     return ids
 
 
-def ask_rooms(root: Path, ask: Callable[[str], str], say: Callable[[str], None]) -> dict:
-    """D-K1/D-K3: root picks rooms by number from the watcher's room list; names are shown, ids never."""
+def yes(ask: Callable[[str], str], prompt: str) -> bool:
+    return ask(prompt).strip().lower() in ("", "y", "yes")
+
+
+def known_rooms(root: Path) -> dict[str, dict]:
+    """The watcher's room list (name -> id, type); root reads it, only names reach the screen."""
     try:
         known = json.loads((root / WATCH_ROOMS).read_bytes())
-        names = sorted(n for n, v in known.items() if isinstance(v, dict) and re.fullmatch(r"[0-9]{1,20}", str(v.get("id"))))
-    except (OSError, ValueError, AttributeError):
-        names = []
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(known, dict):
+        return {}
+    return {n: v for n, v in known.items() if isinstance(v, dict) and re.fullmatch(r"[0-9]{1,20}", str(v.get("id")))}
+
+
+def picker(known: dict[str, dict], ask: Callable[[str], str], say: Callable[[str], None]) -> Callable[[str], str | None]:
+    names = sorted(known)
     say(f"rooms the watcher knows: {len(names)}")
     for i, name in enumerate(names, 1):
         say(f"  [{i}] {name}")
@@ -326,15 +344,30 @@ def ask_rooms(root: Path, ask: Callable[[str], str], say: Callable[[str], None])
             return None
         need(answer.isdigit() and 1 <= int(answer) <= len(names), "pick a listed number")
         return str(known[names[int(answer) - 1]]["id"])
+    return pick
 
-    rooms: dict[str, dict] = {}
-    if (chat := pick("number of the owner's own chat (나와의 채팅) for owner-self [Enter = none]: ")) is not None:
-        rooms["owner-self"] = {"chat": chat, "class": "standing"}
+
+def owner_self(root: Path, ask: Callable[[str], str], say: Callable[[str], None]) -> dict:
+    """D-K3: the owner's self chat, found by KakaoTalk's own name or memo-chat type; Y keeps it, n picks by number."""
+    known = known_rooms(root)
+    found = [n for n, v in known.items() if n == SELF_CHAT_NAME or v.get("type") == SELF_CHAT_TYPE]
+    if len(found) == 1:
+        say(f"owner-self = {found[0]} (standing)")
+        if yes(ask, "이대로? [Y/n] "):
+            return {"owner-self": {"chat": str(known[found[0]]["id"]), "class": "standing"}}
+    chat = picker(known, ask, say)("number of the owner's own chat (나와의 채팅) for owner-self [Enter = none]: ")
+    return {} if chat is None else {"owner-self": {"chat": chat, "class": "standing"}}
+
+
+def ask_rooms(root: Path, ask: Callable[[str], str], say: Callable[[str], None]) -> dict:
+    """--rooms (D-K1): owner-self, then further rooms by number; names are shown, ids never."""
+    rooms = owner_self(root, ask, say)
+    pick = picker(known_rooms(root), ask, say)
     while (chat := pick("another room number to allow [Enter = done]: ")) is not None:
         alias = ask("  alias (a-z 0-9 -): ").strip()
         need(re.fullmatch(ALIAS["pattern"], alias) is not None and alias not in rooms and not alias.startswith("zz-probe"),
              "alias must be new and match [a-z0-9][a-z0-9-]{0,31}")
-        kind = ask("  class standing|confirm (confirm = spouse rule, owner card only): ").strip()
+        kind = ask("  class standing|confirm (confirm = spouse rule, owner card or owner reply): ").strip()
         need(kind in ("standing", "confirm"), "class is standing or confirm")
         rooms[alias] = {"chat": chat, "class": kind}
     asked = []
@@ -346,30 +379,51 @@ def ask_rooms(root: Path, ask: Callable[[str], str], say: Callable[[str], None])
     return {"rooms": rooms, "confirm_authors": authors, "ask_rooms": asked}
 
 
-def card_policy(root: Path, ask: Callable[[str], str], say: Callable[[str], None]) -> dict:
+def env_values(text: str, key: str) -> list[str]:
+    return [m[2] for m in re.finditer(rf"(?m)^[ \t]*(?:export[ \t]+)?{key}[ \t]*=[ \t]*([\"']?)([A-Za-z0-9_.,-]+)\1[ \t]*$", text)]
+
+
+def token_bot(token: str) -> str | None:
+    """A Discord bot token starts with its bot user id in base64: the bot is known without a network call."""
+    head = token.split(".")[0]
     try:
-        lead = json.loads((root / LEAD_CFG).read_bytes()).get("discord_card", {})
-        card = {k: lead[k] for k in ("owner_id", "card_bot_id", "allowed_channel_ids")}
-    except (OSError, ValueError, KeyError, AttributeError):
-        card = None
-    if card is not None:
-        say(f"card owner {card['owner_id']}, card bot {card['card_bot_id']}, channels {','.join(card['allowed_channel_ids'])} "
-            "(from dori-vault.json)")
-        if ask("use these for dori-kakao cards? [Y/n] ").strip().lower() in ("", "y", "yes"):
-            return card
-    card = {"owner_id": ask("owner Discord user id: ").strip(), "card_bot_id": ask("card bot user id: ").strip(),
+        bot = base64.urlsafe_b64decode(head + "=" * (-len(head) % 4)).decode("ascii")
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return bot if SNOWFLAKE.fullmatch(bot) else None
+
+
+def lane_token(root: Path, ids: Ids) -> tuple[str, list[str]]:
+    """ZzangDori's own bot token and owner ids from its env file, read as root and never shown (D-K4)."""
+    text = regular(root / LANE_ENV, ids.lead_uid).decode("utf-8", "replace")
+    tokens = env_values(text, TOKEN_KEY)
+    need(len(tokens) == 1 and token_bot(tokens[0]) == ZZANG_BOT, f"/{LANE_ENV} has no single ZzangDori {TOKEN_KEY}")
+    return tokens[0], [o for v in env_values(text, OWNER_KEY) for o in v.split(",") if o]
+
+
+def discord_settings(root: Path, ids: Ids, ask: Callable[[str], str], say: Callable[[str], None],
+                     secret: Callable[[str], str]) -> tuple[dict, dict, str]:
+    """Card and owner-reply checks read Discord with ZzangDori's bot; everything is derived, one Y accepts it."""
+    try:
+        lead = json.loads((root / LEAD_CFG).read_bytes())["discord_card"]
+        owner, channels = str(lead["owner_id"]), [str(c) for c in lead["allowed_channel_ids"]]
+        token, owners = lane_token(root, ids)
+        ready = owner in owners and channels and all(SNOWFLAKE.fullmatch(i) for i in [owner, *channels])
+    except (OSError, ValueError, KeyError, TypeError, Stop):
+        ready = False
+    if ready:
+        say(f"Discord checks: owner {owner} (dori-vault.json, same as {OWNER_KEY}), bot {ZZANG_BOT} (ZzangDori, from its "
+            f"token), card channels {','.join(channels)}, confirm channel {CONFIRM_CHANNEL}")
+        say(f"reader token: {TOKEN_KEY} of /{LANE_ENV} copied to /{VAULT}/discord.env (dori-kakao 0600, never shown)")
+        if yes(ask, "이대로? [Y/n] "):
+            card = {"owner_id": owner, "card_bot_id": ZZANG_BOT, "allowed_channel_ids": channels}
+            return card, {"channel_id": CONFIRM_CHANNEL, "bot_id": ZZANG_BOT}, token
+    card = {"owner_id": ask("owner Discord user id: ").strip(), "card_bot_id": ask("card and confirm bot user id: ").strip(),
             "allowed_channel_ids": ask_ids(ask, "card channel ids, comma-separated: ")}
     need(all(SNOWFLAKE.fullmatch(i) for i in [card["owner_id"], card["card_bot_id"], *card["allowed_channel_ids"]])
          and card["allowed_channel_ids"], "Discord ids are 17-20 digits")
-    return card
-
-
-def reply_policy(card: dict, ask: Callable[[str], str]) -> dict:
-    """Who may post the confirm message an owner reply answers (the spouse rule's second basis)."""
-    bot = ask(f"ZzangDori bot id that posts confirm messages in #zzangdori [Enter = card bot {card['card_bot_id']}]: ").strip()
-    bot = bot or card["card_bot_id"]
-    need(SNOWFLAKE.fullmatch(bot) is not None, "Discord ids are 17-20 digits")
-    return {"channel_id": CONFIRM_CHANNEL, "bot_id": bot}
+    token = secret("that bot's token for reading cards (not shown; Enter = later): ").strip()
+    return card, {"channel_id": CONFIRM_CHANNEL, "bot_id": card["card_bot_id"]}, token
 
 
 def token_env(token: str) -> bytes:
@@ -590,6 +644,34 @@ def runner(ids: Ids) -> Callable[..., subprocess.CompletedProcess]:
     return run
 
 
+def install(root: Path, ids: Ids, stage: Path, ask: Callable[[str], str], say: Callable[[str], None],
+            secret: Callable[[str], str], run: Callable[..., subprocess.CompletedProcess]) -> None:
+    shape(root, say)
+    parity(root, say)
+    for path, pin in LIVE_PINS.items():
+        need(sha(regular(root / path, ids.root_uid)) == pin, f"/{path} is not the pinned release")
+    helper, wrapper = regular(stage / "kakao-vault", ids.root_uid), regular(stage / "vault-request", ids.root_uid)
+    need(sha(helper) == PINS["kakao-vault"], "staged kakao-vault is not the pinned file")
+    need(sha(wrapper) == PINS["vault-request"], "staged vault-request is not the pinned file")
+    need(sha(regular(stage / "vault-request.before", ids.root_uid)) == PINS["vault-request.before"],
+         "staged earlier vault-request (for rollback) is not the pinned file")
+    for path in (HELPER, VAULT_CFG, ROOMS, SUDO):
+        need(not os.path.lexists(root / path), f"/{path} exists: already installed (rollback line first)")
+    card, reply, token = discord_settings(root, ids, ask, say, secret)
+    rooms = {"rooms": owner_self(root, ask, say), "confirm_authors": [], "ask_rooms": []}
+    say(f"allow-list: {', '.join(rooms['rooms']) or 'empty: every send refused'}; more rooms later with --rooms")
+    apply(root, ids, helper, wrapper, rooms, card, reply, token.strip(), run)
+    say("PASS installed")
+    try:
+        verify(root, ids, PINS["kakao-vault"], run, say)
+        redeploy_watcher(root, ids, stage, run, say)
+    except Exception as error:
+        # Nothing of a half-verified install stays live: the same steps as the rollback line.
+        say(f"REFUSE {error if isinstance(error, Stop) else type(error).__name__}; rolling back")
+        rollback(root, ids, stage, run, say)
+        raise Stop("install did not verify; rolled back, nothing of this line stays installed") from None
+
+
 def main(argv: list[str]) -> None:
     need(os.geteuid() == 0, "run as root")
     stage = Path.cwd()
@@ -602,33 +684,16 @@ def main(argv: list[str]) -> None:
     root, run = Path("/"), runner(ids)
     match argv:
         case ["--install"]:
-            shape(root, print)
-            parity(root, print)
-            for path, pin in LIVE_PINS.items():
-                need(sha(regular(root / path, 0)) == pin, f"/{path} is not the pinned release")
-            helper, wrapper = regular(stage / "kakao-vault", 0), regular(stage / "vault-request", 0)
-            need(sha(helper) == PINS["kakao-vault"], "staged kakao-vault is not the pinned file")
-            need(sha(wrapper) == PINS["vault-request"], "staged vault-request is not the pinned file")
-            need(sha(regular(stage / "vault-request.before", 0)) == PINS["vault-request.before"],
-                 "staged earlier vault-request (for rollback) is not the pinned file")
-            for path in (HELPER, VAULT_CFG, ROOMS, SUDO):
-                need(not os.path.lexists(root / path), f"/{path} exists: already installed (rollback line first)")
-            card = card_policy(root, input, print)
-            reply = reply_policy(card, input)
-            token = getpass.getpass("new read-only Discord bot token for dori-kakao cards (not shown; Enter = later): ")
-            rooms = ask_rooms(root, input, print)
-            apply(root, ids, helper, wrapper, rooms, card, reply, token.strip(), run)
-            print("PASS installed", flush=True)
-            verify(root, ids, PINS["kakao-vault"], run, print)
-            redeploy_watcher(root, ids, stage, run, print)
+            install(root, ids, stage, input, lambda line: print(line, flush=True), getpass.getpass, run)
         case ["--rooms"]:
             regular(root / ROOMS, 0)
             put(root / ROOMS, json.dumps(ask_rooms(root, input, print), indent=2, ensure_ascii=False).encode() + b"\n",
                 0o640, 0, ids.kakao_gid)
             print("PASS allow-list replaced")
         case ["--token"]:
-            token = getpass.getpass("read-only Discord bot token for dori-kakao cards (not shown): ").strip()
-            need(bool(token), "no token typed; nothing changed")
+            token = lane_token(root, ids)[0]
+            print(f"reader token: {TOKEN_KEY} of /{LANE_ENV} copied to /{VAULT}/discord.env again (never shown)")
+            need(yes(input, "이대로? [Y/n] "), "not confirmed; nothing changed")
             put(root / VAULT / "discord.env", token_env(token), 0o600, ids.kakao_uid, ids.kakao_gid)
             print("PASS token replaced")
         case ["--test-send", basis]:

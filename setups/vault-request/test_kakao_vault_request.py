@@ -1,6 +1,7 @@
 """kakao.* vault requests: parity with okdori's line, the root installer, and the wrapper -> kakao-vault -> Discord
 card chain, all with fakes (loopback Discord, a recording kakao, temporary roots)."""
 
+import base64
 import hashlib
 import importlib.util
 import io
@@ -8,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -252,12 +254,84 @@ class InstallerTests(unittest.TestCase):
     def test_rooms_are_picked_by_number_and_shown_without_ids(self) -> None:
         (self.root / installer.WATCH_ROOMS).write_text(json.dumps({"나와의 채팅": {"id": "4401"}, "가족방": {"id": "4402"},
                                                                      "새 방": {"id": "4403"}}))
-        answers = iter(["2", "1", "family", "standing", "", "3", "", "77"])  # listed by name: 가족방, 나와의 채팅, 새 방
+        answers = iter(["y", "1", "family", "standing", "", "3", "", "77"])  # listed by name: 가족방, 나와의 채팅, 새 방
         rooms = installer.ask_rooms(self.root, lambda _prompt: next(answers), self.lines.append)
         self.assertEqual(rooms, {"rooms": {"owner-self": {"chat": "4401", "class": "standing"},
                                            "family": {"chat": "4402", "class": "standing"}},
                                  "confirm_authors": ["77"], "ask_rooms": ["4403"]})
         self.assertFalse(any(i in line for line in self.lines for i in ("4401", "4402", "4403")))
+
+    def lane_env(self, bot: str = installer.ZZANG_BOT, owner: str = "111111111111111111") -> str:
+        token = base64.urlsafe_b64encode(bot.encode()).decode().rstrip("=") + ".synthetic." + "t" * 27
+        env = self.root / installer.LANE_ENV
+        env.parent.mkdir(parents=True)
+        env.write_text(f"DORI_DISCORD_GUILD=1\nDORI_DISCORD_TOKEN={token}\nDORI_DISCORD_OWNER={owner}\n")
+        env.chmod(0o600)
+        (self.root / installer.LEAD_CFG).write_text(json.dumps({"discord_card": {
+            "owner_id": "111111111111111111", "card_bot_id": "222222222222222222", "allowed_channel_ids": ["333333333333333333"]}}))
+        return token
+
+    def test_discord_settings_are_derived_and_taken_with_one_y(self) -> None:
+        token = self.lane_env()
+        prompts: list[str] = []
+        card, reply, got = installer.discord_settings(self.root, self.ids, lambda p: prompts.append(p) or "",
+                                                      self.lines.append, lambda _p: self.fail("no token typing"))
+        self.assertEqual(prompts, ["이대로? [Y/n] "])
+        self.assertEqual(card, {"owner_id": "111111111111111111", "card_bot_id": installer.ZZANG_BOT,
+                                "allowed_channel_ids": ["333333333333333333"]})
+        self.assertEqual((reply, got), ({"channel_id": installer.CONFIRM_CHANNEL, "bot_id": installer.ZZANG_BOT}, token))
+        self.assertNotIn(token, "\n".join(self.lines + prompts))
+        self.assertNotIn(token.split(".")[0], "\n".join(self.lines + prompts))
+
+    def test_another_bot_or_owner_falls_back_to_typing(self) -> None:
+        for bot, owner in (("1555209184281100321", "111111111111111111"), (installer.ZZANG_BOT, "444444444444444444")):
+            with self.subTest(bot=bot, owner=owner):
+                shutil.rmtree(self.root / installer.LANE_ENV.parent, ignore_errors=True)
+                self.lane_env(bot, owner)
+                typed = iter(["111111111111111111", "555555555555555555", "333333333333333333"])
+                card, reply, token = installer.discord_settings(self.root, self.ids, lambda _p: next(typed),
+                                                                self.lines.append, lambda _p: "")
+                self.assertEqual((card["card_bot_id"], reply["bot_id"], token), ("555555555555555555",) * 2 + ("",))
+
+    def test_owner_self_is_the_self_chat_with_one_y(self) -> None:
+        rooms = self.root / installer.WATCH_ROOMS
+        for known, answers, expected in (
+                ({"나와의 채팅": {"id": "4401"}, "가족방": {"id": "4402"}}, [""], "4401"),
+                ({"홍길동": {"id": "4409", "type": "MemoChat"}, "가족방": {"id": "4402"}}, ["y"], "4409"),
+                ({"나와의 채팅": {"id": "4401"}, "가족방": {"id": "4402"}}, ["n", "1"], "4402"),
+                ({"가족방": {"id": "4402"}}, ["1"], "4402")):
+            with self.subTest(answers=answers, known=list(known)):
+                rooms.write_text(json.dumps(known, ensure_ascii=False))
+                given = iter(answers)
+                self.lines.clear()
+                got = installer.owner_self(self.root, lambda _p: next(given), self.lines.append)
+                self.assertEqual(got, {"owner-self": {"chat": expected, "class": "standing"}})
+                self.assertIsNone(next(given, None))
+                self.assertFalse(any(i in line for line in self.lines for i in ("4401", "4402", "4409")))
+
+    def test_an_install_that_does_not_verify_rolls_itself_back(self) -> None:
+        self.lane_env()
+        (self.root / installer.WATCH_ROOMS).write_text(json.dumps({"나와의 채팅": {"id": "4401"}}, ensure_ascii=False))
+        for path, source in ((installer.CARD_CHECKER, HERE / "check-card-discord"), (installer.KAKAO, KAKAO_SYSTEM / "kakao.py")):
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_bytes(source.read_bytes())
+            (self.root / path).chmod(0o755)
+        for name, data in (("kakao-vault", b"helper"), ("vault-request", b"new wrapper")):
+            (self.stage / name).write_bytes(data)
+            (self.stage / name).chmod(0o644)
+        self.enterContext(unittest.mock.patch.dict(installer.PINS, {"kakao-vault": hashlib.sha256(b"helper").hexdigest()}))
+        prompts: list[str] = []
+        # The wrapper probe answers rc 0 and logs nothing: verify cannot pass.
+        with self.assertRaisesRegex(installer.Stop, "rolled back"):
+            installer.install(self.root, self.ids, self.stage, lambda p: prompts.append(p) or "", self.lines.append,
+                              lambda _p: self.fail("no typing"), self.run_fake)
+        self.assertEqual(prompts, ["이대로? [Y/n] "] * 2)
+        self.assertIn("PASS installed", self.lines)
+        self.assertTrue(any(l.startswith("REFUSE") and l.endswith("rolling back") for l in self.lines), self.lines)
+        for path in (installer.HELPER, installer.ROOMS, installer.VAULT_CFG, installer.SUDO, installer.WATCH_BACKUP):
+            self.assertFalse((self.root / path).exists(), path)
+        self.assertEqual((self.root / installer.WRAPPER).read_bytes(), b"old wrapper")
+        self.assertEqual((self.root / installer.WATCH_SRC / "setups/discord-aoe/kakao-proof.ts").read_text(), "// old watcher\n")
 
     def test_test_send_spends_the_owner_basis_once(self) -> None:
         self.install({"rooms": {"owner-self": {"chat": "4401", "class": "standing"}}, "confirm_authors": [], "ask_rooms": []})

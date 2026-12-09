@@ -18,8 +18,9 @@ Basis (--card), OkDori's rule for every room (owner D-K1, Q847): the owner named
 Dori by name there.
   owner card   a one-use owner Discord card (check-card-discord: owner ✅, ⛔ wins, 24 h, unedited)
   owner reply  reply:<message id>: the owner's ok-type Discord reply, at most 30 minutes old, to the lead bot's
-               "<alias> 에 이렇게 보낼게: <summary> (<first 8 hex of the sha256>)" in the confirm channel; one use,
-               ⛔ on either message or any other reply refuses
+               unedited "<alias> 에 이렇게 보낼게: <summary> (<first 16 hex of the sha256>)" posted before it in
+               the confirm channel, also at most 30 minutes old; one use, ⛔ on either message or any other reply
+               refuses, and the whole check has one 8-second deadline
   name-call    kakao:<chat>/<log>: a message in that same room, at most 30 minutes old, that the watcher's proof
                socket says called this Dori by name; one send per message
 kakao.leave and kakao.read-asked take the owner card only. The spouse-confirm rule: a `confirm` room, or a name-call
@@ -76,7 +77,7 @@ COUNT = re.compile(r"[1-9][0-9]{0,2}")
 TRIGGER = re.compile(r"kakao:([0-9]{1,20})/([0-9]{1,20})")
 TRIGGER_ROW = re.compile(rb"[0-9]{1,20}/[0-9]{1,20}\n")
 REPLY = re.compile(r"reply:([1-9][0-9]{0,19})")
-CONFIRM = re.compile(r"\s*([a-z0-9][a-z0-9-]{0,31}) 에 이렇게 보낼게: .+ \(([0-9a-f]{8})\)\s*", re.S)
+CONFIRM = re.compile(r"\s*([a-z0-9][a-z0-9-]{0,31}) 에 이렇게 보낼게: .+ \(([0-9a-f]{16})\)\s*", re.S)
 YES = frozenset({"ok", "okay", "ㅇㅋ", "오케이", "ㅇㅇ", "응", "어", "네", "예", "좋아", "그래", "보내", "보내줘",
                  "ㄱㄱ", "고", "yes", "y", "✅", "👍"})
 MAX_CHARS = 2000
@@ -87,6 +88,8 @@ MAX_REPLY = 16384
 MAX_OUTPUT = 1024 * 1024
 TRIGGER_AGE = 30 * 60
 REPLY_AGE = 30 * 60
+# All Discord reads of one owner-reply check, under the wrapper's 10-second checker bound.
+REPLY_DEADLINE = 8
 CHECK_TIMEOUT = 9
 # Each stays under its request's wrapper bound (dori-kakao.json: 30 s default, 120 s reads, 600 s send-file).
 KAKAO_TIMEOUT = 25
@@ -98,6 +101,14 @@ class Refused(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+
+
+class Late(Exception):
+    """The owner-reply deadline passed during a Discord read."""
+
+
+def late(_signum: int, _frame: object) -> None:
+    raise Late
 
 
 @dataclass(frozen=True, slots=True)
@@ -285,6 +296,9 @@ def owner_reply(name: str, alias: str, digest: str, proof: str, now: float) -> N
         raise Refused("owner-reply") from None
     errors = (lib["Refused"], OSError, ValueError, KeyError, TypeError, http.client.HTTPException)
     reply_path = f"/channels/{channel}/messages/{match[1]}"
+    deadline = time.monotonic() + REPLY_DEADLINE
+    previous = signal.signal(signal.SIGALRM, late)
+    signal.setitimer(signal.ITIMER_REAL, REPLY_DEADLINE)
     try:
         reply = discord.get(reply_path)
         match reply:
@@ -296,26 +310,38 @@ def owner_reply(name: str, alias: str, digest: str, proof: str, now: float) -> N
                 pass
             case _:
                 raise Refused("owner-reply")
-        age = now - dt.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
-        if not 0 <= age <= REPLY_AGE:
+        replied = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+        if not 0 <= now - replied <= REPLY_AGE:
             raise Refused("owner-reply-stale")
         if text.strip().lower().rstrip(".!~ ") not in YES:
             raise Refused("owner-reply-negative")
         confirm_path = f"/channels/{channel}/messages/{ref}"
+        # The confirm comes from the lead's own bot: an edit after the owner's answer must not re-aim it.
         match discord.get(confirm_path):
             case {"id": str(cid), "channel_id": str(where), "author": {"id": str(poster), "bot": True},
-                  "content": str(content)} as posted if (cid, where, poster) == (ref, channel, bot) and posted.get(
-                    "webhook_id") is None:
+                  "content": str(content), "timestamp": str(posted_at), "edited_timestamp": None} as posted if (
+                    (cid, where, poster) == (ref, channel, bot) and posted.get("webhook_id") is None):
                 said = CONFIRM.fullmatch(content)
+                asked = dt.datetime.fromisoformat(posted_at.replace("Z", "+00:00")).timestamp()
             case _:
                 raise Refused("owner-reply-mismatch")
-        if not said or said[1] != alias or said[2] != digest[:8]:
+        if not said or said[1] != alias or said[2] != digest[:16]:
             raise Refused("owner-reply-mismatch")
+        if not asked <= replied or not 0 <= now - asked <= REPLY_AGE:
+            raise Refused("owner-reply-stale")
         for path in (reply_path, confirm_path):
             if discord.owner_reacted(path, "⛔", owner, 0) or discord.owner_reacted(path, "⛔", owner, 1):
                 raise Refused("owner-reply-negative")
+    except Late:
+        raise Refused("owner-reply-late") from None
     except errors:
         raise Refused("owner-reply") from None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    # Spent only when every read finished in time, so the wrapper still runs the send after this.
+    if time.monotonic() > deadline:
+        raise Refused("owner-reply-late")
     try:
         lib["consume"](Path(card["replay_ledger"]), match[1], f"reply: {name} {alias} {digest}")
     except errors:

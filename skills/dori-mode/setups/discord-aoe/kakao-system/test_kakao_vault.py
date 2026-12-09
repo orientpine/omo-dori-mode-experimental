@@ -13,6 +13,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -357,10 +358,14 @@ class OwnerReplyTests(VaultFixture):
         self.patch(CARD_LIB=CARD_LIB, VAULT_CONFIG=config)
         self.messages: dict[str, dict] = {}
         self.cancels: set[str] = set()
+        self.slow = threading.Event()
+        self.stall = False
         fixture = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
+                if fixture.stall:
+                    fixture.slow.wait(5)  # Discord not answering: only the deadline can end the check
                 path, query = urlsplit(self.path).path, parse_qs(urlsplit(self.path).query)
                 prefix = f"/api/v10/channels/{CONFIRM_CHANNEL}/messages/"
                 status, body = 404, {}
@@ -371,10 +376,13 @@ class OwnerReplyTests(VaultFixture):
                     elif rest == f"reactions/{quote('⛔')}" and query.get("type") in (["0"], ["1"]):
                         status, body = 200, [{"id": OWNER}] if message in fixture.cancels and query["type"] == ["0"] else []
                 data = json.dumps(body).encode()
-                self.send_response(status)
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    return  # the checker gave up on a stalled answer
 
             def log_message(self, *_args: object) -> None:
                 pass
@@ -385,16 +393,21 @@ class OwnerReplyTests(VaultFixture):
         self.addCleanup(thread.join)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
+        self.addCleanup(self.slow.set)  # first: frees a stalled handler before the server closes
         port = server.server_port
         self.enterContext(unittest.mock.patch("http.client.HTTPSConnection",
                                               lambda host, timeout: http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)))
 
     def confirm(self, alias: str, sha: str, *, reply: str = "ㅇㅋ", age: float = 60, author: str = OWNER,
-                reply_to: bool = True, poster: str = BOT, ids: tuple[str, str] = ("301", "302"), kind: int = 19) -> str:
+                reply_to: bool = True, poster: str = BOT, ids: tuple[str, str] = ("301", "302"), kind: int = 19,
+                asked_age: float | None = None, edited: bool = False) -> str:
         confirm_id, reply_id = ids
-        stamp = dt.datetime.fromtimestamp(NOW - age, dt.timezone.utc).isoformat()
+        when = lambda ago: dt.datetime.fromtimestamp(NOW - ago, dt.timezone.utc).isoformat()
+        stamp = when(age)
         self.messages[confirm_id] = {"id": confirm_id, "channel_id": CONFIRM_CHANNEL, "author": {"id": poster, "bot": True},
-                                     "content": f"{alias} 에 이렇게 보낼게: 형수님께 저녁 (7시) 답 ({sha[:8]})"}
+                                     "content": f"{alias} 에 이렇게 보낼게: 형수님께 저녁 (7시) 답 ({sha[:16]})",
+                                     "timestamp": when(age + 30 if asked_age is None else asked_age),
+                                     "edited_timestamp": when(age - 10) if edited else None}
         message = {"id": reply_id, "channel_id": CONFIRM_CHANNEL, "type": kind if reply_to else 0, "author": {"id": author},
                    "content": reply, "timestamp": stamp, "edited_timestamp": None}
         if reply_to:
@@ -429,6 +442,10 @@ class OwnerReplyTests(VaultFixture):
             ("stale", dict(age=vault.REPLY_AGE + 1), "owner-reply-stale"),
             ("negative words", dict(reply="아니 보내지 마"), "owner-reply-negative"),
             ("confirm by another poster", dict(poster="207"), "owner-reply-mismatch"),
+            ("confirm edited after posting", dict(edited=True), "owner-reply-mismatch"),
+            ("confirm posted after the reply", dict(asked_age=30), "owner-reply-stale"),
+            ("confirm older than the window", dict(asked_age=vault.REPLY_AGE + 1), "owner-reply-stale"),
+            ("hash agrees in 8 hex only", dict(sha=sha[:8] + "0" * 56), "owner-reply-mismatch"),
         ]
         for label, change, code in cases:
             with self.subTest(label):
@@ -438,6 +455,18 @@ class OwnerReplyTests(VaultFixture):
         self.cancels.add("301")
         self.assertEqual(self.check("kakao.reply", ["spouse", sha], self.confirm("spouse", sha)),
                          (2, "KAKAO_VAULT_REFUSED owner-reply-negative"))
+        self.assertEqual((self.ledger.read_text(), self.sends()), ("", []))
+
+    def test_a_slow_discord_hits_the_deadline_and_spends_nothing(self) -> None:
+        # Time is the behaviour under test: one bound over every read of the check.
+        self.patch(REPLY_DEADLINE=1)
+        sha = self.draft("늦은 답")
+        proof = self.confirm("spouse", sha)
+        self.stall = True
+        started = time.monotonic()
+        self.assertEqual(self.check("kakao.reply", ["spouse", sha], proof), (2, "KAKAO_VAULT_REFUSED owner-reply-late"))
+        # Ended by the deadline, not by Discord answering (the stalled answer comes after 5 s).
+        self.assertLess(time.monotonic() - started, 3)
         self.assertEqual((self.ledger.read_text(), self.sends()), ("", []))
 
     def test_owner_reply_is_not_a_basis_for_leave_or_reads(self) -> None:

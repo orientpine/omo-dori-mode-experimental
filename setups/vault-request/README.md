@@ -167,20 +167,23 @@ Sends and leaves name a room by alias from the root-owned allow-list `/etc/dori-
 (`rooms` alias -> chat id and class `standing|confirm`, `confirm_authors`, `ask_rooms`); empty, every send is
 refused. A name-call is a message in that same room at most 30 minutes old that the watcher's proof socket
 (`SO_PEERCRED` = `dori-kakao`) reports with `mentions_self`; each one is spent once. An owner reply
-(`reply:<message id>`) is the owner's ok-type Discord reply, at most 30 minutes old, to the lead bot's
-`<alias> 에 이렇게 보낼게: <summary> (<first 8 hex of the sha256>)` in the confirm channel (`owner_reply` in
-`dori-kakao.json`); it is read with the card reader bot and spent once in the card ledger, and ⛔ on either
-message or any other answer refuses it. A `confirm` room or a name-call by a `confirm_authors` id (the spouse
+(`reply:<message id>`) is the owner's ok-type Discord reply, at most 30 minutes old, to the lead bot's unedited
+`<alias> 에 이렇게 보낼게: <summary> (<first 16 hex of the sha256>)` posted before it in the confirm channel
+(`owner_reply` in `dori-kakao.json`), itself at most 30 minutes old. It is read with the card reader bot under
+one 8-second deadline and spent once in the card ledger only when every read finished in time; ⛔ on either
+message or any other answer refuses it. The card reader is ZzangDori's own bot: the installer copies its
+`DORI_DISCORD_TOKEN` from the lead's `dori.env` into the vault file and takes the bot id from the token. A `confirm` room or a name-call by a `confirm_authors` id (the spouse
 rule) takes the owner card or the owner reply, never a name-call. The body goes to
 `/var/lib/dori-kakao-drafts/<sha256>.txt` and a file to `/var/lib/dori-kakao-outbox/<sha256>.<ext>` (both
 `dori-kakao:<lead group> 1730`, written mode 0644), never in argv; `kakao-vault` checks the hash, sends, and
 removes it. `kakao-vault` logs alias, sha256 prefix, size, evidence kind and result to
 `/var/log/dori-vault/dori-kakao/reply.jsonl`, never a body, chat id or link. `root-vault-kakao-reply.py` installs
-it all (shape and parity check first), including this `vault-request` (per-request bounds, in parentheses
+it all with root pressing only Y (the Discord settings are derived; owner-self is the room KakaoTalk calls
+나와의 채팅; `--rooms` adds the rest later) after the shape and parity check, including this `vault-request` (per-request bounds, in parentheses
 above) and, last, the watcher on the same tree so it reports `mentions_self`: it restarts only
 `dori-kakao-watch`, checks the installed proof code on a fake name-call and the live socket, and puts the old
-tree back on any failure. Its rollback restores the earlier wrapper and watcher tree too; okdori's own line is
-left for a later step.
+tree back on any failure. An install that does not verify rolls itself back. Its rollback restores the earlier
+wrapper and watcher tree too; okdori's own line is left for a later step.
 
 ## Tests
 
