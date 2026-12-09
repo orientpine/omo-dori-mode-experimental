@@ -240,16 +240,28 @@ test("an unreachable link probe after submission stops without retrying, even wh
   }
 });
 
-test("an unreachable link probe before submission does not spend the failure budget or stop", async () => {
+test("three attempted recoveries with unreachable link verification rest without pausing", async () => {
   const o = options();
-  const s = { fails: o.maxFails - 1 };
-  const r = deps("DOWN", ["ERR no login form", "ERR no login form"], {
-    link: async () => ({ up: false, unreachable: true }),
-  });
-  expect(await keepTick(o, s, r.d, MON_10_KST)).toBe(o.intervalMs);
-  expect(s.fails).toBe(o.maxFails - 1);
-  expect(r.calls).toContain("log:PC_UNREACHABLE");
-  expect(r.calls.some((call) => /GIVEUP|^stop:|^restart/.test(call))).toBe(false);
+  for (const attempts of [
+    ["ERR no login form", "ERR no login form"],
+    ["no login page", "no login page", "no login page"],
+  ]) {
+    const s = { fails: 0 };
+    const waits = [];
+    const calls: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const r = deps("DOWN", [...attempts], {
+        link: async () => ({ up: false, unreachable: true }),
+      });
+      waits.push(await keepTick(o, s, r.d, MON_10_KST));
+      calls.push(...r.calls);
+    }
+    expect(waits).toEqual([o.intervalMs, o.intervalMs, o.restMs]);
+    expect(s.fails).toBe(0);
+    expect(calls.filter((call) => call === "log:RELOGIN ERR PC unreachable during link verification")).toHaveLength(3);
+    expect(calls.filter((call) => call.startsWith("log:GIVEUP "))).toHaveLength(1);
+    expect(calls.some((call) => /PC_UNREACHABLE|^stop:/.test(call))).toBe(false);
+  }
 });
 
 test("a down VPN first uses existing Edge and a verified direct login skips both restarts", async () => {

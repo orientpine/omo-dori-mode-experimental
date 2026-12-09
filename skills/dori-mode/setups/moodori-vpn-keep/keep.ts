@@ -214,7 +214,6 @@ export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: D
   const canRetry = () => r !== "OK" && !d.sent();
   if (direct) {
     if (!canRetry()) link = await verify();
-    if (link && "unreachable" in link && !d.sent()) return unreachable();
     d.log(`RELOGIN_DIRECT ${link?.up ? "OK" : "FAIL"}`);
   }
   if (r === "no login page" && canRetry() && !(await d.paused())) {
@@ -230,9 +229,12 @@ export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: D
   link ??= await verify();
   const verificationLost = "unreachable" in link;
   const failedAfterSend = d.sent() && (r !== "OK" || verificationLost);
-  if (verificationLost && !failedAfterSend) return unreachable();
   if (link.up) r = r === "OK" ? "OK" : `OK connected ${new Date(link.at).toISOString()} (portal flow: ${r.trim()})`;
-  else if ("unreachable" in link) r = `${r === "OK" ? "ERR portal OK" : r} (PC unreachable during link verification)`;
+  else if ("unreachable" in link) {
+    r = failedAfterSend
+      ? `${r === "OK" ? "ERR portal OK" : r} (PC unreachable during link verification)`
+      : "ERR PC unreachable during link verification";
+  }
   else if (r === "OK") r = `OK portal, VPN still down after ${(UP_CHECKS * UP_EVERY_MS) / 1000} s (${link.why})`;
   d.log(`RELOGIN ${r}`);
   // The portal got the account (or the MOTP code) and the round still failed: maybe a wrong password or code, which the
