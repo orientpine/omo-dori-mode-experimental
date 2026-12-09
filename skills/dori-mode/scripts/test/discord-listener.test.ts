@@ -932,20 +932,21 @@ test("every close code Discord marks do-not-reconnect stops the listener instead
   }
 });
 
-test("a tap on a release-ask card lands in the inbox with release_ask and the meaning of the tapped button's index; a typed answer has release_ask and no meaning; a plain card's row has neither", async () => {
-  const { listener, cards, gw, inbox } = setup((req) => (req.method === "GET" ? { name: "🔔 fix login", type: 11 } : req.method === "POST" && req.url.endsWith(`/channels/${THREAD}/messages`) ? { id: "900" } : {}));
+test("a tap on a release-ask card lands in the inbox with release_ask, the meaning of the tapped button's index and the proof follow-up's id; a typed answer has release_ask and no meaning; a plain card's row has none of them", async () => {
+  const { listener, cards, gw, inbox } = setup((req) => (req.method === "GET" ? { name: "🔔 fix login", type: 11 } : req.method === "POST" && req.url.includes("/webhooks/") ? { id: "7001" } : req.method === "POST" && req.url.endsWith(`/channels/${THREAD}/messages`) ? { id: "900" } : {}));
   await cards.ask("Release?", ["Go", "Later", "Never"], { thread: THREAD, releaseAsk: true, meanings: ["go", "later", "no"] });
   await cards.ask("Plain?", ["Yes"], { thread: THREAD });
   await cards.ask("Release too?", ["Go", "Later", "Never"], { thread: THREAD, releaseAsk: true, meanings: ["go", "later", "no"] });
   await cards.ask("Release again?", ["Go", "Later", "Never"], { thread: THREAD, releaseAsk: true, meanings: ["go", "later", "no"] });
   listener.start();
-  const tapOf = (s: number, id: string, custom_id: string, type = 3, components?: unknown[]) => gw.push({ op: 0, s, t: "INTERACTION_CREATE", d: { id, token: "tok", type, channel_id: THREAD, member: { user: { id: OWNER } }, data: { custom_id, ...(components ? { components } : {}) } } });
+  const tapOf = (s: number, id: string, custom_id: string, type = 3, components?: unknown[]) => gw.push({ op: 0, s, t: "INTERACTION_CREATE", d: { id, token: "tok", type, application_id: "400000000000000004", channel: { id: THREAD, type: 11 }, channel_id: THREAD, member: { user: { id: OWNER } }, data: { custom_id, ...(components ? { components } : {}) } } });
   tapOf(1, "5001", "q:Q1:1");
   tapOf(2, "5002", "q:Q2:0");
   tapOf(3, "5003", "q:Q3:2");
   tapOf(4, "5004", "m:Q4", 5, [{ type: 1, components: [{ type: 4, custom_id: "answer", value: "Go" }] }]);
   await listener.settled();
-  expect(inbox().map((r: Record<string, unknown>) => [r["qid"], r["answer"], r["answer_kind"], r["release_ask"], r["meaning"]])).toEqual([
-    ["Q1", "Later", "button", true, "later"], ["Q2", "Yes", "button", undefined, undefined], ["Q3", "Never", "button", true, "no"], ["Q4", "Go", "text", true, undefined],
+  // the follow-up awaits Discord, so the rows of taps in flight together may land in any order
+  expect(inbox().map((r: Record<string, unknown>) => [r["qid"], r["answer"], r["answer_kind"], r["release_ask"], r["meaning"], r["followup_message_id"]]).sort((x, y) => String(x[0]).localeCompare(String(y[0])))).toEqual([
+    ["Q1", "Later", "button", true, "later", "7001"], ["Q2", "Yes", "button", undefined, undefined, undefined], ["Q3", "Never", "button", true, "no", "7001"], ["Q4", "Go", "text", true, undefined, undefined],
   ]);
 });

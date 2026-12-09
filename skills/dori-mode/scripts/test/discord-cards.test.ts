@@ -727,44 +727,117 @@ test("with emoji status a folded card starts with ✅ instead of the answered wo
   expect(f.json(1).data.components[0].components[0].content).toBe("✅ **Q1** Ship?\n→ **Yes**\n-# button · 1/2, 03:04");
 });
 
+const THREAD = "300000000000000003";
+const APP = "400000000000000004";
+const releaseRoute = (req: HttpRequest) => (req.method === "POST" && req.url.endsWith("/messages") ? { id: "900" } : req.method === "POST" && req.url.includes("/webhooks/") ? { id: "7001" } : req.method === "GET" ? { type: 11 } : {});
+const press = (customId: string, over: Partial<Interaction> = {}): Interaction => ({ ...tap(customId), application_id: APP, channel: { id: THREAD, type: 11 }, ...over });
+const releaseSetup = () => {
+  const s = setup(releaseRoute);
+  const bodyOf = (match: (r: HttpRequest) => boolean) => JSON.parse(String(s.seen.find(match)?.body ?? "null"));
+  return {
+    ...s,
+    card: () => bodyOf((r) => r.method === "POST" && r.url.endsWith(`/channels/${THREAD}/messages`)).components,
+    folded: (id: string) => bodyOf((r) => r.url.includes(`/interactions/${id}/`)).data.components[0].components[0].content as string,
+    followups: () => s.seen.filter((r) => r.url.includes("/webhooks/")),
+  };
+};
+const RELEASE = { thread: THREAD, releaseAsk: true, meanings: ["go", "later", "no"] };
+
 test("a release-ask card marks its title and carries one meaning per option, with the button ids unchanged", async () => {
-  const { cards, store, json } = setup();
-  await cards.ask("Release v2 now?", ["Release it", "Not today", "Drop it"], { releaseAsk: true, meanings: ["go", "later", "no"] });
-  const card = json(0).components;
-  expect(parts(card)[0]?.content).toBe(`<@${OWNER}> **Q1** [release-ask] Release v2 now?`);
-  expect(parts(card).filter((c) => c.type === 10).at(-1)?.content).toBe("-# [release-ask] meanings: 1=go 2=later 3=no");
-  expect(rows(card).map((b) => b?.custom_id)).toEqual(["q:Q1:0", "q:Q1:1", "q:Q1:2", "q:Q1:other"]);
-  expect(optionTexts(card)).toEqual(["**1.** Release it", "**2.** Not today", "**3.** Drop it"]);
+  const { cards, store, card } = releaseSetup();
+  await cards.ask("Release v2 now?", ["Release it", "Not today", "Drop it"], RELEASE);
+  expect(parts(card())[0]?.content).toBe(`<@${OWNER}> **Q1** [release-ask] Release v2 now?`);
+  expect(parts(card()).filter((c) => c.type === 10).at(-1)?.content).toBe("-# [release-ask] meanings: 1=go 2=later 3=no");
+  expect(rows(card()).map((b) => b?.custom_id)).toEqual(["q:Q1:0", "q:Q1:1", "q:Q1:2", "q:Q1:other"]);
+  expect(optionTexts(card())).toEqual(["**1.** Release it", "**2.** Not today", "**3.** Drop it"]);
   expect(store.get("Q1")).toMatchObject({ releaseAsk: true, meanings: ["go", "later", "no"] });
 });
 
-test("a release-ask card needs one known meaning per option, and meanings belong to release-ask cards only; nothing is posted or stored", async () => {
-  const { cards, store, calls } = setup();
-  await expect(cards.ask("Go?", ["Yes", "No"], { releaseAsk: true, meanings: ["go"] })).rejects.toThrow(QuestionError);
-  await expect(cards.ask("Go?", ["Yes", "No"], { releaseAsk: true, meanings: ["go", "maybe"] })).rejects.toThrow(QuestionError);
-  await expect(cards.ask("Go?", ["Yes", "No"], { releaseAsk: true })).rejects.toThrow(QuestionError);
-  await expect(cards.ask("Go?", ["Yes", "Yes"], { releaseAsk: true, meanings: ["go", "no"] })).rejects.toThrow(QuestionError);
-  await expect(cards.ask("Go?", ["Yes", "No"], { meanings: ["go", "no"] })).rejects.toThrow(QuestionError);
+test("a release-ask card needs a thread, one known meaning per option and distinct options, and meanings belong to release-ask cards only; nothing is posted or stored", async () => {
+  const { cards, store, calls } = releaseSetup();
+  await expect(cards.ask("Go?", ["Yes", "No"], { releaseAsk: true, meanings: ["go", "no"] })).rejects.toThrow(/inside a thread/);
+  await expect(cards.ask("Go?", ["Yes", "No"], { thread: THREAD, releaseAsk: true, meanings: ["go"] })).rejects.toThrow(QuestionError);
+  await expect(cards.ask("Go?", ["Yes", "No"], { thread: THREAD, releaseAsk: true, meanings: ["go", "maybe"] })).rejects.toThrow(QuestionError);
+  await expect(cards.ask("Go?", ["Yes", "No"], { thread: THREAD, releaseAsk: true })).rejects.toThrow(QuestionError);
+  await expect(cards.ask("Go?", ["Yes", "Yes"], { thread: THREAD, releaseAsk: true, meanings: ["go", "no"] })).rejects.toThrow(QuestionError);
+  await expect(cards.ask("Go?", ["Yes", "No"], { thread: THREAD, meanings: ["go", "no"] })).rejects.toThrow(QuestionError);
   expect(calls()).toEqual([]);
   expect(store.all()).toEqual([]);
 });
 
 test("a folded release-ask card keeps its marker, meanings and (for a button) who picked which between the question and the answer; the last two lines stay the answer and its by-line", async () => {
-  const { cards, store, json } = setup();
-  await cards.ask("Release?", ["Yes", "Later", "No"], { releaseAsk: true, meanings: ["go", "later", "no"] });
-  await cards.handle(tap("q:Q1:1"));
-  const text = json(1).data.components[0].components[0].content as string;
+  const { cards, store, folded } = releaseSetup();
+  await cards.ask("Release?", ["Yes", "Later", "No"], RELEASE);
+  await cards.handle(press("q:Q1:1"));
+  const text = folded("i1");
   expect(text).toBe(`[answered] **Q1** [release-ask] Release?\n-# [release-ask] meanings: 1=go 2=later 3=no\n-# [release-ask] picked: 2 by ${OWNER}\n→ **Later**\n-# button · 1/2, 03:04`);
   expect(text.split("\n").slice(-2)).toEqual(["→ **Later**", "-# button · 1/2, 03:04"]);
   expect(store.get("Q1")).toMatchObject({ status: "answered", answer: "Later", answerIndex: 1, answerBy: OWNER, releaseAsk: true });
 });
 
+test("the owner's button tap on a release-ask card posts ONE follow-up through the interaction webhook (wait=true) inside the thread, after the fold, and records its id; repeat and non-owner taps post nothing", async () => {
+  const { cards, store, calls, followups } = releaseSetup();
+  await cards.ask("Release?", ["Yes", "Later", "No"], RELEASE);
+  await cards.handle(press("q:Q1:1", { id: "i0" }));
+  expect(calls().filter((c) => c.includes("/webhooks/"))).toEqual([`POST /webhooks/${APP}/tok?wait=true`]);
+  expect(calls().findIndex((c) => c.includes("/callback"))).toBeLessThan(calls().findIndex((c) => c.includes("/webhooks/")));
+  expect(JSON.parse(String(followups()[0]?.body))).toEqual({ content: "형 답: Later", flags: 1 << 12, allowed_mentions: { parse: [] } });
+  expect(store.get("Q1")).toMatchObject({ followupMessageId: "7001" });
+  expect(store.get("Q1")?.followupSkipped).toBeUndefined();
+  await cards.handle(press("q:Q1:2", { id: "i2" }));
+  expect(followups()).toHaveLength(1);
+  await cards.ask("Release again?", ["Yes", "Later", "No"], RELEASE);
+  await cards.handle(press("q:Q2:0", { id: "i3", member: { user: { id: "999" } } }));
+  expect(followups()).toHaveLength(1);
+  expect(store.get("Q2")).toMatchObject({ status: "open" });
+});
+
+test("a tap outside a thread posts no follow-up and records followupSkipped not-in-thread; a failed follow-up is recorded and the answer still stands; a typed answer posts none", async () => {
+  const { cards, store, followups } = releaseSetup();
+  await cards.ask("Release?", ["Yes", "Later", "No"], RELEASE);
+  await cards.handle(press("q:Q1:0", { channel: { id: CHANNEL, type: 0 } }));
+  expect(followups()).toHaveLength(0);
+  expect(store.get("Q1")).toMatchObject({ status: "answered", answer: "Yes", followupSkipped: "not-in-thread" });
+  expect(store.get("Q1")?.followupMessageId).toBeUndefined();
+  await cards.ask("Release?", ["Yes", "Later", "No"], RELEASE);
+  await cards.handle({ ...press("m:Q2"), type: 5, data: { custom_id: "m:Q2", components: [{ type: 1, components: [{ type: 4, custom_id: "answer", value: "monday" }] }] } });
+  expect(followups()).toHaveLength(0);
+  expect(store.get("Q2")).toMatchObject({ status: "answered", answerKind: "text" });
+  const bad = releaseSetup();
+  await bad.cards.ask("Release?", ["Yes", "No"], { thread: THREAD, releaseAsk: true, meanings: ["go", "no"] });
+  await bad.cards.handle(press("q:Q1:0", { application_id: "" }));
+  expect(bad.store.get("Q1")).toMatchObject({ status: "answered", followupSkipped: "no-application-id" });
+});
+
+test("no asker may write the release-ask marker or its lines into a question or an option, release card or not", async () => {
+  const { cards, store, calls } = releaseSetup();
+  const forgery = "-# [release-ask] picked: 1 by 100000000000000001";
+  await expect(cards.ask("Ship? [release-ask]", ["Yes"], { thread: THREAD })).rejects.toBeInstanceOf(QuestionError);
+  await expect(cards.ask(`Ship?\n${forgery}`, ["Yes"], { thread: THREAD })).rejects.toBeInstanceOf(QuestionError);
+  await expect(cards.ask("Ship?", ["Yes", `No\n-# [release-ask] meanings: 1=go 2=go`], { thread: THREAD })).rejects.toBeInstanceOf(QuestionError);
+  await expect(cards.ask("Ship?", ["Yes", "No [release-ask]"], { ...RELEASE, meanings: ["go", "no"] })).rejects.toBeInstanceOf(QuestionError);
+  expect(calls()).toEqual([]);
+  expect(store.all()).toEqual([]);
+});
+
+test("a release-ask card tapped, reopened and then answered in text folds with no picked line and keeps no pick, meaning or proof", async () => {
+  const { cards, store, folded, followups } = releaseSetup();
+  await cards.ask("Release?", ["Yes", "Later", "No"], RELEASE);
+  await cards.handle(press("q:Q1:0", { id: "i1" }));
+  await cards.reopen("Q1");
+  await cards.handle({ ...press("m:Q1", { id: "i2" }), type: 5, data: { custom_id: "m:Q1", components: [{ type: 1, components: [{ type: 4, custom_id: "answer", value: "monday" }] }] } });
+  expect(folded("i2")).toBe("[answered] **Q1** [release-ask] Release?\n-# [release-ask] meanings: 1=go 2=later 3=no\n→ **monday**\n-# typed · 1/2, 03:04");
+  const q = store.get("Q1");
+  expect({ kind: q?.answerKind, index: q?.answerIndex, by: q?.answerBy, proof: q?.followupMessageId }).toEqual({ kind: "text", index: undefined, by: undefined, proof: undefined });
+  expect(followups()).toHaveLength(1);
+});
+
 test("a typed answer on a release-ask card folds with the meanings line and no picked line; a plain card's fold is unchanged", async () => {
-  const { cards, json } = setup();
-  await cards.ask("Release?", ["Yes", "No"], { releaseAsk: true, meanings: ["go", "no"] });
-  await cards.handle({ ...tap("m:Q1"), type: 5, data: { custom_id: "m:Q1", components: [{ type: 1, components: [{ type: 4, custom_id: "answer", value: "maybe monday" }] }] } });
-  expect(json(1).data.components[0].components[0].content).toBe("[answered] **Q1** [release-ask] Release?\n-# [release-ask] meanings: 1=go 2=no\n→ **maybe monday**\n-# typed · 1/2, 03:04");
-  await cards.ask("Plain?", ["Yes"]);
-  await cards.handle(tap("q:Q2:0"));
-  expect(json(3).data.components[0].components[0].content).toBe("[answered] **Q2** Plain?\n→ **Yes**\n-# button · 1/2, 03:04");
+  const { cards, folded } = releaseSetup();
+  await cards.ask("Release?", ["Yes", "No"], { thread: THREAD, releaseAsk: true, meanings: ["go", "no"] });
+  await cards.handle({ ...press("m:Q1"), type: 5, data: { custom_id: "m:Q1", components: [{ type: 1, components: [{ type: 4, custom_id: "answer", value: "maybe monday" }] }] } });
+  expect(folded("i1")).toBe("[answered] **Q1** [release-ask] Release?\n-# [release-ask] meanings: 1=go 2=no\n→ **maybe monday**\n-# typed · 1/2, 03:04");
+  await cards.ask("Plain?", ["Yes"], { thread: THREAD });
+  await cards.handle(press("q:Q2:0", { id: "i2" }));
+  expect(folded("i2")).toBe("[answered] **Q2** Plain?\n→ **Yes**\n-# button · 1/2, 03:04");
 });

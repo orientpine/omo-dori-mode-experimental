@@ -23,6 +23,7 @@ const REPLY = 4;
 const ACK_UPDATE = 6;
 const UPDATE_MESSAGE = 7;
 const OPEN_MODAL = 9;
+const THREAD_TYPES = [10, 11, 12]; // announcement, public and private thread channel types
 
 // button: a pick tap; text: the write-my-own box; reply: the owner answered in a message and the lead resolved the card
 export type AnswerKind = "button" | "text" | "reply";
@@ -37,6 +38,7 @@ export const RELEASE_ASK_MARKER = "[release-ask]";
 export const RELEASE_MEANINGS = ["go", "later", "no"] as const;
 const meaningsLine = (meanings: readonly string[]): string => `-# ${RELEASE_ASK_MARKER} meanings: ${meanings.map((m, i) => `${i + 1}=${m}`).join(" ")}`;
 // the button a tap pressed and who pressed it, kept on the answer
+type Followup = Pick<Question, "followupMessageId" | "followupSkipped" | "followupError">;
 type Tap = { readonly index: number; readonly by: string };
 const tapped = (tap?: Tap): Pick<Question, "answerIndex" | "answerBy"> => (tap ? { answerIndex: tap.index, answerBy: tap.by } : {});
 const marked = (q: Question): string => (q.releaseAsk ? `${RELEASE_ASK_MARKER} ` : "");
@@ -60,6 +62,10 @@ export type Question = {
   answerKind?: AnswerKind;
   answerIndex?: number; // the tapped option's 0-based index (q:<id>:<i>) and the tapper's Discord id, set for a button answer
   answerBy?: string;
+  // a release-ask button answer's proof: the interaction follow-up posted in the thread (Discord stamps who pressed which message on it), or why none was
+  followupMessageId?: string;
+  followupSkipped?: string;
+  followupError?: string;
   answeredAt?: string;
 };
 
@@ -178,6 +184,10 @@ export class QuestionStore {
   }
 
   // a tap's answer once Discord took its fold: recorded, however long the store stays locked
+  noteFollowup(id: string, note: Followup): Promise<Question | null> {
+    return this.lockedPatiently(() => this.update(id, (x) => Object.assign(x, note)) ?? null);
+  }
+
   answerPatiently(id: string, value: string, kind: AnswerKind, at: string, tap?: Tap): Promise<Question | null> {
     return this.lockedPatiently(() => this.answered(id, value, kind, at, tap));
   }
@@ -212,6 +222,9 @@ export class QuestionStore {
       delete q.answerKind;
       delete q.answerIndex;
       delete q.answerBy;
+      delete q.followupMessageId;
+      delete q.followupSkipped;
+      delete q.followupError;
       delete q.answeredAt;
     }));
   }
@@ -316,7 +329,7 @@ const DONE_TEXT_MAX = 3000;
 // the egress gate takes a tap only when the folded answer is the pressed option's text exactly as written (round 7 of
 // #370); a typed or replied answer goes through md like the question.
 const shownOption = (q: Question, ownerId: string, w: DiscordWords): string | undefined => {
-  const i = q.answerKind === "button" ? q.options.indexOf(q.answer ?? "") : -1;
+  const i = q.answerKind === "button" ? (q.answerIndex ?? q.options.indexOf(q.answer ?? "")) : -1;
   if (i < 0) return undefined;
   const sections = (openCard(q, ownerId, w)[0] as { components: { type: number; components?: { content?: string }[] }[] }).components.filter((c) => c.type === 9);
   const content = sections[i]?.components?.[0]?.content ?? "";
@@ -345,6 +358,8 @@ export type Interaction = {
   readonly token: string;
   readonly type: number;
   readonly channel_id?: string;
+  readonly application_id?: string;
+  readonly channel?: { readonly id: string; readonly type: number };
   readonly member?: { readonly user: { readonly id: string } };
   readonly user?: { readonly id: string };
   readonly data?: { readonly custom_id?: string; readonly components?: readonly unknown[] };
@@ -435,12 +450,17 @@ export class QuestionCards {
     const arrow = clean.findIndex((o) => o.includes("\n→ **"));
     if (arrow >= 0) throw new QuestionError(`option ${arrow + 1} holds a line starting "→ **", which a folded card reads as its answer`);
     if (meta.releaseAsk) {
+      if (!meta.thread) throw new QuestionError("a release-ask card must be posted inside a thread (--thread REF or the asking lane's thread): its proof follow-up may appear only in a thread, never in the channel body");
       const bad = (meta.meanings ?? []).find((m) => !(RELEASE_MEANINGS as readonly string[]).includes(m));
       if (bad !== undefined) throw new QuestionError(`a release-ask meaning is one of ${RELEASE_MEANINGS.join(", ")}, got "${bad}"`);
       const twin = clean.findIndex((o, i) => clean.indexOf(o) !== i);
       if (twin >= 0) throw new QuestionError(`option ${twin + 1} repeats an earlier option; a release-ask card needs distinct options`);
       if ((meta.meanings ?? []).length !== clean.length) throw new QuestionError(`a release-ask card needs one meaning per option (${clean.length} options, ${(meta.meanings ?? []).length} meanings)`);
     } else if (meta.meanings?.length) throw new QuestionError("option meanings belong to a release-ask card");
+    // The marker, the meanings line and the picked line are the card's own words: an asker's text holding one could pass
+    // for a release card (or a pick) to whatever reads the card.
+    const forged = [text, ...clean].find((part) => part.includes(RELEASE_ASK_MARKER));
+    if (forged !== undefined) throw new QuestionError(`the question and its options may not contain "${RELEASE_ASK_MARKER}", which only a --release-ask card carries itself`);
     const q = this.store.create(text.trim(), clean, meta.thread || this.settings.channel, meta, this.at());
     // The question's claim from its creation until its message id is stored: a resolve or reopen meanwhile waits for the
     // posted card instead of forgetting a question whose card then goes out open (challenge of #374's plan). Should one
@@ -573,10 +593,25 @@ export class QuestionCards {
       const shown = folded ?? fresh;
       await this.respond(i, shown ? { type: UPDATE_MESSAGE, data: { components: this.card(shown) } } : { type: ACK_UPDATE });
       const answered = folded ? await this.store.answerPatiently(qid, value, kind, at, tap) : null;
-      return answered ? { kind: "answered", question: answered } : { kind: "stale", qid };
+      if (!answered) return { kind: "stale", qid };
+      return { kind: "answered", question: answered.releaseAsk && kind === "button" ? await this.proveTap(i, answered, value) : answered };
     } finally {
       release?.();
     }
+  }
+
+  // The press of a release-ask button is proved by one interaction follow-up (not a bot post): Discord stamps the presser
+  // and the pressed card on it. It goes only inside a thread; a failure or a non-thread tap is recorded, never lost.
+  private async proveTap(i: Interaction, q: Question, option: string): Promise<Question> {
+    const note = await this.followup(i, option).catch((e: unknown): Followup => ({ followupSkipped: "failed", followupError: e instanceof Error ? e.message : String(e) }));
+    return (await this.store.noteFollowup(q.id, note)) ?? q;
+  }
+
+  private async followup(i: Interaction, option: string): Promise<Followup> {
+    if (!THREAD_TYPES.includes(i.channel?.type ?? -1)) return { followupSkipped: "not-in-thread" };
+    if (!i.application_id) return { followupSkipped: "no-application-id" };
+    const sent = await this.dc.call<{ id: string }>("POST", `/webhooks/${i.application_id}/${i.token}?wait=true`, { content: escapedFit((md) => `형 답: ${md(option)}`, 2000), flags: SUPPRESS_NOTIFICATIONS, allowed_mentions: { parse: [] } });
+    return { followupMessageId: sent.id };
   }
 
   // A card inside its work thread already folded into the record there; a card in the channel leaves a

@@ -105,11 +105,13 @@ export type InboxAnswer = {
   // a release-ask card's tapped option meaning (go | later | no); absent on every other card
   readonly release_ask?: true;
   readonly meaning?: string;
+  readonly followup_message_id?: string;
+  readonly followup_skipped?: string;
 };
 
-const releaseMeaning = (q: Question): Pick<InboxAnswer, "release_ask" | "meaning"> => {
+const releaseMeaning = (q: Question): Pick<InboxAnswer, "release_ask" | "meaning" | "followup_message_id" | "followup_skipped"> => {
   const meaning = q.answerKind === "button" && q.answerIndex !== undefined ? q.meanings?.[q.answerIndex] : undefined;
-  return q.releaseAsk ? { release_ask: true, ...(meaning ? { meaning } : {}) } : {};
+  return q.releaseAsk ? { release_ask: true, ...(meaning ? { meaning } : {}), ...(q.followupMessageId ? { followup_message_id: q.followupMessageId } : {}), ...(q.followupSkipped ? { followup_skipped: q.followupSkipped } : {}) } : {};
 };
 
 export type ListenerDeps = {
