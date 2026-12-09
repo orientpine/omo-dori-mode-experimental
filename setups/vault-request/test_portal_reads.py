@@ -161,11 +161,16 @@ class PortalReads(unittest.TestCase):
                 "datasets": [{"path": ["mainframe", "form", "ds"], "rows": 2, "columns": [
                     {"id": c, "type": "STRING", "size": 32, "first": {"t": "string", "len": 8}} for c in ("PJT", "PRD", "EVL")]}],
                 "grids": [], "totals": [{"path": ["mainframe", "form", "cnt"], "rows_of": [0]}]}}
-            answers = ["0", "0", "", "PRD", "PRD", "", "EVL", "", "", "PJT", "", "ongoing", "in_progress", "", "y"]
+            answers = ["0", "0", "", "PRD", "PRD", "", "EVL", "", "", "PJT", "", "  on \t going ", "in_progress", "", "y"]
             self.assertTrue(run(nexacro, "iris", answers))
             iris = json.loads(target.read_text())["sources"]["iris"]
             self.assertEqual(iris["columns"], {"start": "PRD", "end": "PRD", "evaluation": "EVL"})
-            self.assertEqual(iris["mapping"], {"ongoing": "in_progress"})
+            self.assertEqual(iris["mapping"], {"on going": "in_progress"})
+            one = {"mode": "table", "tables": [{"rows": 2, "head": 1, "cols": 1, "columns": [{"t": "text", "len": 9, "head": 5}]}]}
+            replies = iter(["0", "", "0", "0", "", "", "y"])  # no no-results question for one column
+            self.assertTrue(V3["write_source"](one, "library", "https://example.invalid/one", target, lambda _: next(replies),
+                                               lambda _: "", shown.append, os.getgid(), base))
+            self.assertNotIn("empty", json.loads(target.read_text())["sources"]["library"])
             with self.assertRaises(ValueError):
                 run(nexacro, "iris", ["0", "0", "", "PRD", "PRD", "", "EVL", "", "", "", "", "ongoing", "approved"])
             # One bad answer drops only that source; the next one is still offered and written.

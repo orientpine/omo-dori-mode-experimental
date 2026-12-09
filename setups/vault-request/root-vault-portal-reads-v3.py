@@ -19,7 +19,7 @@ V2_NAME = "root-vault-mis-status-v2.py"
 # v2's final installer. Its PINS are the installed state this release requires.
 V2_PIN = "24c4b6f9d5ce10938dad61961c357652a5da563af9e928a6c3a11d48f54b3941"
 PINS = {
-    "portal-read.ts": "8318296bc98da3fc036912bfa8caf6b590ad24dfe0e79d9f8e31857c23038f25",
+    "portal-read.ts": "904a2437e5633edf7dc1d668cd163f9d46dd1483b5172c561afca8ec3ca3f517",
     "portal-owner-read": "651a9bc88f3527dd508fab43ea8fe8791c12f38ef031e988179449307773647d",
     "portal-request.json": "b5c3bc0abc90aff771ff35f848799803f1354682fd2cf1f3ba0f5849e5fea917",
 }
@@ -141,7 +141,8 @@ def write_source(probe, name, url, target, ask, secret, say, group, base, guild_
         skip = ask(f"header rows to skip [{t['head']}]: ").strip()
         src = {"url": url, "mode": "table", "table": i, "skip": int(skip) if skip else t["head"], "cols": t["cols"]}
         need(0 <= src["skip"] <= 20 and 1 <= t["cols"] <= 64)
-        empty = " ".join(ask("the list's no-results line exactly as shown (empty: none, an empty list is then unavailable): ").split())
+        empty = " ".join(ask("the list's no-results line exactly as shown (empty: none, an empty list is then unavailable): ").split()) \
+            if t["cols"] >= 2 else ""
         if empty:
             need(len(empty) <= 200)
             src["empty"] = empty
@@ -167,7 +168,8 @@ def write_source(probe, name, url, target, ask, secret, say, group, base, guild_
     if set(columns) & set(STATE_FIELDS):
         mapping = {}
         while True:
-            label = ask("site state label as shown (empty to finish): ").strip()
+            # Same whitespace rule as the read, which collapses runs and trims.
+            label = " ".join(ask("site state label as shown (empty to finish): ").split())
             if not label:
                 break
             state = ask(f"  maps to {'/'.join(STATES)}: ").strip()

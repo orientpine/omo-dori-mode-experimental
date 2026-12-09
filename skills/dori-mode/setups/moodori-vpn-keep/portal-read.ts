@@ -77,7 +77,8 @@ export function validSource(name: string, s: Source): boolean {
   if (!fields.length || !fields.every(f => allowed.includes(f) && col(s.columns[f]))) return false;
   if (s.key !== undefined && !col(s.key)) return false;
   if (s.owner !== undefined && (!col(s.owner.column) || !text(s.owner.value, 200))) return false;
-  if (s.empty !== undefined && (s.mode !== "table" || !text(s.empty, 200))) return false;
+  // A one-column table cannot tell its no-results line from a data row.
+  if (s.empty !== undefined && (s.mode !== "table" || s.cols! < 2 || !text(s.empty, 200))) return false;
   const states = fields.some(f => FIELDS[f] === "state");
   return !states || (!!s.mapping && Object.keys(s.mapping).length > 0
     && Object.entries(s.mapping).every(([k, v]) => text(k, 200) && STATES.includes(v)));
@@ -167,7 +168,7 @@ function readPage(s: PageSpec, q: PageQuery) {
     cell = (i, c) => d.getColumn(i, c as string);
   } else {
     const rows = Array.from(g.document.querySelectorAll("table")[s.table!]!.rows).slice(s.skip);
-    const empty = s.empty !== undefined && rows.length === 1 && rows[0]!.cells.length === 1 && s.cols! > 1
+    const empty = s.empty !== undefined && rows.length === 1 && rows[0]!.cells.length === 1
       && norm(rows[0]!.cells[0]!.textContent) === s.empty;
     if (!empty && rows.some(r => r.cells.length !== s.cols)) return null;
     n = empty ? 0 : rows.length;

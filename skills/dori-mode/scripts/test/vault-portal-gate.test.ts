@@ -11,6 +11,9 @@ test("policy validation: fields per source, same-origin query URL, list bounds",
   expect(validSource("payroll", sources["board"]!)).toBe(false);
   expect(validSource("iris", { ...sources["iris"]!, empty: "no results" })).toBe(false);
   expect(validSource("board", { ...sources["board"]!, empty: "" })).toBe(false);
+  const { empty: _, ...oneColumn } = { ...sources["board"]!, cols: 1, columns: { title: 0, date: 0 } };
+  expect(validSource("library", oneColumn)).toBe(true);
+  expect(validSource("library", { ...oneColumn, empty: "no results" })).toBe(false);
   const b = sources["board"]!;
   expect(validQuery(ask({}), b)).toBe(true);
   expect(validQuery(ask({ url: "https://elsewhere.example.invalid/board" }), b)).toBe(false);
