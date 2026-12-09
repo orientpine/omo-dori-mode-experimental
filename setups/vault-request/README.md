@@ -201,10 +201,17 @@ above) and, last, the watcher on the same tree so it reports `mentions_self`: it
 tree back on any failure. An install that does not verify rolls itself back. Before anything changes it checks the live `kakao-watch.ts`: the
 release before, this tree's, or t5q's new-room patch when this tree carries it (fork PR #616); anything else is
 refused, so a redeploy never drops a newer live patch. The watcher's log is read from its start if it was rotated
-during the restart, and any Discord token copy an earlier round left in `dori-kakao`'s reach is removed. Its
-rollback removes both drop-ins and `kakao-card-check`, restores the earlier watcher tree, and the earlier
-wrapper only if this install swapped it;
-okdori's own line is left for a later step.
+during the restart, and any Discord token copy an earlier round left in `dori-kakao`'s reach is removed. `--rooms`
+fills the rest of the allow-list (D-K1): with a root-only `kakao-rooms-defaults.json` in its stage (the rooms OkDori
+answered in, taken from OkDori's records by the lane and shipped only inside the root line's tar) it merges into the
+installed list: every installed room keeps its alias and class, hand-picked ask-only rooms stay, and only
+chats not listed yet are added (owner-self, those rooms as `standing`, the 1:1 rooms by KakaoTalk's own type
+(`DirectChat`, `OD`) as owner-ask-only). It shows what it adds and refuses a proposal that would drop or change
+an installed entry; one Y accepts it; n asks room by room. An alias is the room name romanized (가족방 -> `gajokbang`), with a
+short hash suffix on a clash, so the lead can name a room without reading the list. `--rooms-rollback` puts back
+the list from before the first `--rooms` after the last install (an install clears an older backup). The install's rollback removes both drop-ins and `kakao-card-check`,
+restores the earlier watcher tree, and the earlier wrapper only if this install swapped it; okdori's own line is
+left for a later step.
 
 ## Tests
 

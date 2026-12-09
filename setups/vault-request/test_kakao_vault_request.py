@@ -488,6 +488,189 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual((self.root / installer.WRAPPER).read_bytes(), b"old wrapper")
         self.assertEqual((self.root / installer.WATCH_SRC / "setups/discord-aoe/kakao-proof.ts").read_text(), "// old watcher\n")
 
+    def test_alias_is_the_romanized_room_name(self) -> None:
+        taken: set[str] = set()
+        self.assertEqual(installer.alias_for("가족방", "1", taken), "gajokbang")
+        self.assertEqual(installer.alias_for("밥친구2", "2", taken), "bapchingu2")
+        self.assertEqual(installer.alias_for("Team Room!", "3", taken), "team-room")
+        suffix = hashlib.sha256(b"4").hexdigest()[:4]
+        self.assertEqual(installer.alias_for("가족방", "4", {"gajokbang"}), f"gajokbang-{suffix}")
+        self.assertEqual(installer.alias_for("", "4", taken), f"room-{suffix}")
+        self.assertEqual(installer.alias_for("owner self", "4", taken), f"owner-self-{suffix}")
+
+    def rooms_stage(self, answered: list[dict], mode: int = 0o600) -> None:
+        defaults = self.stage / installer.ROOM_DEFAULTS
+        defaults.write_text(json.dumps({"answered": answered}, ensure_ascii=False))
+        defaults.chmod(mode)
+
+    def test_rooms_defaults_are_proposed_for_one_y(self) -> None:
+        self.install({"rooms": {"owner-self": {"chat": "4401", "class": "standing"}}, "confirm_authors": [], "ask_rooms": []})
+        (self.root / installer.WATCH_ROOMS).write_text(json.dumps({
+            "나와의 채팅": {"id": "4401", "type": "MemoChat"}, "밥친구2": {"id": "4403", "type": "MultiChat"},
+            "김아무개": {"id": "4406", "type": "DirectChat"}, "익명": {"id": "4407", "type": "OD"}, "새 방": {"id": "4408"},
+            "4411": {"id": "4411", "type": "MultiChat"}},  # the watcher names a room without a display name by its id
+            ensure_ascii=False))
+        self.rooms_stage([{"chat": "4403", "name": None}, {"chat": "4406", "name": None},
+                          {"chat": "4409", "name": "신민규 방"}, {"chat": "4410", "name": None}, {"chat": "4401", "name": None},
+                          {"chat": "4411", "name": "4411"}])
+        allow = installer.propose_rooms(self.root, self.ids, self.stage, lambda _p: "", self.lines.append)
+        suffix = hashlib.sha256(b"4410").hexdigest()[:4]
+        hashed = hashlib.sha256(b"4411").hexdigest()[:4]
+        self.assertEqual(allow, {"rooms": {
+            "owner-self": {"chat": "4401", "class": "standing"}, "bapchingu2": {"chat": "4403", "class": "standing"},
+            "gimamugae": {"chat": "4406", "class": "standing"}, "sinmingyu-bang": {"chat": "4409", "class": "standing"},
+            f"room-{suffix}": {"chat": "4410", "class": "standing"}, f"room-{hashed}": {"chat": "4411", "class": "standing"}},
+            "confirm_authors": [], "ask_rooms": ["4406", "4407"]})
+        text = "\n".join(self.lines)
+        self.assertIn("  adds 2 owner-ask-only rooms (1:1 by KakaoTalk's own type): 김아무개, 익명", text)
+        self.assertIn("(no name on record)", text)
+        self.assertIn("1 rooms have no type on record yet", text)
+        self.assertIn("spouse-confirm authors: none on record", text)
+        self.assertFalse(any(i in text for i in ("4401", "4403", "4406", "4407", "4409", "4410", "4411")))
+
+    def test_aliases_are_always_valid_free_and_never_the_probes(self) -> None:
+        pattern = installer.ALIAS["pattern"]
+        h = lambda chat, n: hashlib.sha256(chat.encode()).hexdigest()[:n]
+        self.assertEqual(installer.alias_for("zz-probe", "7", set()), f"room-{h('7', 4)}")
+        self.assertEqual(installer.alias_for("zz-probe 방", "7", set()), f"room-{h('7', 4)}")
+        self.assertEqual(installer.alias_for("1반", "8", set()), f"room-{h('8', 4)}")
+        self.assertEqual(installer.alias_for("2026 여행", "8", set()), f"room-{h('8', 4)}")
+        taken = {"gajokbang", f"gajokbang-{h('9', 4)}", f"gajokbang-{h('9', 5)}"}
+        self.assertEqual(installer.alias_for("가족방", "9", taken), f"gajokbang-{h('9', 6)}")
+        for name in ("zz-probe", "1반", "가족방", "", "-", "a" * 40, "owner self", "ZZ-PROBE"):
+            alias = installer.alias_for(name, "10", taken)
+            self.assertRegex(alias, f"^(?:{pattern})$")
+            self.assertTrue(alias[:1].isalpha() and not alias.startswith("zz-probe") and alias not in taken, alias)
+
+    def test_proposal_keeps_a_real_name_over_the_watchers_id_name(self) -> None:
+        self.install({"rooms": {}, "confirm_authors": [], "ask_rooms": []})
+        (self.root / installer.WATCH_ROOMS).write_text(json.dumps({"4412": {"id": "4412", "type": "MultiChat"}}))
+        self.rooms_stage([{"chat": "4412", "name": "등산 모임"}])
+        allow = installer.propose_rooms(self.root, self.ids, self.stage, lambda _p: "", self.lines.append)
+        self.assertEqual(list(allow["rooms"]), ["deungsan-moim"])
+        self.assertTrue(any("deungsan-moim" in l and "등산 모임" in l for l in self.lines), self.lines)
+
+    def test_malformed_defaults_stop_with_one_message(self) -> None:
+        self.install()
+        for text in ("{not json", json.dumps(["4403"]), json.dumps({"rooms": []}),
+                     json.dumps({"answered": [{"chat": "4403", "name": 7}]}), json.dumps({"answered": [{"chat": 4403}]})):
+            with self.subTest(text=text):
+                defaults = self.stage / installer.ROOM_DEFAULTS
+                defaults.write_text(text)
+                defaults.chmod(0o600)
+                with self.assertRaisesRegex(installer.Stop, "kakao-rooms-defaults.json is malformed"):
+                    installer.propose_rooms(self.root, self.ids, self.stage, lambda _p: "", self.lines.append)
+
+    def test_rooms_command_takes_y_n_or_no_defaults_and_checks_the_list_first(self) -> None:
+        first = {"rooms": {"owner-self": {"chat": "4401", "class": "standing"}}, "confirm_authors": [], "ask_rooms": []}
+        self.install(first)
+        (self.root / installer.WATCH_ROOMS).write_text(json.dumps({"나와의 채팅": {"id": "4401", "type": "MemoChat"},
+                                                                     "밥친구2": {"id": "4403"}}, ensure_ascii=False))
+        self.rooms_stage([{"chat": "4403", "name": None}])
+        installer.rooms_command(self.root, self.ids, self.stage, lambda _p: "", self.lines.append)
+        self.assertEqual(set(json.loads((self.root / installer.ROOMS).read_text())["rooms"]), {"owner-self", "bapchingu2"})
+        # n: room by room (here owner-self kept, nothing else, no authors).
+        answers = iter(["n", "y", "", "", ""])
+        installer.rooms_command(self.root, self.ids, self.stage, lambda _p: next(answers), self.lines.append)
+        self.assertEqual(json.loads((self.root / installer.ROOMS).read_text())["rooms"], first["rooms"])
+        (self.stage / installer.ROOM_DEFAULTS).unlink()
+        answers = iter(["y", "", "", ""])
+        installer.rooms_command(self.root, self.ids, self.stage, lambda _p: next(answers), self.lines.append)
+        self.assertEqual(self.lines[-1], "PASS allow-list replaced: 1 rooms, 0 owner-ask-only, 0 spouse-confirm authors")
+        (self.root / installer.ROOMS).unlink()
+        with self.assertRaises(installer.Stop):
+            installer.rooms_command(self.root, self.ids, self.stage, lambda _p: self.fail("asked before the check"),
+                                    self.lines.append)
+
+    def test_proposal_merges_and_keeps_every_installed_room_and_ask_room(self) -> None:
+        installed = {"rooms": {"owner-self": {"chat": "4401", "class": "standing"},
+                               "hyeongsu": {"chat": "4406", "class": "confirm"},   # answered by OkDori too
+                               "hand-picked": {"chat": "4409", "class": "standing"}},
+                     "confirm_authors": ["77"], "ask_rooms": ["4410"]}
+        self.install(installed)
+        (self.root / installer.WATCH_ROOMS).write_text(json.dumps({
+            "나와의 채팅": {"id": "4401", "type": "MemoChat"}, "형수님": {"id": "4406", "type": "DirectChat"},
+            "밥친구2": {"id": "4403", "type": "MultiChat"}, "골라 넣은 방": {"id": "4409"}, "물어볼 때만": {"id": "4410"}},
+            ensure_ascii=False))
+        self.rooms_stage([{"chat": "4406", "name": "형수님"}, {"chat": "4403", "name": None}])
+        allow = installer.propose_rooms(self.root, self.ids, self.stage, lambda _p: self.fail("asked"), self.lines.append)
+        self.assertEqual({a: r for a, r in allow["rooms"].items() if a in installed["rooms"]}, installed["rooms"])
+        self.assertEqual(set(allow["rooms"]) - set(installed["rooms"]), {"bapchingu2"})
+        self.assertEqual((allow["ask_rooms"][:1], allow["confirm_authors"]), (["4410"], ["77"]))
+        self.assertIn("4406", allow["ask_rooms"])  # a 1:1 room may be both listed and read only on ask
+        text = "\n".join(self.lines)
+        self.assertIn("keeps the 3 installed rooms and 1 ask-only rooms unchanged; dropped or changed: none", text)
+        self.assertIn("  adds 1 rooms:", text)
+        self.assertNotIn("+ hyeongsu", text)
+
+    def test_a_proposal_that_drops_or_changes_an_installed_room_is_refused(self) -> None:
+        installed = {"owner-self": {"chat": "4401", "class": "standing"}, "hyeongsu": {"chat": "4406", "class": "confirm"}}
+        self.assertEqual(installer.rooms_changed(installed, ["4410"], {**installed, "bap": {"chat": "4403", "class": "standing"}},
+                                                 ["4410", "4406"]), [])
+        self.assertEqual(installer.rooms_changed(installed, ["4410"], {"owner-self": installed["owner-self"],
+                                                                       "hyeongsu": {"chat": "4406", "class": "standing"}}, []),
+                         ["hyeongsu changed", "ask-only 1 dropped"])
+        self.assertEqual(installer.rooms_changed(installed, [], {"owner-self": installed["owner-self"]}, []), ["hyeongsu dropped"])
+        self.install({"rooms": installed, "confirm_authors": [], "ask_rooms": []})
+        (self.root / installer.WATCH_ROOMS).write_text(json.dumps({"나와의 채팅": {"id": "4401", "type": "MemoChat"}},
+                                                                  ensure_ascii=False))
+        self.rooms_stage([])
+        with unittest.mock.patch.object(installer, "rooms_changed", lambda *_a: ["hyeongsu changed"]), \
+                self.assertRaisesRegex(installer.Stop, r"would drop or change installed entries \(hyeongsu changed\)"):
+            installer.rooms_command(self.root, self.ids, self.stage, lambda _p: self.fail("asked"), self.lines.append)
+        self.assertEqual(json.loads((self.root / installer.ROOMS).read_text())["rooms"], installed)
+
+    def test_no_owner_self_is_said_and_picked(self) -> None:
+        self.install({"rooms": {}, "confirm_authors": [], "ask_rooms": []})
+        (self.root / installer.WATCH_ROOMS).write_text(json.dumps({"가족방": {"id": "4402"}, "밥친구2": {"id": "4403"}},
+                                                                  ensure_ascii=False))
+        self.rooms_stage([])
+        prompts: list[str] = []
+        allow = installer.propose_rooms(self.root, self.ids, self.stage, lambda p: prompts.append(p) or "1", self.lines.append)
+        self.assertEqual(allow["rooms"]["owner-self"], {"chat": "4402", "class": "standing"})
+        self.assertIn("owner-self: no single self chat (나와의 채팅) found", "\n".join(self.lines))
+        self.assertEqual(len(prompts), 1)
+        self.lines.clear()
+        allow = installer.propose_rooms(self.root, self.ids, self.stage, lambda _p: "", self.lines.append)
+        self.assertNotIn("owner-self", allow["rooms"])
+        self.assertIn("owner-self: none, so --test-send has no target", "\n".join(self.lines))
+
+    def test_install_clears_a_stale_rooms_backup_so_rooms_rollback_restores_the_installed_list(self) -> None:
+        (self.root / installer.ROOMS_BACKUP).write_text('{"rooms": {"old": {"chat": "1", "class": "standing"}}}\n')
+        installed = {"rooms": {"owner-self": {"chat": "4401", "class": "standing"}}, "confirm_authors": [], "ask_rooms": []}
+        self.install(installed)
+        self.assertFalse((self.root / installer.ROOMS_BACKUP).exists())
+        installer.write_rooms(self.root, self.ids, {"rooms": {}, "confirm_authors": [], "ask_rooms": []})
+        installer.rooms_rollback(self.root, self.ids, self.lines.append)
+        self.assertEqual(json.loads((self.root / installer.ROOMS).read_text()), installed)
+
+    def test_full_rollback_removes_the_rooms_backup(self) -> None:
+        self.install()
+        installer.write_rooms(self.root, self.ids, {"rooms": {}, "confirm_authors": [], "ask_rooms": ["4406"]})
+        self.assertTrue((self.root / installer.ROOMS_BACKUP).exists())
+        installer.rollback(self.root, self.ids, self.stage, self.run_fake, self.lines.append)
+        self.assertFalse((self.root / installer.ROOMS_BACKUP).exists())
+        self.assertIn(f"PASS /{installer.ROOMS_BACKUP} removed", self.lines)
+
+    def test_rooms_defaults_must_be_root_only(self) -> None:
+        self.install()
+        self.rooms_stage([{"chat": "4403", "name": None}], mode=0o644)
+        with self.assertRaisesRegex(installer.Stop, "not root-only"):
+            installer.propose_rooms(self.root, self.ids, self.stage, lambda _p: "", self.lines.append)
+
+    def test_rooms_change_keeps_the_first_list_and_rollback_restores_it(self) -> None:
+        first = {"rooms": {"owner-self": {"chat": "4401", "class": "standing"}}, "confirm_authors": [], "ask_rooms": []}
+        self.install(first)
+        for chat in ("4403", "4404"):
+            installer.write_rooms(self.root, self.ids, {**first, "rooms": {**first["rooms"], "x": {"chat": chat, "class": "standing"}}})
+        self.assertEqual(json.loads((self.root / installer.ROOMS).read_text())["rooms"]["x"]["chat"], "4404")
+        self.assertEqual(oct((self.root / installer.ROOMS_BACKUP).stat().st_mode & 0o777), "0o640")
+        installer.rooms_rollback(self.root, self.ids, self.lines.append)
+        self.assertEqual(json.loads((self.root / installer.ROOMS).read_text()), first)
+        self.assertFalse((self.root / installer.ROOMS_BACKUP).exists())
+        installer.rooms_rollback(self.root, self.ids, self.lines.append)
+        self.assertEqual(self.lines[-1], "PASS allow-list: no --rooms change to undo")
+
     def test_test_send_spends_the_owner_basis_once(self) -> None:
         self.vault_env()
         vault_ledger = self.root / "var/lib/dori-vault/keys/card/ledger"
