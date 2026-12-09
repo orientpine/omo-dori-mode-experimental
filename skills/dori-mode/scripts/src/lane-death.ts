@@ -32,7 +32,8 @@ import type { Runner } from "./run.ts";
 const CONFIRM_MS = 25_000;
 const JOURNAL_BACK_MS = 30 * 60_000;
 
-// first check that found each pane not live, for the second check (in memory: a restart of the watch only delays it a tick)
+// first check that found each pane not live, for the second check (in memory: a restart of the watch only delays it a tick);
+// keyed by state dir and pane, so two watches (or two tests) on one pane name never read each other's first check
 const notLive = new Map<string, number>();
 
 // the journal line that says the lane's aoe-session scope (aoe-session-<first 8 of the aoe id>...) met the OOM killer
@@ -79,7 +80,7 @@ const readMark = (file: string): SuspendMark | undefined => {
   }
 };
 
-// first check that found each pane's agent held, and which agent, for the second one (in memory, like notLive)
+// first check that found each pane's agent held, and which agent, for the second one (in memory and keyed like notLive)
 const seenHeld = new Map<string, { readonly pid: number; readonly since: number }>();
 
 export const laneSuspendTick = async (deps: FlowDeps, io: SuspendIO = suspendIO(deps), alive: (pid: number) => boolean = pidAlive): Promise<string[]> => {
@@ -89,21 +90,22 @@ export const laneSuspendTick = async (deps: FlowDeps, io: SuspendIO = suspendIO(
   const lanes = (await deps.registry.open()).filter((l) => l.pane && l.pane !== lead && !ignorePanes.includes(l.pane) && statusOf(l) !== "paused");
   const targets = [...(lead ? [{ who: "lead" as const, key: "lead", pane: lead }] : []), ...lanes.map((l) => ({ who: "lane" as const, key: l.key, pane: l.pane as string }))];
   for (const t of targets) {
+    const held = `${stateDir}\0${t.pane}`;
     const off = (): boolean => frozenPanes(stateDir).includes(t.pane) || handoverRunning(stateDir, t.who, t.key, alive);
     if (off()) {
-      seenHeld.delete(t.pane);
+      seenHeld.delete(held);
       continue;
     }
     const pid = await io.agentOf(t.pane).catch(() => undefined);
     if (!pid || !io.stat(pid)) {
-      seenHeld.delete(t.pane);
+      seenHeld.delete(held);
       continue;
     }
     const file = markFile(stateDir, t.pane);
     const hold = holdOf(io.stat, pid);
     const marked = readMark(file);
     if (!hold) {
-      seenHeld.delete(t.pane);
+      seenHeld.delete(held);
       if (marked) {
         rmSync(file, { force: true });
         out.push(`LANE_RUNNING_AGAIN ${t.key} ${t.pane}`);
@@ -115,13 +117,13 @@ export const laneSuspendTick = async (deps: FlowDeps, io: SuspendIO = suspendIO(
       continue;
     }
     // another agent in the pane since the first check starts its own confirmation
-    const first = seenHeld.get(t.pane);
+    const first = seenHeld.get(held);
     if (first?.pid !== pid) {
-      seenHeld.set(t.pane, { pid, since: now });
+      seenHeld.set(held, { pid, since: now });
       continue;
     }
     if (now - first.since < CONFIRM_MS) continue;
-    seenHeld.delete(t.pane);
+    seenHeld.delete(held);
     const s = io.stat(pid);
     mkdirSync(join(stateDir, "suspended"), { recursive: true });
     const at = new Date(now).toISOString();
@@ -139,9 +141,10 @@ export const laneDeathTick = async (deps: FlowDeps): Promise<string[]> => {
   for (const lane of await deps.registry.open()) {
     const pane = lane.pane;
     if (!pane || skip.has(pane) || statusOf(lane) === "paused") continue;
+    const seen = `${deps.config.stateDir}\0${pane}`;
     const life = await paneLife(deps.run, pane);
     if (life.live) {
-      notLive.delete(pane);
+      notLive.delete(seen);
       if (lane.died) await deps.registry.patch(lane.key, { died: undefined });
       continue;
     }
@@ -151,9 +154,9 @@ export const laneDeathTick = async (deps: FlowDeps): Promise<string[]> => {
     const marked = lane.died?.pane === pane ? lane.died : undefined;
     const revivable = life.how === "gone" && isHerdrPane(pane) && !!lane.session && !frozenPanes(deps.config.stateDir).includes(pane) && !handoverRunning(deps.config.stateDir, "lane", lane.key, pidAlive);
     if (marked && !(revivable && !marked.reviveTried)) continue;
-    const first = notLive.get(pane);
+    const first = notLive.get(seen);
     if (first === undefined) {
-      notLive.set(pane, now);
+      notLive.set(seen, now);
       continue;
     }
     if (now - first < CONFIRM_MS) continue;
@@ -169,7 +172,7 @@ export const laneDeathTick = async (deps: FlowDeps): Promise<string[]> => {
     if (revivable) {
       const revived = await reviveGoneLane(deps, lane, "", true);
       if (revived.startsWith("REVIVE_OK ")) {
-        notLive.delete(pane);
+        notLive.delete(seen);
         const fresh = /^REVIVE_OK \S+ (\S+)/.exec(revived)?.[1] ?? "";
         out.push(`LANE_REVIVED ${revived.slice("REVIVE_OK ".length)}`);
         const told = lead ? await submitToPane(deps.run, deps.clock, deps.config, lead, laneRevivedText(lane.key, fresh)) : { status: "NOT_SUBMITTED", reason: "no leadPane" };

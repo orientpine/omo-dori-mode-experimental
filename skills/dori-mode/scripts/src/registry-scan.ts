@@ -6,7 +6,8 @@ type Loader = (raw: Lane) => Lane;
 
 const files = (dir: string): string[] => {
   try {
-    return readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => join(dir, f));
+    // sorted: a directory listing's order is the filesystem's (it differed between CI runners), lanes come in key order
+    return readdirSync(dir).filter((f) => f.endsWith(".json")).sort().map((f) => join(dir, f));
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw e;
