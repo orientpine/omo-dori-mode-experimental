@@ -2,6 +2,7 @@ import { accessSync, constants, existsSync, readdirSync, readFileSync, realpathS
 import { basename, dirname, join } from "node:path";
 
 import { closeHerdrSession, herdrAgentPid, herdrLife, herdrRead, herdrSessions, herdrShellPid, isHerdrPane, openHerdrSession, procEnv } from "./herdr.ts";
+import { withoutModel } from "./model-ref.ts";
 import type { Pane } from "./panes.ts";
 import { type Clock, type Runner, runtimesOf } from "./run.ts";
 import { questionOpen, turnRunning } from "./submit.ts";
@@ -246,13 +247,12 @@ export const agentPath = (tool: string): string => {
   return withPi(node, tool);
 };
 
-// The command a handover's new herdr session runs: the configured agentCommand with its own options kept (a --session-dir
-// included), the lane prompt left out (it is typed once the agent shows its prompt), a new --session-id after the
-// program, and the handover's --model and --thinking.
-export const herdrAgentArgv = (template: readonly string[], model: string, thinking?: string, session: string = crypto.randomUUID()): string[] => {
+// The command a handover's new herdr session runs: the configured agentCommand with its own options kept (a --session-dir included), the lane prompt left out
+// (typed once the agent shows its prompt), a new --session-id after the program, and the handover's --model and --thinking; no model: neither, and no {model} pair.
+export const herdrAgentArgv = (template: readonly string[], model?: string, thinking?: string, session: string = crypto.randomUUID()): string[] => {
   const [program = "omo", ...rest] = template.filter((a) => !a.includes("{prompt}"));
-  // the handover's --model and --thinking replace the template's; a template with a session selector is refused before
-  // this (handover.ts, lane-handover.ts)
+  if (!model) return [program, "--session-id", session, ...withoutModel(rest)];
+  // the handover's --model and --thinking replace the template's; a template with a session selector is refused before this (handover.ts, lane-handover.ts)
   const kept: string[] = [];
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i] ?? "";
@@ -262,7 +262,7 @@ export const herdrAgentArgv = (template: readonly string[], model: string, think
   return [program, "--session-id", session, ...kept, "--model", model, ...(thinking ? ["--thinking", thinking] : [])];
 };
 
-export const openAoeSession = async (run: Runner, clock: Clock, opts: { readonly title: string; readonly cwd: string; readonly tool: string; readonly model: string; readonly thinking?: string; readonly env?: Readonly<Record<string, string | undefined>>; readonly backend?: "aoe" | "herdr"; readonly workspace?: string; readonly agentCommand?: readonly string[] }): Promise<string> => {
+export const openAoeSession = async (run: Runner, clock: Clock, opts: { readonly title: string; readonly cwd: string; readonly tool: string; readonly model?: string | undefined; readonly thinking?: string; readonly env?: Readonly<Record<string, string | undefined>>; readonly backend?: "aoe" | "herdr"; readonly workspace?: string; readonly agentCommand?: readonly string[] }): Promise<string> => {
   const env = opts.env && Object.keys(opts.env).length ? opts.env : undefined;
   const callerPath = process.env["PATH"] ?? "";
   const path = agentPath(opts.tool);
@@ -277,7 +277,7 @@ export const openAoeSession = async (run: Runner, clock: Clock, opts: { readonly
   }
   if (env) await forwardEnv(run, Object.keys(env));
   const addEnv = path === callerPath ? env : { ...env, PATH: path };
-  const added = await run(["aoe", "add", opts.cwd, "-t", opts.title, "--tool", opts.tool, "-l", "--extra-args", `--model ${opts.model}${opts.thinking ? ` --thinking ${opts.thinking}` : ""}`], addEnv ? { env: addEnv } : undefined);
+  const added = await run(["aoe", "add", opts.cwd, "-t", opts.title, "--tool", opts.tool, "-l", ...(opts.model ? ["--extra-args", `--model ${opts.model}${opts.thinking ? ` --thinking ${opts.thinking}` : ""}`] : [])], addEnv ? { env: addEnv } : undefined);
   if (added.code !== 0) throw new AoeError(`aoe add failed: ${added.err || added.out}`);
   for (let i = 0; i < 30; i++) {
     const s = (await aoeSessions(run)).find((x) => x.title === opts.title && x.path === opts.cwd);

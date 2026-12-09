@@ -1,10 +1,12 @@
 import type { DoriConfig } from "./config.ts";
-import { herdrLeadSession, readHerdrSessions } from "./herdr-sessions.ts";
+import { argvSessionLog, herdrLeadSession, readHerdrSessions, sessionModel } from "./herdr-sessions.ts";
 import { splitModel } from "./model-ref.ts";
 import type { Lane } from "./registry.ts";
 import type { Runner } from "./run.ts";
 
-// A lane launched without --model starts on the lead’s current model.
+// A lane's agent starts with --model / --thinking only for a model chosen on purpose (dori launch --model, a configured
+// defaultModel). Else none: omo's own settings (~/.omo/agent/settings.json) pick them (owner 2026-12-09, #zzangdori
+// 1580239607159722076: "Omo 기본 설정 파일 대로 모든 모델 설정 따라").
 
 // The model and thinking the lead runs now ("<provider>/<model>:<level>"), as dori lead and dori watch's lead check last
 // read it from its session (herdr-sessions.json); undefined while none is recorded (an aoe lead, a lead not read yet) or
@@ -14,11 +16,18 @@ export const leadModel = (config: Pick<DoriConfig, "stateDir" | "leadPane">): st
   return rec?.modelFrom === "argv" ? undefined : rec?.model || undefined;
 };
 
-// The model a lane's new session starts with: the one chosen now, else the lead's of now (lead: true) unless the lane's own
-// was chosen, else the lane's own.
-export const laneModel = (config: Pick<DoriConfig, "stateDir" | "leadPane" | "defaultModel">, lane: Pick<Lane, "model" | "modelPinned">, chosen?: string): { readonly model: string; readonly lead: boolean } => {
-  const lead = !chosen && !lane.modelPinned ? leadModel(config) : undefined;
-  return { model: chosen || lead || lane.model || config.defaultModel, lead: !!lead };
+// The model a lane's new session is told to start with: the one chosen now, else the lane's own when it was chosen
+// (modelPinned; a record from before the marker counts as not chosen), else a configured defaultModel; undefined when none
+// was chosen, so the agent starts with no --model and no --thinking.
+export const laneModel = (config: Pick<DoriConfig, "defaultModel">, lane: Pick<Lane, "model" | "modelPinned">, chosen?: string): string | undefined =>
+  chosen || (lane.modelPinned ? lane.model : undefined) || config.defaultModel || undefined;
+
+// The model a lane runs on now, for what needs its family (the merge gate's reviewer of another family): the one it was
+// told, else the last its session log shows (omo's pick), else a configured defaultModel, else the lead's (same omo
+// settings); undefined when nothing tells.
+export const runningModel = (config: Pick<DoriConfig, "agentCommand" | "sessionsDir" | "defaultCwd" | "defaultModel" | "stateDir" | "leadPane">, lane?: Pick<Lane, "model" | "session" | "cwd"> | null): string | undefined => {
+  const log = lane?.session ? argvSessionLog(config.agentCommand, config.sessionsDir, lane.cwd ?? config.defaultCwd, lane.session) : undefined;
+  return lane?.model || (log ? sessionModel(log) : undefined) || config.defaultModel || leadModel(config);
 };
 
 // An omo agent's argv with a model's level as its own --thinking, (aoe.ts herdrAgentArgv: omo
@@ -41,13 +50,12 @@ export const withThinking = (argv: readonly string[], model: string): string[] =
   return out;
 };
 
-// The model a lane started with no --model runs on, chosen once for both the backlog's quota check and the launch: the
-// lead's of now. On herdr the lead's session is read again first (dori lead's read: its log, so a /model since the last
-// record counts), and the record decides; undefined when neither tells: the launch stops rather than guess defaultModel. A
-// read that fails leaves the record as it was, and only with no model in it does its error stop the launch. aoe records no
-// lead model, so it keeps defaultModel.
-export const resolveLeadModel = async (run: Runner, config: Pick<DoriConfig, "backend" | "stateDir" | "sessionsDir" | "leadPane" | "defaultModel">): Promise<string | undefined> => {
-  if (config.backend !== "herdr") return leadModel(config) ?? config.defaultModel;
+// The lead's model of now, for the backlog's quota check when no defaultModel is configured: a lane then runs on omo's own
+// pick, the same settings the lead runs on. On herdr the lead's session is read again first (dori lead's read: its log, so
+// a /model since the last record counts), and the record decides; undefined when neither tells. A read that fails leaves
+// the record as it was, and only with no model in it does its error count. aoe records no lead model.
+export const resolveLeadModel = async (run: Runner, config: Pick<DoriConfig, "backend" | "stateDir" | "sessionsDir" | "leadPane">): Promise<string | undefined> => {
+  if (config.backend !== "herdr") return leadModel(config);
   if (!config.leadPane) return undefined;
   const failed = await herdrLeadSession(run, config, config.leadPane, true).then(() => undefined, (e: unknown) => e);
   const model = leadModel(config);

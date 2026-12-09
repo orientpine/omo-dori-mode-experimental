@@ -56,7 +56,7 @@ test("a launch opens an aoe session, waits for the prompt and types the lane pro
   const brief = join(state.dir, "brief.md");
   await Bun.write(brief, "# brief\n[목표] smoke lane을 `끝까지` 한다.\n");
   const r = await launchLane(at(T0), { noThread: "test lane", key: "smoke", title: "smoke", brief, done: "file /tmp/ok", cwd: "/tmp/w", goal: "형 원문" });
-  expect(world.calls).toContainEqual(["aoe", "add", "/tmp/w", "-t", "smoke", "--tool", "omo", "-l", "--extra-args", "--model anthropic/claude-opus-5-5"]);
+  expect(world.calls).toContainEqual(["aoe", "add", "/tmp/w", "-t", "smoke", "--tool", "omo", "-l"]); // no model chosen: no --extra-args, omo's settings pick
   const pane = `aoe_smoke_${NEW_AOE_ID.slice(0, 8)}`;
   expect(r.lane.pane).toBe(pane);
   expect(r.startup).toBe(`STARTUP_OK smoke ${pane}`);

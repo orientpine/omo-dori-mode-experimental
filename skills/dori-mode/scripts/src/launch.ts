@@ -17,7 +17,7 @@ import { STARTUP_CHECK_MS, startupRechecks } from "./pending-goal.ts";
 import { briefAnchor } from "./launch-footer.ts";
 import { reopenLaneThread } from "./launch-state.ts";
 import { renderBrief } from "./launch-render.ts";
-import { resolveLeadModel } from "./lane-model.ts";
+import { laneModel } from "./lane-model.ts";
 import { HcStartupError } from "./hc-pane.ts";
 import { HerdrStartupError } from "./herdr.ts";
 
@@ -31,12 +31,8 @@ export const launchLane = async (deps: FlowDeps, input: LaunchInput, warn: (line
     if (e instanceof ThreadMissingError) watchLog(deps.config.watchLog, deps.clock, { source: "launch", line: e.message });
     throw e;
   }
-  // no --model: the lead's model as the backlog's quota check chose it, else resolved now; never a default-model lane on herdr
-  const leadPane = deps.config.leadPane || "<unset>";
-  const model = input.model ?? input.leadModel ?? await resolveLeadModel(deps.run, deps.config).catch((e: unknown) => {
-    throw new LaunchError(`LAUNCH_LEAD_MODEL_MISSING ${leadPane}: could not read the current lead session model (${e instanceof Error ? e.message : String(e)}); defaultModel is not used`);
-  });
-  if (!model) throw new LaunchError(`LAUNCH_LEAD_MODEL_MISSING ${leadPane}: no model in the current lead session transcript or herdr-sessions record; defaultModel is not used, so pass --model or restore the lead record`);
+  // --model, else a configured defaultModel, else none: the agent starts with no --model / --thinking and omo's settings pick
+  const model = laneModel(deps.config, {}, input.model);
   const cwd = input.cwd ?? deps.config.defaultCwd;
   const weak = await doneWeakWarning(input, cwd);
   if (weak) {
@@ -91,7 +87,7 @@ export const launchLane = async (deps: FlowDeps, input: LaunchInput, warn: (line
     }
     throw e instanceof LaunchFailed && openedThread ? new LaunchFailed(e.message, openedThread) : e;
   });
-  const lane: Lane = { ...draft, model, reportProtocol: "jsonl-v1", pane: opened.pane, ...(opened.tab ? { tab: opened.tab } : {}), ...(opened.session ? { session: opened.session, sessionVia: "launch" } : {}) };
+  const lane: Lane = { ...draft, ...(model ? { model } : {}), reportProtocol: "jsonl-v1", pane: opened.pane, ...(opened.tab ? { tab: opened.tab } : {}), ...(opened.session ? { session: opened.session, sessionVia: "launch" } : {}) };
   // merged onto the record as it is now, under the lane's lock: what a sweep wrote while the agent started is kept
   await writeOnFresh(deps, lane);
   if (!registered) new Reports(deps.config.stateDir).append({ type: "activity", key: lane.key, at: new Date(deps.clock.now()).toISOString(), state: "running", text: `lane launched in ${lane.pane ?? "unknown"}` });

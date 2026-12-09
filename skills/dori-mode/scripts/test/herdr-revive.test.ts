@@ -22,7 +22,7 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-const omo = (patch = {}) => depsFor(world, fakeClock(0), dir, { backend: "herdr", ...patch });
+const omo = (patch = {}) => depsFor(world, fakeClock(0), dir, { backend: "herdr", defaultModel: "q/configured", ...patch }); // a configured model: a revive starts the one the session ran last
 
 // where a lead's session log is looked for from its arguments: where they keep their word boundaries (Linux /proc, a
 // Windows command line); macOS reads only the exactly known logs
@@ -30,7 +30,7 @@ const readsLogs = process.platform === "linux" || process.platform === "win32";
 
 
 test("a herdr lead whose agent is gone is named stopped with the session recorded for its pane, and revived in that session", async () => {
-  const deps = omo({ leadPane: "w1:p1" });
+  const deps = omo({ leadPane: "w1:p1", defaultModel: undefined }); // none configured: the recorded model alone is not put back
   recordHerdrSession(dir, "w1:p1", { session: "11111111-2222-4333-8444-555555555555", cwd: dir, model: "m/x", at: new Date(0).toISOString() });
   world.herdrDead = ["w1:p1"];
   world.panes = [{ pane_id: "w1:p1", workspace_id: "w1", cwd: dir }];
@@ -43,8 +43,8 @@ test("a herdr lead whose agent is gone is named stopped with the session recorde
   // absolute home selectors and the checked PATH go before the recorded session and model
   if (process.platform === "win32") {
     expect(ran[4]).toStartWith("Clear-Host; $PSNativeCommandArgumentPassing = 'Standard'; Set-Item -LiteralPath ('Env:' + ");
-    expect(winData(ran[4] ?? "")).toEqual(["DORI_CONFIG", configPath(), "DORI_STATE_DIR", dir, "DORI_ENV_FILE", envFilePath(), "PATH", expect.any(String), "omo", "--session-id", "11111111-2222-4333-8444-555555555555", "--model", "m/x"]);
-  } else expect(ran[4]).toMatch(/^clear 2>\/dev\/null \|\| printf '\\033\[H\\033\[2J\\033\[3J'; env DORI_CONFIG=\S+ DORI_STATE_DIR=\S+ DORI_ENV_FILE=\S+ PATH=\S+ omo --session-id 11111111-2222-4333-8444-555555555555 --model m\/x$/);
+    expect(winData(ran[4] ?? "")).toEqual(["DORI_CONFIG", configPath(), "DORI_STATE_DIR", dir, "DORI_ENV_FILE", envFilePath(), "PATH", expect.any(String), "omo", "--session-id", "11111111-2222-4333-8444-555555555555"]);
+  } else expect(ran[4]).toMatch(/^clear 2>\/dev\/null \|\| printf '\\033\[H\\033\[2J\\033\[3J'; env DORI_CONFIG=\S+ DORI_STATE_DIR=\S+ DORI_ENV_FILE=\S+ PATH=\S+ omo --session-id 11111111-2222-4333-8444-555555555555$/);
   expect(typed).toEqual(["[DORI] back"]);
   expect(await reviveHerdr(deps.run, deps.clock, deps.config, "w1:p9", "", async () => true)).toStartWith("REVIVE_FAIL w1:p9: no omo session recorded");
   expect(readHerdrSessions(dir)["w1:p1"]?.model).toBe("m/x");

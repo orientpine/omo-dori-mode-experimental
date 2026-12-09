@@ -39,7 +39,7 @@ Needs: bun 1.3+, herdr, git, and the GitHub CLI (`gh`) for `merged`/`closed` sig
 | `workspaces` | all | `sync`, `dead-panes` |
 | `ignorePanes`, `leadPane` | none | panes the sweeps skip; `leadPane` is also where lanes report |
 | `defaultCwd` | home | where lanes start, and the repo whose worktrees they own |
-| `agentCommand`, `defaultModel`, `launchKeywords` | `omo --model {model} {prompt}` | `launch` |
+| `agentCommand`, `defaultModel`, `launchKeywords` | `omo {prompt}`; no `defaultModel` | `launch`, `revive`: `--model` / `--thinking` go on the agent's command line only for a model chosen on purpose (`launch --model`, or a set `defaultModel`); else none, and omo's own settings (`~/.omo/agent/settings.json`) pick. A template's `--model {model}` pair is dropped when no model is chosen |
 | `startupWaitSeconds` | 180 | `launch`: how long after the lane prompt it waits for an agent slow to come up (its `❯` prompt, then a transcript in its session) before `STARTUP_UNCONFIRMED`; raise it on a slow host. A value that is not a nonnegative number uses the default |
 | `launchEnv` | `{}` (none) | variables every lane session starts with (backend `aoe`), e.g. `{"CUDA_VISIBLE_DEVICES": ""}` on a node that trains on its GPU, so a lane and every process it starts (tests, eval kernels, subagents) see no GPU; `launch` and `self-restart.sh` (via `launch-env`) apply it, a `--use-gpu` lane and the lead start without it. Values are strings; empty means nothing changes |
 | `sessionsDir` | `~/.omo/agent/sessions` | session-id lookup |
