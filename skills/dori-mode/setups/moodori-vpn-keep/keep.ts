@@ -489,6 +489,12 @@ export async function keepRun(path: string, r: KeepRunOptions): Promise<number> 
 }
 
 if (import.meta.main) {
+  // In particular, an operator asking for --status must never enter keepTick.
+  const flags = process.argv.slice(2);
+  if (flags.length && !(flags.length === 1 && flags[0] === "--once")) {
+    console.error("usage: keep.ts [--once] (both modes can reconnect)");
+    process.exit(2);
+  }
   await loadEnvFile(envFilePath());
   process.exit(await keepRun(configPath(process.env), {
     once: process.argv.includes("--once"),

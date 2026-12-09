@@ -6,6 +6,17 @@ import { credsFrom, inWindow, keepConfig, keepRun, keepTick, loginFlow, realDeps
 
 const KEEP = join(import.meta.dir, "../../setups/moodori-vpn-keep/keep.ts");
 
+test("unsupported status and mixed flags are rejected before loading the keeper configuration", () => {
+  for (const flags of [["--status"], ["--dry-run"], ["--once", "--status"]]) {
+    const p = Bun.spawnSync([process.execPath, KEEP, ...flags], {
+      env: { ...process.env, DORI_VPN_KEEP_CONFIG: "/dev/null", DORI_ENV_FILE: "/dev/null" },
+    });
+    expect(p.exitCode).toBe(2);
+    expect(p.stderr.toString()).toContain("usage: keep.ts");
+    expect(p.stdout.toString()).toBe("");
+  }
+});
+
 const BASE = { enabled: true, pcSsh: "user@pc.example", vpnUrl: "https://vpn.example.com/", credsCommand: ["printf", "id\\npw\\n"], motpFile: "~/motp.json" };
 const options = (over: Record<string, unknown> = {}): KeepOptions => {
   const c = keepConfig({ ...BASE, ...over }, "/home/x", {});
