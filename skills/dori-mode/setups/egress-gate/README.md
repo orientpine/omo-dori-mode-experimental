@@ -203,6 +203,12 @@ option text come from Discord's *unedited* original card snapshot; a modal, edit
 no new basis. A first decision is fsynced before returning; dispatch replay cannot replace it. Receipt freshness
 is independent of the callback deadline. The historical wake route is retired; `pick_clients` grants no access.
 
+For a single-identity deployment set `owner_proof.bot_id` (string) to the bot's public ID, e.g.
+`1555209184281100320` for ZzangDori. READY must match the pin; REST card-author verification and approval
+calls use the same `owner_proof.token_file` and pinned `/users/@me` identity. This setting does not move or
+protect a credential. A token available to another process under a lane UID is **not** gate-exclusive.
+Drain old-bot pending approvals before switching: the new identity cannot edit the old bot's messages.
+
 When the message is cited, the gate still checks the card author, guild and posting age with its own credential.
 REST readback of folded bot text alone **cannot** identify the owner and selected button. `GATE_GATEWAY_READY`
 is not evidence a click arrived: look for `GATE_PICK recorded` and a private receipt at the exact coordinates.

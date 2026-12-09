@@ -1537,11 +1537,17 @@ class Gate:
             return None
         return receipts[-1]
 
+    def bot_matches(self, identity) -> bool:
+        settings = self.config["owner_proof"]
+        return "bot_id" not in settings or (isinstance(identity, str) and identity == settings["bot_id"])
+
     async def gate_bot(self, authorization: str) -> str:
         key = ("me", hashlib.sha256(authorization.encode()).hexdigest())
         me = self.cached(key)
         if me is None:
             me = self.remember(key, str((await self.discord_json("/users/@me", authorization))["id"]))
+        if not self.bot_matches(me):
+            raise Refused("discord-bot-identity-mismatch")
         return me
 
     def card_answers_on(self) -> bool:
@@ -1735,9 +1741,12 @@ class Gate:
                 elif op == 0 and kind == "READY":
                     ready = event["d"]
                     app = (ready.get("application") or {}).get("id")
+                    if not self.bot_matches(app):
+                        print("GATE_GATEWAY_APP_MISMATCH", file=sys.stderr, flush=True)
+                        raise ValueError("configured gateway identity mismatch")
                     if not isinstance(app, str) or app != (ready.get("user") or {}).get("id") or not app.isdecimal():
                         print("GATE_GATEWAY_APP_MISMATCH", file=sys.stderr, flush=True)
-                        if self.config["owner_proof"].get("intake_picks") is True:
+                        if self.config["owner_proof"].get("intake_picks") is True or "bot_id" in self.config["owner_proof"]:
                             raise ValueError("gateway identity mismatch")
                         session_app = ""
                     else:
@@ -2785,6 +2794,8 @@ class Gate:
 
     async def bot_call(self, method, path, data=None):
         authorization = "Bot " + Path(self.config["owner_proof"]["token_file"]).read_text().strip()
+        if "bot_id" in self.config["owner_proof"]:
+            await self.gate_bot(authorization)  # verify this credential before any approval call, even before READY
         url = self.config.get("discord_api_base", "https://discord.com/api/v10") + path
         return await self.fetch(method, url, {"Authorization": authorization, "Content-Type": "application/json"},
                                 json_bytes(data) if data is not None else b"")

@@ -300,7 +300,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 if route.startswith("/interactions/"):
                     status = self.callback_status
                 elif route == "/users/@me" and method == "GET":
-                    data = {"id": "7", "username": "YooDori", "bot": True}
+                    data = {"id": getattr(self, "discord_bot_id", "7"), "bot": True}
                 elif route.endswith("/threads") and method == "POST" and "messages" in parts and parts[4] in self.thread_meta:
                     status, data = 400, {"code": 160004, "message": "A thread has already been created for this message"}
                 elif route.endswith("/threads") and method == "POST":
@@ -1399,6 +1399,41 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         await self.run_dispatches([ready, interaction])
         self.assertTrue(await self.service.owner_tap(interaction["d"]["id"], [self.ANSWER]))
         self.assertFalse(self.service.records("card-receipts.jsonl"))
+
+    async def test_pinned_zzangdori_receipt_and_approval_identity(self):
+        bot, old = "1555209184281100320", "1561048071851213013"
+        self.config["owner_proof"].update(bot_id=bot, intake_picks=True)
+        def ready(app):
+            return {"op": 0, "t": "READY", "d": {"application": {"id": app}, "user": {"id": app}}}
+        with self.assertRaisesRegex(ValueError, "configured gateway identity mismatch"):
+            await self.run_dispatches([ready(old)])
+        self.open_card(CARD)
+        message = self.card_answers[CARD]
+        message["author"]["id"] = bot
+        event = {"id": snowflake(dt.timedelta(seconds=5)), "application_id": bot, "type": 3, "guild_id": "10",
+                 "channel_id": "20", "member": {"user": {"id": "1"}}, "message": message,
+                 "data": {"component_type": 2, "custom_id": "q:Q13:0"}}
+        def click(**fields):
+            return {"op": 0, "t": "INTERACTION_CREATE", "d": {**event, **fields}}
+        await self.run_dispatches([ready(bot), click(application_id=old, message={**message, "author": {"bot": True, "id": old}})])
+        self.assertFalse(self.service.records("card-receipts.jsonl"))
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            await self.run_dispatches([ready(bot), click(id=snowflake(dt.timedelta(seconds=2)))])
+        self.assertIn("GATE_PICK recorded", log.getvalue().splitlines())
+        [receipt] = self.service.records("card-receipts.jsonl")
+        self.assertEqual(receipt["application"], bot)
+        self.discord_bot_id = old
+        self.assertEqual((await self.request(origin=f"20/{CARD}"))[0], 403)
+        with self.assertRaisesRegex(gate.Refused, "discord-bot-identity-mismatch"):
+            await self.service.bot_call("POST", "/channels/20/messages", {"content": "fixture"})
+        self.assertFalse(self.cards)
+        self.discord_bot_id = bot
+        self.service.cache.clear()  # new process / rotated credential
+        self.assertEqual((await self.request(origin=f"20/{CARD}"))[0], 200)
+        self.approval()
+        status, _ = await self.request(origin=f"20/{CARD}", data={"attendees": [{"email": "outside@example.net"}]})
+        self.assertEqual(status, 202)
+        self.assertTrue(self.cards)
 
     async def test_corrupt_receipts_hold_pick_without_dropping_gateway(self):
         self.config["owner_proof"]["intake_picks"] = True
