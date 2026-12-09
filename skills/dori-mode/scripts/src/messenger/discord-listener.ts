@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import type { DiscordWords } from "../config.ts";
 import type { Discord } from "./discord.ts";
-import { type Interaction, modalValue, openCardIds, type QuestionCards } from "./discord-cards.ts";
+import { type Interaction, modalValue, openCardIds, type Question, type QuestionCards } from "./discord-cards.ts";
 import { laneHistoryStart } from "./discord-lane-threads.ts";
 import { isDoneName, isOwnerTurnName, type ThreadInfo } from "./discord-thread.ts";
 import { MessengerError } from "./http.ts";
@@ -102,6 +102,16 @@ export type InboxAnswer = {
   readonly thread: string | null;
   readonly session: string | null;
   readonly tmux: string | null;
+  // a release-ask card's tapped option meaning (go | later | no); absent on every other card
+  readonly release_ask?: true;
+  readonly meaning?: string;
+  readonly followup_message_id?: string;
+  readonly followup_skipped?: string;
+};
+
+const releaseMeaning = (q: Question): Pick<InboxAnswer, "release_ask" | "meaning" | "followup_message_id" | "followup_skipped"> => {
+  const meaning = q.answerKind === "button" && q.answerIndex !== undefined ? q.meanings?.[q.answerIndex] : undefined;
+  return q.releaseAsk ? { release_ask: true, ...(meaning ? { meaning } : {}), ...(q.followupMessageId ? { followup_message_id: q.followupMessageId } : {}), ...(q.followupSkipped ? { followup_skipped: q.followupSkipped } : {}) } : {};
 };
 
 export type ListenerDeps = {
@@ -436,7 +446,7 @@ export class DiscordListener {
     if (outcome.kind === "refused") this.d.log(`CARD_REFUSED ${outcome.user}`);
     if (outcome.kind !== "answered") return;
     const q = outcome.question;
-    appendInboxRow(this.d.inboxFile, { ts: new Date(this.d.now()).toISOString(), id: i.id, kind: "answer", qid: q.id, answer: q.answer ?? "", answer_kind: q.answerKind ?? "button", question: q.text, thread: q.thread, session: q.session, tmux: q.tmux } satisfies InboxAnswer);
+    appendInboxRow(this.d.inboxFile, { ts: new Date(this.d.now()).toISOString(), id: i.id, kind: "answer", qid: q.id, answer: q.answer ?? "", answer_kind: q.answerKind ?? "button", question: q.text, thread: q.thread, session: q.session, tmux: q.tmux, ...releaseMeaning(q) } satisfies InboxAnswer);
     this.d.log(`ANSWER ${q.id} ${q.answerKind} ${JSON.stringify(q.answer ?? "")} thread=${q.thread ?? "-"} session=${q.session ?? "-"} tmux=${q.tmux ?? "-"}`);
     await this.d.cards.afterAnswer(q).catch((e: unknown) => this.d.log(`DISCORD_ECHO_FAIL ${q.id} ${errText(e)}`));
   }

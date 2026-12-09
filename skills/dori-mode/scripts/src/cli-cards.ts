@@ -52,6 +52,8 @@ const askCommand: Command = async (context) => {
     tmux: opt("tmux") || (place.kind === "thread" ? place.pane : undefined) || null,
     ...(place.kind === "channel" ? { channelWhy: place.why } : {}),
     ...(place.kind === "reply" ? { replyTo: place.replyTo } : {}),
+    ...(flags.values["release-ask"] === true ? { releaseAsk: true } : {}),
+    meanings: (flags.values.meaning as string[] | undefined) ?? [],
   });
   // the card is this Dori's post in its place: it answers the owner's lines there like a dori send would (answeredBy)
   if (q.message) notePosted(join(config.stateDir, "sent"), `discord:${q.channel}`, q.message, { replyTo: place.kind === "reply" ? place.replyTo : undefined });

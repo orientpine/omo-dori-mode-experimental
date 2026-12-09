@@ -43,7 +43,10 @@ export const USAGE_END = `                                       --text-file pos
                                        (--tmux, --session or this pane) or the one thread mapped to it (ASK_THREAD_AUTO);
                                        --reply-to answers the owner's own message where he wrote it; --channel "<reason>"
                                        posts in the channel with the reason on the card; none found: ASK_THREAD_REQUIRED
-                                       (exit 2), nothing posted
+                                       (exit 2), nothing posted. --release-ask --meaning go|later|no (one per option, in
+                                       order) marks a release-asking card: "[release-ask]" after its id in the title and
+                                       a last "-# [release-ask] meanings: 1=go 2=later 3=no" line; an owner tap's inbox
+                                       row then carries release_ask:true and the tapped option's meaning
   questions [--open]                   list tracked question cards
   reopen <Qn> / resolve <Qn> [--answer TEXT]
                                        put a card's buttons back / forget a settled question; a card still open (the

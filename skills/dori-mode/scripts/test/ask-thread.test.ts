@@ -149,3 +149,29 @@ test("--thread posts where it says as before, even with a lane thread; two place
     state.done();
   }
 });
+
+test("dori ask --release-ask --meaning posts a marked card in a thread; outside a thread, meanings without --release-ask, or not one per option are refused with nothing posted", async () => {
+  const state = withState();
+  try {
+    const ok = await askCli(state.dir, ["--thread", `discord:${THREAD}`, "--release-ask", "--meaning", "go", "--meaning", "no"]);
+    expect({ code: ok.code, posted: ok.posted, q: ok.questions[0]?.["releaseAsk"], meanings: ok.questions[0]?.["meanings"] }).toEqual({ code: 0, posted: [THREAD], q: true, meanings: ["go", "no"] });
+  } finally {
+    state.done();
+  }
+  const refusals: readonly (readonly string[])[] = [
+    ["--channel", "release", "--release-ask", "--meaning", "go", "--meaning", "no"],
+    ["--thread", `discord:${THREAD}`, "--meaning", "go", "--meaning", "no"],
+    ["--thread", `discord:${THREAD}`, "--release-ask", "--meaning", "go"],
+    ["--thread", `discord:${THREAD}`, "--release-ask"],
+    ["--thread", `discord:${THREAD}`, "--release-ask", "--meaning", "go", "--meaning", "maybe"],
+  ];
+  for (const args of refusals) {
+    const refused = withState();
+    try {
+      const r = await askCli(refused.dir, args);
+      expect({ args, bad: r.code !== 0, posted: r.posted, questions: r.questions.length }).toEqual({ args, bad: true, posted: [], questions: 0 });
+    } finally {
+      refused.done();
+    }
+  }
+});
