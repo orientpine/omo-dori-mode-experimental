@@ -193,6 +193,23 @@ fail (the owner sees Discord's interaction failure) and his typed messages keep 
 false` turns card answers off (no session, no card proof). `GATE_GATEWAY_READY` / `GATE_GATEWAY_DOWN <error>` log the
 session.
 
+With `owner_proof.intake_picks: true`, an allowed client may send an empty `POST /_gate/fork-picks/<interaction-id>`
+to the Discord listener. This only wakes the verifier. The gate must independently receive the owner's numbered pick
+on its own application's card in `owner_guild`; it takes the visible option, coordinates and callback token from that
+Gateway dispatch. It sends the type-7 update itself and records a receipt only on Discord HTTP 204. No token, card
+text, actor, or answer file is accepted from intake. Failure or a missed dispatch leaves no basis. Both sessions must
+use the same Discord application. Native cards, typed/modal replies and non-owner interactions do not use this route.
+
+Both button paths write the private `card-receipts.jsonl` read by `owner_card_answer`; old rows do not need the optional
+`interaction` field. Do not import receipts from intake state.
+
+The one-lead migration sets `owner_proof.pick_clients: [1001]` for this Discord-listener route only.
+UID 1001 is **not** added to `clients`; ordinary Google reads and proxy requests from the intake UID remain denied.
+General lane access would require a separate owner-approved change. Firewall rules are unchanged.
+The gate uses the interaction snowflake's creation time to share a 2.5-second deadline across the observer wait
+and callback. Upstream refusals log the HTTP status, not the callback token or response text.
+Once claimed, a refused or timed-out callback leaves no basis and cannot be retried for that interaction.
+
 Every other Discord write carrying a button answer (`-# <button word> ·` beside `→`: a message, an edit, a webhook, a
 callback that posts) is refused `card-answer-forged`, since the node (cytoplasm's owner_origin) reads card text, not
 the gate's receipts. So that check sees what Discord gets, every Discord write with a body is read strictly and goes

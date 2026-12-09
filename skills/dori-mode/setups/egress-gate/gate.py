@@ -90,6 +90,7 @@ GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 WS_CAP = 8 * 1024 * 1024
 TAP_KEEP_SECONDS = 900
+MAX_INTAKE_WAITERS = 32
 
 
 async def ws_open(url: str, timeout: float = 20):
@@ -1287,6 +1288,7 @@ class Gate:
         self.search_rest_until = 0.0
         self.taps = {}  # interaction id -> who tapped which button on which message, from the gate's own gateway session
         self.tap_waits = {}
+        self.intake_wait_count = 0
         self.tap_receipts = {}  # interaction id -> the receipt its callback leaves once Discord took the fold
         self.gateway_task = None
         for name in ("pending", "batches"):
@@ -1325,11 +1327,13 @@ class Gate:
             return [row for line in stream if (row := json.loads(line))
                     and dt.datetime.fromisoformat(row["ts"]) >= cutoff]
 
-    def deny(self, uid, port, method, path, reason) -> None:
+    def deny(self, uid, port, method, path, reason, discord_status=None) -> None:
         path = safe_path(path)
+        detail = {"discord_status": discord_status} if discord_status is not None else {}
         self.append("denials.jsonl", dict(ts=utc(), uid=uid, port=port,
-                                         method=method, path=path, reason=reason))
-        print(f"GATE_DENY {port} {reason} {method} {path}", file=sys.stderr, flush=True)
+                                         method=method, path=path, reason=reason, **detail))
+        suffix = f" discord_status={discord_status}" if detail else ""
+        print(f"GATE_DENY {port} {reason} {method} {path}{suffix}", file=sys.stderr, flush=True)
 
     def base(self, host: str) -> str:
         return self.config.get("upstreams", {}).get(host, "https://" + host)
@@ -1554,6 +1558,8 @@ class Gate:
         now = time.monotonic()
         self.taps = {k: v for k, v in self.taps.items() if now - v["at"] < TAP_KEEP_SECONDS}
         self.tap_receipts = {k: v for k, v in self.tap_receipts.items() if k in self.taps}
+        if identity in self.taps:
+            return  # A repeated dispatch must not replace the snapshot or restore a consumed claim.
         self.taps[identity] = dict(
             user=str(user.get("id", "")), kind=event.get("type"), component=data.get("component_type"),
             custom_id=str(data.get("custom_id", "")), message=str(message.get("id", "")),
@@ -1561,9 +1567,102 @@ class Gate:
             author=str((message.get("author") or {}).get("id", "")),
             parts=[c for box in message.get("components") or [] if isinstance(box, dict) and box.get("type") == 17
                    for c in box.get("components") or [] if isinstance(c, dict)], at=now)
+        # Only this TLS gateway session supplies these fields. No local endpoint accepts an event envelope.
+        if (self.config["owner_proof"].get("intake_picks") is True
+                and str(user.get("id")) == str(self.config["owner_id"])
+                and str(event.get("guild_id")) == str(self.config["owner_guild"])
+                and event.get("type") == 3 and data.get("component_type") == 2
+                and re.fullmatch(r"q:Q[1-9][0-9]*:[0-8]", str(data.get("custom_id")))
+                and event.get("application_id") == (message.get("author") or {}).get("id")
+                and (message.get("author") or {}).get("bot") is True and not message.get("webhook_id")
+                and message.get("channel_id") == event.get("channel_id")
+                and re.fullmatch(r"[0-9]{1,20}", str(message.get("id", "")))
+                and re.fullmatch(r"[0-9]{1,20}", str(event.get("channel_id", "")))
+                and re.fullmatch(r"[A-Za-z0-9._-]{1,512}", str(event.get("token") or ""))):
+            self.taps[identity]["callback_token"] = event["token"]
         waiting = self.tap_waits.pop(identity, None)
         if waiting:
-            waiting.set()
+            waiting[0].set_result(None)
+
+    async def observed_tap(self, interaction: str, budget=None):
+        if interaction not in self.taps:
+            # The owner and intake may share a dispatch future, but not an admission budget.
+            if interaction not in self.tap_waits:
+                self.tap_waits[interaction] = [asyncio.get_running_loop().create_future(), 0]
+            waiting = self.tap_waits[interaction]
+            waiting[1] += 1
+            wait = self.config["owner_proof"].get("tap_wait_seconds", 2.5)
+            try:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(waiting[0]), wait if budget is None else min(wait, budget))
+            finally:
+                waiting[1] -= 1
+                if not waiting[1] and self.tap_waits.get(interaction) is waiting:
+                    self.tap_waits.pop(interaction)
+                    waiting[0].cancel()
+        return self.taps.get(interaction)
+
+    async def intake_pick(self, interaction: str) -> None:
+        """An untrusted wake-up, not a submission. Construct both the callback and receipt from the same snapshot."""
+        if not self.card_answers_on() or self.config["owner_proof"].get("intake_picks") is not True:
+            raise Refused("card-picks-disabled")
+        # The id carries Discord's creation time. Convert the remaining lifetime to a monotonic
+        # deadline once: waiting for our dispatch and sending its callback share a single budget.
+        age = time.time() - ((int(interaction) >> 22) + DISCORD_EPOCH_MS) / 1000
+        if not -1 <= age < 2.5:
+            raise Refused("card-pick-expired")
+        deadline = time.monotonic() + 2.5 - max(age, 0)
+        if interaction in self.taps:
+            tap = self.taps[interaction]
+        else:
+            if self.intake_wait_count >= MAX_INTAKE_WAITERS:
+                raise Refused("card-pick-wait-capacity", 429)
+            self.intake_wait_count += 1
+            try:
+                tap = await self.observed_tap(interaction, deadline - time.monotonic())
+            finally:
+                self.intake_wait_count -= 1
+        token = tap.pop("callback_token", None) if tap else None  # single claimant, before the first network await
+        if time.monotonic() >= deadline:
+            raise Refused("card-pick-expired")
+        if not token:
+            raise Refused("card-owner-pick-required")
+        _, qid, index = tap["custom_id"].split(":")
+        number = int(index) + 1
+        parts = tap["parts"]
+        head = f'<@{self.config["owner_id"]}> **{qid}** '
+        title = parts[0].get("content") if parts and parts[0].get("type") == 10 else None
+        matches = [c for c in parts if c.get("type") == 9 and (c.get("accessory") or {}).get("type") == 2
+                   and c["accessory"].get("custom_id") == tap["custom_id"]]
+        items = matches[0].get("components") if len(matches) == 1 else None
+        option = items[0].get("content") if items and len(items) == 1 and items[0].get("type") == 10 else None
+        prefix = f"**{number}.** "
+        if (not isinstance(title, str) or not title.startswith(head) or not isinstance(option, str)
+                or not option.startswith(prefix) or not option[len(prefix):].strip()):
+            raise Refused("card-owner-pick-required")
+        answer = option[len(prefix):]
+        tail = f"\n→ **{number}. {answer}**"
+        text = f"✅ **{qid}** " + title[len(head):]
+        folded = text[:max(0, 3000 - len(tail))] + tail
+        body = {"type": 7, "data": {"flags": 32768, "allowed_mentions": {"parse": []},
+                "components": [{"type": 17, "components": [{"type": 10, "content": folded}]}]}}
+        # Apply the same URL policy as a regular callback, without accepting any client headers or payload.
+        allowed = self.config.get("discord_url_allow", DISCORD_URL_ALLOW)
+        if any(not url_host_allowed(host, allowed) for host in URL.findall(folded)):
+            raise Refused("external-url-in-message")
+        base = self.config.get("discord_api_base", "https://discord.com/api/v10")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Refused("card-pick-expired")
+        try:
+            status, _, _ = await asyncio.wait_for(self.fetch("POST", f"{base}/interactions/{interaction}/{token}/callback",
+                        {"content-type": "application/json"}, json_bytes(body), timeout=remaining), remaining)
+        except TimeoutError:
+            raise Refused("card-pick-expired") from None
+        if status != 204:
+            raise Refused("card-callback-not-accepted", 502, {"discord_status": status})
+        self.append("card-receipts.jsonl", dict(ts=utc(), interaction=interaction, channel=tap["channel"],
+                    message=tap["message"], qid=qid, answer=answer, user=tap["user"]))
 
     async def owner_tap(self, interaction: str, texts: list) -> bool:
         """May this UPDATE_MESSAGE callback fold a card into a button answer? Only for the owner's own button press
@@ -1571,12 +1670,7 @@ class Gate:
         this bot's question card, with the answer the pressed option's text in the card as it was at the press, exactly
         as written there (or that card already reading exactly that answer, a repeated press). A first fold leaves its
         receipt (channel, message, question, answer) in tap_receipts, written once Discord takes the callback."""
-        if interaction not in self.taps:
-            waiting = self.tap_waits.setdefault(interaction, asyncio.Event())
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(waiting.wait(), self.config["owner_proof"].get("tap_wait_seconds", 2.5))
-            self.tap_waits.pop(interaction, None)
-        tap = self.taps.get(interaction)
+        tap = await self.observed_tap(interaction)
         picked = re.fullmatch(r"q:(Q[1-9][0-9]*):([0-9]+)", tap["custom_id"]) if tap else None
         # The owner's press is checked before any card text is parsed: an unverified callback costs no matching.
         if not picked or tap["user"] != str(self.config["owner_id"]) or tap["kind"] != 3 or tap["component"] != 2:
@@ -3951,6 +4045,15 @@ class Gate:
                 await reply(writer, 200, json_bytes(result))
                 return
             gate_path = port == "google" and path.startswith("/_gate/")
+            pick = re.fullmatch(r"/_gate/fork-picks/([0-9]{1,20})", path) if port == "discord" else None
+            if pick:
+                if uid not in self.config["clients"] and uid not in self.config["owner_proof"].get("pick_clients", []):
+                    raise Refused("client-uid-required")
+                if method != "POST" or query or body:
+                    raise Refused("card-pick-id-only", 400)
+                await self.intake_pick(pick[1])
+                await reply(writer, 204, b"")
+                return
             if uid not in self.config["clients"] and not (gate_path and uid in self.config["admins"]):
                 raise Refused("client-uid-required")
             if port == "google" and self.forwarding():
@@ -4034,7 +4137,7 @@ class Gate:
                 return
             await reply(writer, status, response, response_headers)
         except Refused as error:
-            self.deny(uid, port, method, target, error.reason)
+            self.deny(uid, port, method, target, error.reason, error.extra.get("discord_status"))
             if error.status is None:
                 return
             payload = {"error": error.reason, **error.extra}
