@@ -5,14 +5,14 @@ umask 077
 qa=/home/oriclaw/.dori/qa/dori-one-lead-migrate
 src=$qa/gate-src/skills/dori-mode/setups/egress-gate
 base=/var/backups/dori-gate-picks
-gate_sha=a558ce513289c8c693f3d7d64b1dd09c624badc68ba41e04e614d53a09dab6e3
-test_sha=53cb4505d13eabbf3934826b5b843cfd1c5673535fb39a39c1b3050650cc02a7
+gate_sha=94dc916030f4adfde9e48c20f184cb06cca005832a673e472d242e46efdf622a
+test_sha=7263cd1614bd2dba486b52217c9b3eefa4ddc49beb92e5049d97247274e5a1a4
 undo_sha=1d7835ea83561b6b08a8328001fa9d58456cadf1def4e9a0b53ad93f4181e093
 check() { printf '%s  %s\n' "$1" "$2" | sha256sum --check --status; }
 case "${1:---dry-run}" in
   --dry-run)
     check "$gate_sha" "$src/gate.py"; check "$test_sha" "$src/test_gate.py"
-    check "$undo_sha" "$qa/root-gate-rollback.sh"
+    check "$undo_sha" "$src/migrations/one-lead/root-gate-rollback.sh"
     echo 'APPLY: candidate pins OK; real apply requires identical payloads from local merged main.'
     echo 'Back up config and code; enable intake_picks and pick_clients=[1001]; clients, admins and firewall unchanged.'
     echo 'Restart gate; verify READY, status, pick-route access, Google client denial and offline receipts; rollback on failure.'
@@ -59,7 +59,8 @@ stage_file test_gate.py test_gate.py "$test_sha"
 stage_file migrations/one-lead/root-gate-rollback.sh rollback.sh "$undo_sha"
 cfg=/etc/dori-gate/config.json
 [[ ! -L $cfg && $(stat -c %u "$cfg") == 0 ]]
-cp --preserve=all "$cfg" "$stage/config.json"
+cp --preserve=all "$cfg" "$stage/original.json"
+cp --preserve=all "$stage/original.json" "$stage/config.json"
 /usr/bin/python3 -I - "$stage/config.json" "$stage/status" <<'PY'
 import json, os, pathlib, sys
 from pwd import getpwnam, getpwuid
@@ -110,6 +111,7 @@ install -m 700 "$stage/rollback.sh" "$base/rollback.sh"
 cp -a "$stage/config.json" "$base/new/config.json"
 install -m 644 "$stage/gate.py" "$base/new/gate.py"
 cmp -s "$cfg" "$base$cfg"
+cmp -s "$cfg" "$stage/original.json" || { echo 'Config changed since staging; no live changes made.' >&2; exit 1; }
 touch "$base/ready"
 armed=1
 partial=0
@@ -121,12 +123,13 @@ done
 systemctl restart dori-gate
 invocation=$(systemctl show -p InvocationID --value dori-gate)
 [[ $invocation =~ ^[a-f0-9]{32}$ ]]
-ready=0
-for ((i=0; i<30; i++)); do
-  if journalctl -q -o cat "_SYSTEMD_INVOCATION_ID=$invocation" MESSAGE=GATE_GATEWAY_READY | grep -Fx GATE_GATEWAY_READY >/dev/null; then ready=1; break; fi
-  sleep 1
-done
-[[ $ready == 1 ]]
+(
+  # Replay the latest matching entry if READY already happened, otherwise follow this invocation.
+  exec {feed}< <(exec journalctl -q --no-pager -n 1 -f -o cat "_SYSTEMD_INVOCATION_ID=$invocation" MESSAGE=GATE_GATEWAY_READY)
+  follower=$!
+  trap 'kill "$follower" 2>/dev/null || :; wait "$follower" 2>/dev/null || :' EXIT
+  IFS= read -r -t 30 -u "$feed" entry && [[ $entry == GATE_GATEWAY_READY ]]
+)
 setpriv --reuid="$admin" --regid="$gid" --clear-groups /usr/bin/python3 -I /opt/dori-gate/gatectl.py --port "$port" status >/dev/null 2>&1
 probe() {
   "${as_lane[@]}" /usr/bin/curl -q --noproxy '*' --silent --show-error --max-time 5 \
@@ -140,7 +143,7 @@ probe GET "http://127.0.0.1:$port/gmail.googleapis.com/gmail/v1/users/me/message
 mkdir "$stage/fixture"
 install -m 644 /opt/dori-gate/gate.py "$stage/fixture/gate.py"
 install -m 644 "$stage/test_gate.py" "$stage/fixture/test_gate.py"
-rm "$stage/config.json" "$stage/status"
+rm "$stage/original.json" "$stage/config.json" "$stage/status"
 chmod 711 "$stage" "$stage/fixture"
 unshare --net /bin/bash -ec '
   ip link set lo up

@@ -90,6 +90,7 @@ GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 WS_CAP = 8 * 1024 * 1024
 TAP_KEEP_SECONDS = 900
+MAX_TAP_WAITERS = 32
 
 
 async def ws_open(url: str, timeout: float = 20):
@@ -1287,6 +1288,7 @@ class Gate:
         self.search_rest_until = 0.0
         self.taps = {}  # interaction id -> who tapped which button on which message, from the gate's own gateway session
         self.tap_waits = {}
+        self.tap_wait_count = 0
         self.tap_receipts = {}  # interaction id -> the receipt its callback leaves once Discord took the fold
         self.gateway_task = None
         for name in ("pending", "batches"):
@@ -1578,15 +1580,28 @@ class Gate:
             self.taps[identity]["callback_token"] = event["token"]
         waiting = self.tap_waits.pop(identity, None)
         if waiting:
-            waiting.set()
+            waiting[0].set_result(None)
 
     async def observed_tap(self, interaction: str, budget=None):
         if interaction not in self.taps:
-            waiting = self.tap_waits.setdefault(interaction, asyncio.Event())
+            if self.tap_wait_count >= MAX_TAP_WAITERS:
+                raise Refused("card-pick-wait-capacity", 429)
+            # One dispatch future per ID, but charge each parked connection against the same limit.
+            if interaction not in self.tap_waits:
+                self.tap_waits[interaction] = [asyncio.get_running_loop().create_future(), 0]
+            waiting = self.tap_waits[interaction]
+            waiting[1] += 1
+            self.tap_wait_count += 1
             wait = self.config["owner_proof"].get("tap_wait_seconds", 2.5)
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(waiting.wait(), wait if budget is None else min(wait, budget))
-            self.tap_waits.pop(interaction, None)
+            try:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(waiting[0]), wait if budget is None else min(wait, budget))
+            finally:
+                self.tap_wait_count -= 1
+                waiting[1] -= 1
+                if not waiting[1] and self.tap_waits.get(interaction) is waiting:
+                    self.tap_waits.pop(interaction)
+                    waiting[0].cancel()
         return self.taps.get(interaction)
 
     async def intake_pick(self, interaction: str) -> None:

@@ -1273,6 +1273,34 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                          "✅ **Q13** fixture question\n→ **1. fixture choice**")
         self.assertEqual((await self.request(origin=f"20/{CARD}"))[0], 200)
 
+    async def test_pick_waits_share_dispatch_and_bound_parked_connections(self):
+        dispatch = self.pick_clock()
+        self.config["owner_proof"]["intake_picks"] = True
+        first, other = dispatch(), dispatch()
+        with patch.object(gate, "MAX_TAP_WAITERS", 2):
+            tasks = [asyncio.create_task(self.service.intake_pick(first)) for _ in range(2)]
+            # FIFO loop barrier: both requests reach their first await before this callback.
+            registered = asyncio.Event()
+            asyncio.get_running_loop().call_soon(registered.set)
+            await registered.wait()
+            try:
+                self.assertEqual(list(self.service.tap_waits), [first])
+                self.assertEqual(self.service.tap_waits[first][1], 2)
+                for identity in (first, other):
+                    with self.assertRaisesRegex(gate.Refused, "^card-pick-wait-capacity$"):
+                        await self.service.intake_pick(identity)
+                tasks[0].cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await tasks[0]
+                self.service.saw_interaction({"id": first})
+                with self.assertRaisesRegex(gate.Refused, "^card-owner-pick-required$"):
+                    await tasks[1]
+                self.assertEqual((self.service.tap_wait_count, self.service.tap_waits), (0, {}))
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+
     async def test_pick_client_can_only_wake_the_discord_pick_route(self):
         self.config["clients"] = []
         self.config["owner_proof"].update(intake_picks=True, pick_clients=[os.getuid()])
