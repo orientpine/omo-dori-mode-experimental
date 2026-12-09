@@ -77,8 +77,12 @@ test("--weight overrides the length rule, needs --task, and still loses to --mod
   expect(heavy.code).toBe(0);
   expect(sentModel()).toBe("gemini-4-carbon-high");
   expect(heavy.err).toContain("weight=heavy model=gemini-4-carbon-high");
-  expect((await finish(run(fake(), [...ask(), "--task", "design", "--weight", "heavy", "--model", "claude-sonnet-5-5-low"]))).code).toBe(0);
+  const forced = await finish(run(fake(), [...ask(), "--task", "design", "--weight", "heavy", "--model", "claude-sonnet-5-5-low"]));
+  expect(forced.code).toBe(0);
   expect(sentModel()).toBe("claude-sonnet-5-5-low");
+  // the weight picked nothing, so it is neither shown nor recorded
+  expect(forced.err).not.toContain("weight=");
+  expect(JSON.parse(readFileSync(join(t.state, "calls.jsonl"), "utf8").trim().split("\n").at(-1)!).weight).toBeNull();
   const alone = await finish(run(fake(), [...ask(), "--weight", "light"]));
   expect(alone.code).toBe(2);
   expect(alone.err).toContain("--weight needs --task");
@@ -95,7 +99,9 @@ test("Carbon goes out only while the Gemini five-hour quota is over the floor; o
   expect(sentModel()).toBe("gemini-4-neon-xhigh");
   expect(low.err).toContain("DORI_AGY_SKIP gemini-4-carbon-high: Gemini five-hour quota has 39% left, under 40%");
   expect(low.err.trim().split("\n").at(-1)).toMatch(/^DORI_AGY_OK .* weight=heavy model=gemini-4-neon-xhigh$/);
-  expect((await finish(run(fake({ usageFail: true }), heavy))).err).toContain("quota could not be read");
+  const unread = await finish(run(fake({ usageFail: true, geminiFiveLeft: "90%" }), heavy));
+  expect(unread.err).toContain("quota could not be read");
+  expect(unread.err).not.toContain("under");
   expect(sentModel()).toBe("gemini-4-neon-xhigh");
   expect((await finish(run(fake({ geminiFiveLeft: "40%" }), heavy))).code).toBe(0);
   expect(sentModel()).toBe("gemini-4-carbon-high");

@@ -234,10 +234,11 @@ const carbonBlock = (model: string | undefined): string | undefined => {
   const five = usage.rows.find((r) => r[0] === GROUPS[0] && /five hour/i.test(r[1] ?? ""));
   const pct = five ? left(five) : Number.NaN;
   if (usage.answered && pct >= CARBON_FLOOR) return undefined;
-  return `DORI_AGY_SKIP ${CARBON}: Gemini five-hour quota ${Number.isFinite(pct) ? `has ${pct}% left, under ${CARBON_FLOOR}%` : "could not be read"}`;
+  return `DORI_AGY_SKIP ${CARBON}: Gemini five-hour quota ${usage.answered && Number.isFinite(pct) ? `has ${pct}% left, under ${CARBON_FLOOR}%` : "could not be read"}`;
 };
 const task = opts.task as Task | undefined;
-const weight: Weight | undefined = task && ((opts.weight as Weight | undefined) ?? ([...prompt].length <= LIGHT_MAX ? "light" : "normal"));
+// the weight is the table's: with --model it picks nothing and is not recorded
+const weight: Weight | undefined = opts.model ? undefined : task && ((opts.weight as Weight | undefined) ?? ([...prompt].length <= LIGHT_MAX ? "light" : "normal"));
 const candidates: readonly (string | undefined)[] = opts.model ? [opts.model] : task && weight ? TASKS[task][weight] : [undefined];
 // the first candidate whose quota is not stopped (nor Carbon under its floor); when every one is, the refusal names each
 // of them, and a later candidate that goes says on stderr why the ones before it were passed over

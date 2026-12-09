@@ -89,7 +89,8 @@ dori-agy -f <prompt file> --data public|personal|company [--task polish|review|s
 
 - `--task` and `--weight` pick the model for the job from the table under "Models by job"; `--model` always wins over
   them, and with neither agy uses its saved model, as before. The status line ends with the weight and the model sent
-  (`weight=... model=...`, `model=default` when none), and `calls.jsonl` records `task`, `weight` and `model`.
+  (`weight=... model=...`, `model=default` when none; no weight when `--model` decides), and `calls.jsonl` records
+  `task`, `weight` and `model`.
 
 - The prompt comes from a file and goes to agy on stdin, never on the command line or in a log. The answer is on
   stdout; the last line on stderr is the status line (`DORI_AGY_OK conversation=... seconds=... tokens=... weight=... model=...`),
