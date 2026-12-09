@@ -97,7 +97,7 @@ test("proofs use only messages received by this watcher, never owner rows append
     expect(await query("7")).toEqual({ found: false });
     await w.at(Date.now());
     expect(await query("6")).toEqual({ found: true, chat: "100", log: "6", author_id: "1",
-      author_kind: "owner", sent_at: received.sent_at, quoted: true });
+      author_kind: "owner", sent_at: received.sent_at, quoted: true, mentions_self: false });
     expect(lines).toEqual([`KAKAO_PROOF_READY ${name}`]);
   } finally {
     listener.stop(true);
@@ -115,7 +115,7 @@ test.each([
   const sent_at = Math.floor(Date.now() / 1000);
   const rows = new Map([["100/6", { channel_id: "100", id: "6", author_id: "1", author_kind: kind, sent_at, content }]]);
   const reply = handleKakaoProofRequest(JSON.stringify({ chat: "100", log: "6", text: `${text}\n-# 카톡 근거 kakao:100/6` }), rows);
-  expect(reply).toEqual({ found: true, chat: "100", log: "6", author_id: "1", author_kind: kind, sent_at, quoted });
+  expect(reply).toEqual({ found: true, chat: "100", log: "6", author_id: "1", author_kind: kind, sent_at, quoted, mentions_self: false });
   expect(reply).not.toHaveProperty("text");
   expect(reply).not.toHaveProperty("content");
 });

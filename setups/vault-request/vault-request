@@ -27,6 +27,8 @@ OPEN_FLAGS: Final = os.O_NOFOLLOW | os.O_NONBLOCK
 MAX_FILE: Final = 64 * 1024
 MAX_OUTPUT: Final = 1024 * 1024
 CHECKER_TIMEOUT: Final = 10
+CAPTURE_TIMEOUT: Final = 30
+MAX_CAPTURE_TIMEOUT: Final = 3600
 NAME: Final = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
 SLOT: Final = re.compile(r"\{([0-9]{1,2})\}")
 ENV_LINE: Final = re.compile(rb"(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*(.*)")
@@ -51,6 +53,7 @@ class Request:
     argv: list[str]
     args: list[str]
     proof: str | None
+    timeout: int
 
 
 def read_small(file: BinaryIO) -> bytes:
@@ -132,7 +135,10 @@ def prepare(entry: dict, words: list[str]) -> Request:
         rendered.append(word)
     if used != set(range(len(words))):
         raise Refusal("config")
-    return Request(rendered, words, proof)
+    timeout = entry.get("timeout", CAPTURE_TIMEOUT)
+    if type(timeout) is not int or not 0 < timeout <= MAX_CAPTURE_TIMEOUT:
+        raise Refusal("config")
+    return Request(rendered, words, proof, timeout)
 
 
 def block_paths(argv: list[str], paths: list[Path]) -> None:
@@ -238,9 +244,9 @@ class Cancellation:
         # The surrounding Popen context reaps its child on every exit.
 
 
-def capture(argv: list[str], env: dict[str, str], cancellation: Cancellation) -> tuple[int, bytes]:
+def capture(argv: list[str], env: dict[str, str], cancellation: Cancellation, timeout: int) -> tuple[int, bytes]:
     """Bound capture in bytes and time; never stream unfiltered helper output."""
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + timeout
     with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, cwd="/", env=env, start_new_session=True) as child:
         assert child.stdout is not None
@@ -318,7 +324,7 @@ def main(words: list[str]) -> int:
                     authorize(checker, payload, env, cancellation)
                 if cancellation.signum:
                     raise Interrupted
-                child_rc, raw = capture(request.argv, env, cancellation)
+                child_rc, raw = capture(request.argv, env, cancellation, request.timeout)
                 output = redact(raw, secrets)
                 rc = child_rc
             except Refusal as error:

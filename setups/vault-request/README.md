@@ -64,7 +64,10 @@ do not truncate, replace or restore it from a stale copy while proofs could
 still be valid.
 
 The wrapper captures combined stdout/stderr (at most 1 MiB and 30 seconds)
-and filters it before writing to stdout. `redact_from` lists absolute paths
+and filters it before writing to stdout. A request may set its own `timeout`
+(whole seconds, 1 to 3600) for helpers that legitimately run longer, such as
+an upload; any other value is a `config` refusal, and requests without it keep
+the 30-second bound. `redact_from` lists absolute paths
 to regular, non-symlink env files. Use one `KEY=value` per line (optional
 `export`, whole-line comments, and literal single/double quotes supported;
 no variable expansion, escapes, inline comments, or multiline values).
@@ -143,6 +146,65 @@ helper must enforce endpoint and redirect policy, avoid unapproved side
 effects, and never return secrets, including transformed or fragmented
 credentials. The wrapper's output filter and direct-path check are backstops,
 not substitutes for that review.
+
+## KakaoTalk (dori-kakao)
+
+The KakaoTalk session stays in the watcher account `dori-kakao`; the lead reaches it only through this wrapper,
+with exactly the commands OkDori's `sudo -u dori-kakao /opt/dori-kakao/bin/kakao` line reaches and no count limits:
+
+| kakao (OkDori) | request | basis |
+|---|---|---|
+| `chat list --all` | `kakao.rooms` (120 s; an `ask_rooms` chat's last message is blanked) | none |
+| `message list <chat> -n N` | `kakao.read` / `kakao.read-asked` (120 s) | none / owner card for a room in `ask_rooms` |
+| `member list <chat>` | `kakao.members` / `kakao.members-asked` | none / owner card for a room in `ask_rooms` |
+| `message mark-read <chat> <log>` | `kakao.mark-read` / `kakao.mark-read-asked` | none / owner card for a room in `ask_rooms` |
+| `whoami` | `kakao.whoami` | none |
+| `message send` | `kakao.reply <alias> <sha256>` | owner card, owner reply, or `kakao:<chat>/<log>` name-call |
+| `message upload-tar` | `kakao.send-file <alias> <sha256>.<ext> <name>` (600 s; sent as `<name>`, same extension) | owner card, owner reply, or name-call |
+| `chat leave` | `kakao.leave <alias>` | owner card |
+
+Sends and leaves name a room by alias from the root-owned allow-list `/etc/dori-kakao/reply-rooms.json`
+(`rooms` alias -> chat id and class `standing|confirm`, `confirm_authors`, `ask_rooms`); empty, every send is
+refused. A name-call is a message in that same room at most 30 minutes old that the watcher's proof socket
+(`SO_PEERCRED` = `dori-kakao`) reports with `mentions_self`; each one is spent once. An owner reply
+(`reply:<message id>`) is the owner's ok-type Discord reply, at most 30 minutes old, to the lead bot's unedited
+confirm posted before it in the confirm channel (`owner_reply` in `dori-kakao.json`), itself at most 30 minutes
+old. The confirm's first line is `<alias> 에 이렇게 보낼게: <summary>` and its last line is the body's full
+sha256 as inline code (a sent file's confirm also has a `파일: <name>` line); the lead writes that text, so the owner approves the lead's summary while the hash binds
+the exact body. The reply is read under one 8-second deadline; the reply and the confirm it answers are spent
+together in the vault's card ledger, only when every read finished in time, so one confirm authorizes one send.
+⛔ on either message or any other answer refuses it. Cards and owner replies are read by
+`kakao-card-check`, which `kakao-vault` runs as `dori-vault` through one fixed sudo rule
+(`dori-kakao ALL=(dori-vault) NOPASSWD: NOSETENV: /usr/local/libexec/dori-vault/kakao-card-check`): it uses the
+vault's own card bot (`discord_card` of `dori-vault.json`), its token never leaves `/var/lib/dori-vault`, and
+`dori-kakao` gets back only ok or a refusal code, and the check never spends anything after kakao-vault's own
+deadline. With no card bot in `dori-vault.json` and `--install --gate-bot-approval <the owner's message id>`, the
+install makes the gate's own bot (`owner_proof` of `/etc/dori-gate/config.json`, 1561048071851213013) the vault's: root copies its
+token to `/var/lib/dori-vault/keys/card/discord.env` (`dori-vault` 0600) and writes `discord_card` with no card
+channel. Owner replies are read with it; owner cards stay refused until a card channel, one the gate never posts
+in, and something that posts vault cards exist. A gate card cannot count as a vault card (no allowed channel, and
+gate card titles carry no line breaks), and a vault card is never a gate basis (the gate acts only on cards it
+recorded itself). Rollback removes that `discord_card`, if unchanged, and the token copy. Without that approval, cards and owner
+replies stay refused. A vault card bot whose owner is not `DORI_DISCORD_OWNER` stops the install. `--test-send`
+spends its basis in the same card ledger. A `confirm` room or a name-call by a `confirm_authors` id (the spouse
+rule) takes the owner card or the owner reply, never a name-call. A refused `kakao.reply` or `kakao.send-file`
+check removes the named draft or file. Every request naming a chat passes the
+`ask_rooms` gate; its `-asked` form takes an owner card. The body goes to
+`/var/lib/dori-kakao-drafts/<sha256>.txt` and a file to `/var/lib/dori-kakao-outbox/<sha256>.<ext>` (both
+`dori-kakao:<lead group> 1730`, written mode 0644), never in argv; `kakao-vault` checks the hash, sends, and
+removes it. `kakao-vault` logs alias, sha256 prefix, size, evidence kind and result to
+`/var/log/dori-vault/dori-kakao/reply.jsonl`, never a body, chat id or link. `root-vault-kakao-reply.py` installs
+it all with root pressing only Y (the Discord settings are the vault card bot's; owner-self is the room KakaoTalk calls
+나와의 채팅; `--rooms` adds the rest later) after the shape and parity check, including this `vault-request` (per-request bounds, in parentheses
+above) and, last, the watcher on the same tree so it reports `mentions_self`: it restarts only
+`dori-kakao-watch`, checks the installed proof code on a fake name-call and the live socket, and puts the old
+tree back on any failure. An install that does not verify rolls itself back. Before anything changes it checks the live `kakao-watch.ts`: the
+release before, this tree's, or t5q's new-room patch when this tree carries it (fork PR #616); anything else is
+refused, so a redeploy never drops a newer live patch. The watcher's log is read from its start if it was rotated
+during the restart, and any Discord token copy an earlier round left in `dori-kakao`'s reach is removed. Its
+rollback removes both drop-ins and `kakao-card-check`, restores the earlier watcher tree, and the earlier
+wrapper only if this install swapped it;
+okdori's own line is left for a later step.
 
 ## Tests
 

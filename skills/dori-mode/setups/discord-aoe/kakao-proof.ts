@@ -6,11 +6,14 @@ export type KakaoProofRow = {
   readonly author_kind: "owner" | "member";
   readonly sent_at: number;
   readonly content: string;
+  // The watcher's DORI_KAKAO_MENTION match: someone called this Dori by name (kakao.reply's standing-room evidence).
+  readonly mentions_self?: boolean;
 };
 export type KakaoProofReply =
   | { readonly found: false; readonly error?: string }
   | { readonly found: true; readonly chat: string; readonly log: string; readonly author_id: string;
-      readonly author_kind: "owner" | "member"; readonly sent_at: number; readonly quoted: boolean };
+      readonly author_kind: "owner" | "member"; readonly sent_at: number; readonly quoted: boolean;
+      readonly mentions_self: boolean };
 export const KAKAO_PROOF_LIMIT = 16384;
 const DAY = 86400;
 
@@ -106,7 +109,8 @@ export function handleKakaoProofRequest(raw: string, rows: ReadonlyMap<string, K
     if (!row) return { found: false };
     return { found: true, chat: request.chat, log: request.log, author_id: row.author_id,
       author_kind: row.author_kind, sent_at: row.sent_at,
-      quoted: relayIsOwnerText(request.text, `${request.chat}/${request.log}`, rows) };
+      quoted: relayIsOwnerText(request.text, `${request.chat}/${request.log}`, rows),
+      mentions_self: row.mentions_self === true };
   } catch (error) {
     if (error instanceof SyntaxError) return { found: false, error: "bad-request" };
     throw error;

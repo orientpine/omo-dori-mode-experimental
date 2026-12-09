@@ -28,7 +28,14 @@ test.each([
 ] as const)("relay quote: %s", (_label, content, text, quoted) => {
   const rows = new Map([["100/6", row("6", content)]]);
   expect(ask(rows, text)).toEqual({ found: true, chat: "100", log: "6", author_id: "1", author_kind: "owner",
-    sent_at: rows.get("100/6")!.sent_at, quoted });
+    sent_at: rows.get("100/6")!.sent_at, quoted, mentions_self: false });
+});
+
+// kakao.reply's standing-room evidence: only the watcher's own name match says this Dori was called.
+test("a name-call row answers mentions_self", () => {
+  const rows = new Map<string, unknown>([["100/6", { ...row("6", "짱도리 밥 먹었어?", "member"), mentions_self: true }], ["100/7", row("7", "짱도리")]]);
+  expect(ask(rows, "")).toMatchObject({ found: true, author_kind: "member", mentions_self: true });
+  expect(ask(rows, "", "7")).toMatchObject({ found: true, mentions_self: false });
 });
 
 test("two cited messages must be the whole post, in the order cited", () => {

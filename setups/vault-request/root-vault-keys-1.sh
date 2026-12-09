@@ -28,8 +28,10 @@ PINS = {
 }
 WRAP = "usr/local/bin/vault-request"
 CHECKER_DIGEST = "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a"
-TRUSTED = {WRAP: "2400a2c398905902d1dfcab1fb4e96ab68c1c3423594c0cf5d6d1c620fb7bd91",
-           LIB+"/check-card-discord": CHECKER_DIGEST}
+# The wrapper as first installed, or with optional per-request bounds (kakao vault requests).
+TRUSTED = {WRAP: {"2400a2c398905902d1dfcab1fb4e96ab68c1c3423594c0cf5d6d1c620fb7bd91",
+                  "5692d3364c1565cee677b6cef1654edbfd67eaa44f08048d78478bffc40171e3"},
+           LIB+"/check-card-discord": {CHECKER_DIGEST}}
 sha = lambda b: hashlib.sha256(b).hexdigest()
 def need(ok):
     if not ok:
@@ -174,7 +176,7 @@ def apply():
     cfg["redact_from"].extend("/"+market_dir+n for n in ("ecos","krx"))
     after = (json.dumps(cfg,indent=2)+"\n").encode()
     for p,h in TRUSTED.items():
-        need(sha(regular(prefix/p,root,0o755)) == h)
+        need(sha(regular(prefix/p,root,0o755)) in h)
     h = prefix/"home/oriclaw"
     material = {name:private_leaf(h,"Documents/geumdori-pension/.runtime-secrets/"+name,lane)
                 for name in ("ecos","krx")}
