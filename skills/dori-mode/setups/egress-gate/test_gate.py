@@ -201,7 +201,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             "owner_todo": {"api_base": self.base, "token_file": str(self.state / "dashboard"), "max_age_hours": 24},
             "google_scopes": ["openid", "https://www.googleapis.com/auth/gmail.readonly"],
             "connect_allow": ["example.com", {"host": "*.example.org", "ports": [443]}],
-            "upstreams": {host: self.base for host in gate.GOOGLE_HOSTS},
+            "upstreams": {host: self.base for host in gate.GOOGLE_HOSTS | set(gate.MCP_READS)},
             "discord_api_base": self.base + "/api/v10", "tokeninfo_url": self.base + "/tokeninfo",
             "web": {"public_sites": ["arxiv.org"], "max_opens_per_task": 6, "max_searches_per_task": 3,
                     "max_bytes": 4096, "owner_names": ["Owner Person"],
@@ -2141,6 +2141,72 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(json.loads(body)["error"], "contacts-read-only", (method, route))
             self.assertFalse([r for r in self.seen[before:] if not r[1].startswith("/api/v10")], (method, route))
         self.assertFalse(self.service.pending())
+
+    def mcp_on(self):
+        (self.state / "mcp-client_secret.json").write_text(json.dumps({"installed": {
+            "client_id": "agent-client", "client_secret": "agent-secret", "token_uri": self.base + "/token"}}))
+        (self.state / "mcp-token.json").write_text('{"refresh_token":"refresh-mcp"}')
+        self.config["grants"] = {"mcp": {"scopes": ["https://www.googleapis.com/auth/gmail.readonly"],
+                                         "client_secret": "mcp-client_secret.json"}}
+        self.config["token_clients"] = [os.getuid()]
+        self.config["workspace_mcp"] = {"grant": "mcp"}
+
+    def rpc(self, method, **params):
+        return {"jsonrpc": "2.0", "id": 1, "method": method, **({"params": params} if params else {})}
+
+    async def test_workspace_mcp_is_shut_until_the_trial_switch_is_on(self):
+        status, body = await self.request("POST", "/gmailmcp.googleapis.com/mcp/v1", self.rpc("tools/list"), proof=False)
+        self.assertEqual((status, json.loads(body)["error"]), (403, "google-host-denied"))
+        self.assertFalse(self.seen)
+
+    async def test_workspace_mcp_passes_plumbing_and_read_tools_with_the_agent_grant(self):
+        self.mcp_on()
+        calls = [("gmailmcp", self.rpc("initialize", protocolVersion="2025-06-18")),
+                 ("gmailmcp", self.rpc("notifications/initialized")), ("gmailmcp", self.rpc("tools/list")),
+                 ("gmailmcp", self.rpc("tools/call", name="search_threads", arguments={"query": "is:unread"})),
+                 ("calendarmcp", self.rpc("tools/call", name="list_events", arguments={})),
+                 ("drivemcp", self.rpc("tools/call", name="read_file_content", arguments={"fileId": "f"}))]
+        for server, message in calls:
+            status, _ = await self.request("POST", f"/{server}.googleapis.com/mcp/v1", message, proof=False,
+                                           headers={"authorization": "Bearer caller-secret", "mcp-session-id": "s1"})
+            self.assertEqual(status, 200, message)
+            self.assertEqual(self.seen[-1][:2], ("POST", "/mcp/v1"))
+            self.assertEqual(self.seen[-1][2]["authorization"], "Bearer access-secret")
+            self.assertEqual(self.seen[-1][2]["mcp-session-id"], "s1")
+        token = [r for r in self.seen if r[1] == "/token"]
+        self.assertEqual(len(token), 1)
+        self.assertIn(b"client_id=agent-client", token[0][3])
+        self.assertIn(b"refresh_token=refresh-mcp", token[0][3])
+        rows = self.service.records("mcp.jsonl")
+        self.assertEqual([(r["method"], r["tool"]) for r in rows][-3:],
+                         [("tools/call", "search_threads"), ("tools/call", "list_events"), ("tools/call", "read_file_content")])
+        self.assertNotIn("is:unread", (self.state / "mcp.jsonl").read_text())
+
+    async def test_workspace_mcp_refuses_write_tools_and_odd_requests_before_google(self):
+        self.mcp_on()
+        refused = [("POST", "gmailmcp", "mcp/v1", self.rpc("tools/call", name="send_message"), "mcp-tool-not-allowed"),
+                   ("POST", "gmailmcp", "mcp/v1", self.rpc("tools/call", name="create_draft"), "mcp-tool-not-allowed"),
+                   ("POST", "gmailmcp", "mcp/v1", self.rpc("tools/call", name="get_event"), "mcp-tool-not-allowed"),
+                   ("POST", "calendarmcp", "mcp/v1", self.rpc("tools/call", name="create_event"), "mcp-tool-not-allowed"),
+                   ("POST", "drivemcp", "mcp/v1", self.rpc("tools/call", name="share_file"), "mcp-tool-not-allowed"),
+                   ("POST", "drivemcp", "mcp/v1", self.rpc("tools/call", name=["read_file_content"]), "mcp-tool-not-allowed"),
+                   ("POST", "gmailmcp", "mcp/v1", self.rpc("resources/read"), "mcp-method-not-allowed"),
+                   ("POST", "gmailmcp", "mcp/v1", [self.rpc("tools/list")], "mcp-body-invalid"),
+                   ("POST", "gmailmcp", "mcp/v1self", self.rpc("tools/list"), "mcp-route-not-allowed"),
+                   ("GET", "gmailmcp", "mcp/v1", None, "mcp-route-not-allowed")]
+        for method, server, route, message, reason in refused:
+            raw = gate.json_bytes(message) if message is not None else b""
+            status, body = await self.request(method, f"/{server}.googleapis.com/{route}", raw=raw, proof=False)
+            self.assertIn(status, {400, 403, 405}, (server, message))
+            self.assertEqual(json.loads(body)["error"], reason, (server, message))
+        self.assertFalse(self.seen)
+        self.assertFalse(self.service.records("mcp.jsonl"))
+
+    async def test_the_mcp_grant_is_never_minted_as_a_raw_token(self):
+        self.mcp_on()
+        status, body = await self.request("GET", "/_gate/access-token?grant=mcp", proof=False)
+        self.assertEqual((status, json.loads(body)["error"]), (403, "mcp-grant-stays-in-gate"))
+        self.assertFalse(self.seen)
 
     async def test_oauth_host_is_not_proxied(self):
         self.assertEqual((await self.request("GET", "/oauth2.googleapis.com/token", proof=False))[0], 403)

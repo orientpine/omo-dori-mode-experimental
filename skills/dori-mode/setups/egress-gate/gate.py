@@ -47,6 +47,18 @@ FORM_MIME = "application/vnd.google-apps.form"
 # Contacts are read-only: name-to-address lookup for a recipient, never a contact write or directory listing.
 PEOPLE_READS = re.compile(r"v1/(?:people:(?:searchContacts|batchGet)|otherContacts(?::search)?"
                           r"|people/me/connections|people/[A-Za-z0-9_-]+)")
+# Workspace MCP trial (`workspace_mcp` in the config, off when absent): read tools only. Every write, send, share,
+# trash or label tool stays shut here and keeps going through the reverse API and the owner's card.
+MCP_READS = {
+    "gmailmcp.googleapis.com": {"search_threads", "get_thread", "get_message", "list_drafts", "get_draft",
+                                "list_labels", "list_filters"},
+    "calendarmcp.googleapis.com": {"list_calendars", "list_events", "get_event", "search_events", "suggest_time"},
+    "drivemcp.googleapis.com": {"search_files", "list_recent_files", "get_file_metadata", "get_file_permissions",
+                                "read_file_content", "download_file_content", "list_file_revisions",
+                                "list_shared_drives", "get_shared_drive_metadata"},
+}
+MCP_PLUMBING = {"initialize", "ping", "tools/list"}
+MCP_HEADERS = {"mcp-session-id", "mcp-protocol-version"}
 BAD_SCOPES = {"gmail.send", "gmail.compose", "gmail.insert", "gmail.modify",
               "gmail.settings.basic", "gmail.settings.sharing"}
 READS = {"GET", "HEAD"}
@@ -1359,8 +1371,8 @@ class Gate:
             raise Refused("upstream-check-failed", 502)
         return json_object(content)
 
-    def secret(self) -> dict:
-        data = json.loads((self.state / "client_secret.json").read_text())
+    def secret(self, spec: dict | None = None) -> dict:
+        data = json.loads((self.state / (spec or {}).get("client_secret", "client_secret.json")).read_text())
         return data.get("installed", data)
 
     def forwarding(self) -> bool:
@@ -1368,16 +1380,19 @@ class Gate:
 
     def grant(self, name) -> dict:
         """The default grant serves the reverse API and never holds send scopes; a named grant
-        (`grants` in the config) only mints short access tokens for `token_clients`."""
+        (`grants` in the config) only mints short access tokens for `token_clients`. A named grant may use its
+        own OAuth client (`client_secret`, e.g. the AI-agent client the Workspace MCP servers require)."""
         if name in (None, "", "default"):
             return dict(name="default", scopes=self.config["google_scopes"], token_file="google-token.json")
         spec = self.config.get("grants", {}).get(name) if isinstance(name, str) else None
         token_file = spec.get("token_file", f"{name}-token.json") if isinstance(spec, dict) else ""
+        client_secret = spec.get("client_secret", "client_secret.json") if isinstance(spec, dict) else ""
         if not (isinstance(spec, dict) and isinstance(spec.get("scopes"), list)
                 and re.fullmatch(r"[a-z][a-z0-9-]{0,30}", name)
-                and re.fullmatch(r"[a-z0-9-]+-token\.json", token_file) and token_file != "google-token.json"):
+                and re.fullmatch(r"[a-z0-9-]+-token\.json", token_file) and token_file != "google-token.json"
+                and re.fullmatch(r"(?:[a-z0-9-]+-)?client_secret\.json", client_secret)):
             raise Refused("unknown-grant", 404)
-        return dict(name=name, scopes=spec["scopes"], token_file=token_file)
+        return dict(name=name, scopes=spec["scopes"], token_file=token_file, client_secret=client_secret)
 
     async def access_token(self) -> str:
         return (await self.grant_token(self.grant(None)))[0]
@@ -1393,7 +1408,7 @@ class Gate:
             if not path.exists():
                 raise Refused("google-auth-required", 503)
             stored = json.loads(path.read_text())
-            secret = self.secret()
+            secret = self.secret(spec)
             result = await self.fetch_json("POST", secret["token_uri"],
                 {"content-type": "application/x-www-form-urlencoded"},
                 urlencode(dict(client_id=secret["client_id"], client_secret=secret["client_secret"],
@@ -1416,6 +1431,8 @@ class Gate:
         spec = self.grant(dict(query).get("grant", ""))
         if spec["name"] == "default":
             raise Refused("grant-required", 400)
+        if spec["name"] == (self.config.get("workspace_mcp") or {}).get("grant"):
+            raise Refused("mcp-grant-stays-in-gate")  # a raw token would skip the MCP tool check
         token, expiry, scope = await self.grant_token(spec)
         self.append("tokens.jsonl", dict(ts=utc(), uid=uid, grant=spec["name"]))
         await reply(writer, 200, json_bytes(dict(access_token=token, scope=scope,
@@ -3224,7 +3241,7 @@ class Gate:
             return await self.tokeninfo()
         if (method, path) == ("POST", "/_admin/auth-url"):
             spec = self.grant(json_object(body).get("grant"))
-            secret = self.secret()
+            secret = self.secret(spec)
             verifier = secrets.token_urlsafe(64)
             state = secrets.token_urlsafe(32)
             self.auth_pending = dict(verifier=verifier, state=state, created=time.time(), grant=spec["name"])
@@ -3251,7 +3268,7 @@ class Gate:
                 raise Refused("oauth-state-required")
             pending_path.unlink()
             self.auth_pending = None
-            secret = self.secret()
+            secret = self.secret(spec)
             token = await self.fetch_json("POST", secret["token_uri"],
                 {"content-type": "application/x-www-form-urlencoded"}, urlencode(dict(
                     code=params["code"], client_id=secret["client_id"], client_secret=secret["client_secret"],
@@ -3680,6 +3697,30 @@ class Gate:
         self.web_remember(task, found)
         return "\n".join([f"검색어: {query}", WEB_BEGIN, *lines, WEB_END]).encode() + b"\n"
 
+    async def mcp(self, uid, writer, method, host, route, headers, body) -> None:
+        """One JSON-RPC message to a Workspace MCP server: session plumbing and listed read tools only, with the
+        `workspace_mcp` grant's token. Each passed call is counted in mcp.jsonl (method and tool, never content)."""
+        if (method, route) != ("POST", "mcp/v1"):
+            raise Refused("mcp-route-not-allowed", 405)
+        try:
+            message = strict_json(body)
+        except ValueError:
+            raise Refused("mcp-body-invalid", 400) from None
+        if not (isinstance(message, dict) and message.get("jsonrpc") == "2.0" and isinstance(message.get("method"), str)):
+            raise Refused("mcp-body-invalid", 400)
+        name, tool = message["method"], ""
+        if name == "tools/call":
+            params = message.get("params")
+            tool = params.get("name") if isinstance(params, dict) else None
+            if not isinstance(tool, str) or tool not in MCP_READS[host]:
+                raise Refused("mcp-tool-not-allowed", extra={"tool": str(tool)[:80]})
+        elif name not in MCP_PLUMBING and not name.startswith("notifications/"):
+            raise Refused("mcp-method-not-allowed")
+        token = (await self.grant_token(self.grant(self.config["workspace_mcp"].get("grant"))))[0]
+        outgoing = {**google_headers(headers, token), **{k: v for k, v in headers.items() if k.lower() in MCP_HEADERS}}
+        status = await self.stream_proxy(writer, method, self.base(host) + "/mcp/v1", outgoing, body)
+        self.append("mcp.jsonl", dict(ts=utc(), uid=uid, host=host, method=name, tool=tool, status=status))
+
     async def stream_proxy(self, writer, method, url, headers, body) -> int:
         connection, response = await self.upstream(method, url, headers, body)
         try:
@@ -3947,6 +3988,9 @@ class Gate:
                         status, response_headers, response = await self.vault(uid, method, path, query, headers, body)
             elif port == "google":
                 host, _, route = path[1:].partition("/")
+                if host in MCP_READS and self.config.get("workspace_mcp"):
+                    await self.mcp(uid, writer, method, host, route, headers, body)
+                    return
                 if host not in GOOGLE_HOSTS:
                     raise Refused("google-host-denied")
                 if host == "people.googleapis.com" and not (method == "GET" and PEOPLE_READS.fullmatch(route)):
