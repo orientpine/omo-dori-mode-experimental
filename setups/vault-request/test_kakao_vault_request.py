@@ -3,7 +3,6 @@ card chain, all with fakes (loopback Discord, a recording kakao, temporary roots
 
 import hashlib
 import importlib.util
-import io
 import json
 import os
 from pathlib import Path
@@ -43,6 +42,20 @@ main.__globals__.update({k: Path(v) if isinstance(v, str) and v.startswith("/") 
 raise SystemExit(main(words, sys.stdin.buffer, sys.stdout.buffer, sys.stderr.buffer))
 """
 
+# kakao-card-check as sudo -u dori-vault would run it, reading the loopback Discord of test_check_card_discord.
+CHECK_BOOT = """
+import http.client, json, runpy, sys
+from pathlib import Path
+from unittest.mock import patch
+script, settings, port, *words = sys.argv[1:]
+main = runpy.run_path(script, run_name="kakao_card_check")["main"]
+values = json.loads(Path(settings).read_text())
+main.__globals__.update({k: Path(v) if isinstance(v, str) and v.startswith("/") else v for k, v in values.items()})
+connect = lambda host, timeout: http.client.HTTPConnection("127.0.0.1", int(port), timeout=timeout)
+with patch("http.client.HTTPSConnection", connect):
+    raise SystemExit(main(words, sys.stdout.buffer))
+"""
+
 
 class ParityTests(unittest.TestCase):
     def test_every_kakao_subcommand_okdori_reaches_is_one_vault_request(self) -> None:
@@ -77,10 +90,12 @@ class InstallerTests(unittest.TestCase):
         uid, gid = os.getuid(), os.getgid()
         self.ids = installer.Ids(uid, gid, uid, gid, uid, gid)
         for path in ("etc/dori-kakao", "etc/sudoers.d", "etc/dori-vault", "opt/dori-kakao/bin", "usr/local/bin",
+                     "usr/local/libexec/dori-vault",
                      "var/lib/dori-kakao/state", "var/log/dori-vault", "var/lib/dori-kakao-out",
                      "opt/dori-kakao/src/setups/discord-aoe"):
             (self.root / path).mkdir(parents=True)
         (self.root / installer.WATCH_SRC / "setups/discord-aoe/kakao-proof.ts").write_text("// old watcher\n")
+        (self.root / installer.WATCH_SRC / installer.WATCH_FILE).write_text("// old watch loop\n")
         (self.root / installer.WATCH_LOG).write_text("KAKAO_PROOF_READY dori-kakao-proof\n")
         (self.root / installer.WRAPPER).write_bytes(b"old wrapper")
         (self.root / installer.WRAPPER).chmod(0o755)
@@ -91,11 +106,16 @@ class InstallerTests(unittest.TestCase):
         new_tree = self.root / "new-tree"
         (new_tree / "setups/discord-aoe").mkdir(parents=True)
         (new_tree / "setups/discord-aoe/kakao-proof.ts").write_text("// new watcher\n")
+        (new_tree / installer.WATCH_FILE).write_text("// new watch loop\n")
         with tarfile.open(self.stage / "dori-mode-src.tar", "w") as archive:
             archive.add(new_tree / "setups", arcname="setups")
         self.enterContext(unittest.mock.patch.dict(installer.PINS, {
             "vault-request.before": hashlib.sha256(b"old wrapper").hexdigest(),
-            "vault-request": hashlib.sha256(b"new wrapper").hexdigest()}))
+            "vault-request": hashlib.sha256(b"new wrapper").hexdigest(),
+            "kakao-card-check": hashlib.sha256(b"check").hexdigest()}))
+        self.enterContext(unittest.mock.patch.object(installer, "WATCH_RELEASE_BEFORE", hashlib.sha256(b"// old watch loop\n").hexdigest()))
+        self.enterContext(unittest.mock.patch.object(installer, "WATCH_T5Q", hashlib.sha256(b"// t5q watch loop\n").hexdigest()))
+        self.rotate = False
         self.enterContext(unittest.mock.patch.object(installer, "SRC_TREE", installer.tree(new_tree)))
         self.reports = True
         (self.root / "etc/dori-kakao/dori.env").write_text("DORI_KAKAO_SELF_ID=secret-self-4242\nDORI_KAKAO_MENTION=짱도리\n")
@@ -109,7 +129,10 @@ class InstallerTests(unittest.TestCase):
         """visudo, systemctl and the watcher's bun, as root runs them; a restart logs the proof socket coming up."""
         self.visudo.append(argv)
         if argv[:2] == ["/usr/bin/systemctl", "restart"]:
-            with open(self.root / installer.WATCH_LOG, "a") as log:
+            log_path = self.root / installer.WATCH_LOG
+            if self.rotate:  # logrotate during the restart: a new, shorter file
+                log_path.rename(log_path.with_suffix(".log.1"))
+            with open(log_path, "a") as log:
                 log.write("KAKAO_PROOF_READY dori-kakao-proof\n")
         if argv[0] == installer.BUN:
             self.assertTrue(as_kakao)
@@ -171,43 +194,45 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("REFUSE parity: the line permits more than the vault requests: message delete", self.lines)
 
     def install(self, rooms: dict | None = None) -> None:
-        card = {"owner_id": "111111111111111111", "card_bot_id": "222222222222222222",
-                "allowed_channel_ids": ["333333333333333333"]}
-        installer.apply(self.root, self.ids, b"helper", b"new wrapper",
-                        rooms or {"rooms": {}, "confirm_authors": [], "ask_rooms": []}, card,
-                        {"channel_id": installer.CONFIRM_CHANNEL, "bot_id": "222222222222222222"}, "", self.run_fake)
+        installer.apply(self.root, self.ids, b"helper", b"check", b"new wrapper",
+                        rooms or {"rooms": {}, "confirm_authors": [], "ask_rooms": []},
+                        {"channel_id": installer.CONFIRM_CHANNEL, "bot_id": installer.ZZANG_BOT}, self.run_fake)
 
-    def test_apply_writes_every_piece_with_its_mode_and_no_token_value(self) -> None:
+    def test_apply_writes_every_piece_and_no_discord_token_stays_in_dori_kakaos_reach(self) -> None:
+        (self.root / installer.VAULT).mkdir(mode=0o700, parents=True)
+        (self.root / installer.STALE_TOKEN).write_text("DISCORD_BOT_TOKEN=a-copy-from-an-earlier-round\n")
         self.install()
+        self.assertFalse((self.root / installer.STALE_TOKEN).exists())
         modes = {path: oct((self.root / path).stat().st_mode & 0o7777) for path in (
-            installer.HELPER, installer.ROOMS, installer.VAULT_CFG, installer.SUDO, installer.VAULT,
-            installer.VAULT / "discord.env", installer.LOGS / "reply.jsonl", *installer.SPOOLS)}
-        self.assertEqual(modes[installer.SUDO], "0o440")
-        self.assertEqual(modes[installer.ROOMS], "0o640")
-        self.assertEqual(modes[installer.VAULT / "discord.env"], "0o600")
+            installer.HELPER, installer.DISCORD_CHECK, installer.ROOMS, installer.VAULT_CFG, installer.SUDO,
+            installer.SUDO_CHECK, installer.VAULT, installer.LOGS / "reply.jsonl", *installer.SPOOLS)}
+        self.assertEqual((modes[installer.SUDO], modes[installer.SUDO_CHECK]), ("0o440", "0o440"))
+        self.assertEqual((modes[installer.DISCORD_CHECK], modes[installer.ROOMS]), ("0o755", "0o640"))
+        self.assertEqual((self.root / installer.SUDO_CHECK).read_text(),
+                         "dori-kakao ALL=(dori-vault) NOPASSWD: NOSETENV: /usr/local/libexec/dori-vault/kakao-card-check\n")
         self.assertEqual({modes[spool] for spool in installer.SPOOLS}, {"0o1730"})
         self.assertEqual((self.root / installer.SUDO).read_text(), installer.RULE)
         self.assertEqual(json.loads((self.root / installer.ROOMS).read_text())["rooms"], {})
         config = json.loads((self.root / installer.VAULT_CFG).read_text())
         self.assertEqual(config["requests"], installer.REQUESTS)
         self.assertEqual(config["card_checker"], [installer.VAULT_BIN, "--check"])
-        self.assertEqual(config["owner_reply"], {"channel_id": "1555211347338199112", "bot_id": "222222222222222222"})
+        self.assertEqual(config["owner_reply"], {"channel_id": "1555211347338199112", "bot_id": installer.ZZANG_BOT})
+        self.assertEqual((config["redact_from"], "discord_card" in config), ([], False))
         self.assertEqual({n: e.get("timeout") for n, e in config["requests"].items() if "timeout" in e},
                          {"kakao.rooms": 120, "kakao.read": 120, "kakao.read-asked": 120, "kakao.send-file": 600})
         self.assertEqual((self.root / installer.WRAPPER).read_bytes(), b"new wrapper")
         self.assertTrue((self.root / installer.WRAPPER_MARK).exists())
-        self.assertNotIn("DISCORD_BOT_TOKEN=", (self.root / installer.VAULT / "discord.env").read_text())
-        self.assertEqual([argv[1] for argv in self.visudo], ["-cqf", "-cq"])
+        self.assertEqual([argv[1] for argv in self.visudo], ["-cqf", "-cqf", "-cq"])
         self.assertFalse(list((self.root / "etc/sudoers.d").glob(".*")))
 
     def test_a_refused_drop_in_leaves_nothing_enabling(self) -> None:
         def refuse(argv: list[str], as_kakao: bool = False) -> subprocess.CompletedProcess:
             return subprocess.CompletedProcess(argv, 1, b"", b"")
         with self.assertRaises(installer.Stop):
-            installer.apply(self.root, self.ids, b"helper", b"new wrapper", {"rooms": {}, "confirm_authors": [], "ask_rooms": []},
-                            {"owner_id": "1", "card_bot_id": "2", "allowed_channel_ids": []}, {}, "", refuse)
-        for path in (installer.HELPER, installer.ROOMS, installer.VAULT_CFG, installer.SUDO, installer.WRAPPER_MARK,
-                     installer.VAULT / "discord.env"):
+            installer.apply(self.root, self.ids, b"helper", b"check", b"new wrapper",
+                            {"rooms": {}, "confirm_authors": [], "ask_rooms": []}, {}, refuse)
+        for path in (installer.HELPER, installer.DISCORD_CHECK, installer.ROOMS, installer.VAULT_CFG, installer.SUDO,
+                     installer.SUDO_CHECK, installer.WRAPPER_MARK):
             self.assertFalse((self.root / path).exists(), path)
         self.assertEqual((self.root / installer.WRAPPER).read_bytes(), b"old wrapper")
         self.assertFalse(list((self.root / "etc/sudoers.d").glob(".*")))
@@ -245,8 +270,8 @@ class InstallerTests(unittest.TestCase):
         self.install()
         installer.redeploy_watcher(self.root, self.ids, self.stage, self.run_fake, self.lines.append)
         installer.rollback(self.root, self.ids, self.stage, self.run_fake, self.lines.append)
-        for path in (installer.HELPER, installer.ROOMS, installer.VAULT_CFG, installer.SUDO, installer.WATCH_BACKUP,
-                     installer.WRAPPER_MARK, installer.VAULT / "discord.env"):
+        for path in (installer.HELPER, installer.DISCORD_CHECK, installer.ROOMS, installer.VAULT_CFG, installer.SUDO,
+                     installer.SUDO_CHECK, installer.WATCH_BACKUP, installer.WRAPPER_MARK, installer.STALE_TOKEN):
             self.assertFalse((self.root / path).exists(), path)
         for kept in (installer.VAULT / "discord-replay.log", installer.LOGS / "reply.jsonl", installer.OKDORI_SUDO):
             self.assertTrue((self.root / kept).exists(), kept)
@@ -274,13 +299,8 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(any(i in line for line in self.lines for i in ("4401", "4402", "4403", "987654321012345")))
         self.assertIn("  [1] (no name on record)", self.lines)
 
-    def vault_env(self, owner: str = "111111111111111111", card: bool = True) -> str:
-        """The vault's own card bot as dori-vault.json and its root-side token file hold it; the lead's env has the owner only."""
-        token = "vault-card-reader-" + "r" * 30
-        source = self.root / "var/lib/dori-vault/keys/card/discord.env"
-        source.parent.mkdir(parents=True, exist_ok=True)
-        source.write_text(f"DISCORD_BOT_TOKEN={token}\n")
-        source.chmod(0o600)
+    def vault_env(self, owner: str = "111111111111111111", card: bool = True) -> None:
+        """dori-vault.json as the vault holds it; the lead's env file has the owner id. No token file exists here."""
         env = self.root / installer.LANE_ENV
         env.parent.mkdir(parents=True, exist_ok=True)
         env.write_text(f"DORI_DISCORD_GUILD=1\nDORI_DISCORD_OWNER={owner}\n")
@@ -290,31 +310,68 @@ class InstallerTests(unittest.TestCase):
                                     "token_env": "/var/lib/dori-vault/keys/card/discord.env",
                                     "replay_ledger": "/var/lib/dori-vault/keys/card/ledger"}} if card else {}
         (self.root / installer.LEAD_CFG).write_text(json.dumps({**section, "requests": {}}))
-        return token
 
-    def test_discord_settings_are_the_vaults_card_bot_with_one_y(self) -> None:
-        token = self.vault_env()
-        prompts: list[str] = []
-        card, reply, got = installer.discord_settings(self.root, self.ids, lambda p: prompts.append(p) or "", self.lines.append)
-        self.assertEqual(prompts, ["이대로? [Y/n] "])
-        self.assertEqual(card, {"owner_id": "111111111111111111", "card_bot_id": "222222222222222222",
-                                "allowed_channel_ids": ["333333333333333333"]})
-        # The confirm an owner reply answers is the lead bot's; the reader is the vault's card bot, never the lead's.
-        self.assertEqual((reply, got), ({"channel_id": installer.CONFIRM_CHANNEL, "bot_id": installer.ZZANG_BOT}, token))
-        self.assertNotIn(token, "\n".join(self.lines + prompts))
-
-    def test_no_vault_card_bot_or_another_owner_installs_without_discord_checks(self) -> None:
-        for owner, card in (("111111111111111111", False), ("444444444444444444", True)):
+    def test_discord_settings_show_the_vault_card_bot_and_take_one_y(self) -> None:
+        for owner, card, shown in (("111111111111111111", True, "card bot 222222222222222222: owner 111111111111111111 "
+                                                                  "(dori-vault.json, same as DORI_DISCORD_OWNER)"),
+                                   ("444444444444444444", True, "NOT the same as DORI_DISCORD_OWNER"),
+                                   ("111111111111111111", False, "dori-vault.json has no card bot yet")):
             with self.subTest(owner=owner, card=card):
                 self.vault_env(owner, card)
+                self.lines.clear()
                 prompts: list[str] = []
-                got = installer.discord_settings(self.root, self.ids, lambda p: prompts.append(p) or "y", self.lines.append)
-                self.assertEqual((got, prompts), ((None, None, ""), ["이대로? [Y/n] "]))
-        config = installer.vault_config(None, None)
-        self.assertNotIn("discord_card", config)
-        self.assertNotIn("owner_reply", config)
+                reply = installer.discord_settings(self.root, self.ids, lambda p: prompts.append(p) or "", self.lines.append)
+                # The confirm an owner reply answers is the lead bot's; the reads are the vault card bot's, as dori-vault.
+                self.assertEqual((reply, prompts), ({"channel_id": installer.CONFIRM_CHANNEL, "bot_id": installer.ZZANG_BOT},
+                                                    ["이대로? [Y/n] "]))
+                self.assertIn(shown, "\n".join(self.lines))
         with self.assertRaisesRegex(installer.Stop, "not confirmed"):
             installer.discord_settings(self.root, self.ids, lambda _p: "n", self.lines.append)
+
+    def test_the_live_watcher_must_be_a_known_predecessor(self) -> None:
+        live = self.root / installer.WATCH_SRC / installer.WATCH_FILE
+        cases = [("// old watch loop\n", False, "the release before"), ("// new watch loop\n", False, "this tree's"),
+                 ("// t5q watch loop\n", True, "t5q's new-room patch")]
+        for text, newroom, label in cases:
+            with self.subTest(label):
+                live.write_text(text)
+                with unittest.mock.patch.object(installer, "NEWROOM_IN_TREE", newroom):
+                    installer.live_watcher(self.root, self.stage, self.lines.append)
+                self.assertIn(f"PASS live kakao-watch.ts is {label}", self.lines[-1])
+        for text, refusal in (("// t5q watch loop\n", "does not include it yet"), ("// a newer live edit\n", "neither")):
+            with self.subTest(refusal):
+                live.write_text(text)
+                with self.assertRaisesRegex(installer.Stop, refusal):
+                    installer.live_watcher(self.root, self.stage, self.lines.append)
+
+    def test_an_unknown_live_watcher_stops_the_install_before_anything_changes(self) -> None:
+        self.vault_env()
+        self.ready_to_install()
+        (self.root / installer.WATCH_SRC / installer.WATCH_FILE).write_text("// a newer live edit\n")
+        with self.assertRaisesRegex(installer.Stop, "a redeploy would drop a newer live patch; nothing changed"):
+            installer.install(self.root, self.ids, self.stage, lambda _p: self.fail("asked"), self.lines.append, self.run_fake)
+        for path in (installer.HELPER, installer.DISCORD_CHECK, installer.ROOMS, installer.VAULT_CFG, installer.SUDO,
+                     installer.SUDO_CHECK, installer.WRAPPER_MARK):
+            self.assertFalse((self.root / path).exists(), path)
+        self.assertEqual(((self.root / installer.WRAPPER).read_bytes(), self.visudo), (b"old wrapper", []))
+
+    def test_a_watch_log_rotated_during_the_restart_is_read_from_its_start(self) -> None:
+        self.proof_socket()
+        (self.root / installer.WATCH_LOG).write_text("KAKAO_MSG old line\n" * 50)
+        self.rotate = True
+        installer.redeploy_watcher(self.root, self.ids, self.stage, self.run_fake, self.lines.append)
+        self.assertTrue(self.lines[-1].startswith("PASS watcher on this tree"), self.lines)
+
+    def ready_to_install(self) -> None:
+        (self.root / installer.WATCH_ROOMS).write_text(json.dumps({"나와의 채팅": {"id": "4401"}}, ensure_ascii=False))
+        for path, source in ((installer.CARD_CHECKER, HERE / "check-card-discord"), (installer.KAKAO, KAKAO_SYSTEM / "kakao.py")):
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_bytes(source.read_bytes())
+            (self.root / path).chmod(0o755)
+        for name, data in (("kakao-vault", b"helper"), ("vault-request", b"new wrapper"), ("kakao-card-check", b"check")):
+            (self.stage / name).write_bytes(data)
+            (self.stage / name).chmod(0o644)
+        self.enterContext(unittest.mock.patch.dict(installer.PINS, {"kakao-vault": hashlib.sha256(b"helper").hexdigest()}))
 
     def test_owner_self_is_the_self_chat_with_one_y(self) -> None:
         rooms = self.root / installer.WATCH_ROOMS
@@ -334,15 +391,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_an_install_that_does_not_verify_rolls_itself_back(self) -> None:
         self.vault_env()
-        (self.root / installer.WATCH_ROOMS).write_text(json.dumps({"나와의 채팅": {"id": "4401"}}, ensure_ascii=False))
-        for path, source in ((installer.CARD_CHECKER, HERE / "check-card-discord"), (installer.KAKAO, KAKAO_SYSTEM / "kakao.py")):
-            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
-            (self.root / path).write_bytes(source.read_bytes())
-            (self.root / path).chmod(0o755)
-        for name, data in (("kakao-vault", b"helper"), ("vault-request", b"new wrapper")):
-            (self.stage / name).write_bytes(data)
-            (self.stage / name).chmod(0o644)
-        self.enterContext(unittest.mock.patch.dict(installer.PINS, {"kakao-vault": hashlib.sha256(b"helper").hexdigest()}))
+        self.ready_to_install()
         prompts: list[str] = []
         # The wrapper probe answers rc 0 and logs nothing: verify cannot pass.
         with self.assertRaisesRegex(installer.Stop, "rolled back"):
@@ -351,8 +400,8 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(prompts, ["이대로? [Y/n] "] * 2)
         self.assertIn("PASS installed", self.lines)
         self.assertTrue(any(l.startswith("REFUSE") and l.endswith("rolling back") for l in self.lines), self.lines)
-        for path in (installer.HELPER, installer.ROOMS, installer.VAULT_CFG, installer.SUDO, installer.WATCH_BACKUP,
-                     installer.WRAPPER_MARK, installer.VAULT / "discord.env"):
+        for path in (installer.HELPER, installer.DISCORD_CHECK, installer.ROOMS, installer.VAULT_CFG, installer.SUDO,
+                     installer.SUDO_CHECK, installer.WATCH_BACKUP, installer.WRAPPER_MARK, installer.STALE_TOKEN):
             self.assertFalse((self.root / path).exists(), path)
         self.assertEqual((self.root / installer.WRAPPER).read_bytes(), b"old wrapper")
         self.assertEqual((self.root / installer.WATCH_SRC / "setups/discord-aoe/kakao-proof.ts").read_text(), "// old watcher\n")
@@ -380,7 +429,7 @@ class InstallerTests(unittest.TestCase):
 
 
 class WrapperChainTests(unittest.TestCase):
-    """vault-request -> kakao-vault --check -> check-card-discord (loopback Discord) -> kakao-vault --send."""
+    """vault-request -> kakao-vault --check -> kakao-card-check (loopback Discord) -> kakao-vault --send."""
 
     def setUp(self) -> None:
         self.discord = test_check_card_discord.DiscordCardTests()
@@ -399,13 +448,21 @@ class WrapperChainTests(unittest.TestCase):
         (root / "reply-rooms.json").chmod(0o640)
         (root / "kakao.py").write_text(SENDER)
         self.sent = root / "sent.jsonl"
+        kakao_config = root / "dori-kakao.json"
+        kakao_config.write_text(json.dumps({"owner_reply": {"channel_id": "1", "bot_id": "2"}}))
+        kakao_config.chmod(0o644)
+        check_settings = root / "check.json"
+        check_settings.write_text(json.dumps({
+            "CARD_LIB": str(test_check_card_discord.CHECKER), "VAULT_CONFIG": str(self.discord.config_file),
+            "KAKAO_CONFIG": str(kakao_config), "CONFIG_OWNER": os.getuid(), "ACCOUNT": self.discord.account}))
         settings = root / "settings.json"
         settings.write_text(json.dumps({
             "ROOMS": str(root / "reply-rooms.json"), "DRAFTS": str(root / "drafts"), "OUTBOX": str(root / "outbox"),
             "SCRATCH": str(root / "state"), "TRIGGERS": str(root / "kakao-replay.log"), "LOG": str(root / "reply.jsonl"),
             "PROOF_SOCKET": f"kakao-vault-chain-{os.getpid()}", "CONFIG_OWNER": os.getuid(),
             "KAKAO": [sys.executable, "-I", str(root / "kakao.py"), str(self.sent)],
-            "DISCORD_CHECKER": self.discord.command()}))
+            "DISCORD_CHECK": [sys.executable, "-IB", "-c", CHECK_BOOT, str(KAKAO_SYSTEM / "kakao-card-check.py"),
+                              str(check_settings), str(self.discord.port)]}))
         vault = [sys.executable, "-IB", "-c", BOOT, str(KAKAO_SYSTEM / "kakao-vault.py"), str(settings)]
         requests = {name: {**entry, "argv": [*vault, *entry["argv"][1:]]} for name, entry in installer.REQUESTS.items()
                     if entry["argv"][0] == installer.VAULT_BIN}
