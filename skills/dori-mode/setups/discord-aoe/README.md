@@ -103,7 +103,7 @@ One `KEY=VALUE` per line, `#` comments, absolute paths (neither systemd nor the 
 | `DORI_FILE_RELAY_DORIS`, `DORI_FILE_RELAY_MAX_BYTES`, `DORI_FILE_RELAY_SETTLE_SEC`, `DORI_FILE_RELAY_INTERVAL`, `DORI_FILE_RELAY_MAX_DEPTH` | no | no | Files between Dori accounts on a host (step 4): the Dori accounts and their lead inboxes (the service needs two or more), the size cap (100 MiB), how long a file must stay unchanged (10 s), the scan interval (10 s) and how many folders deep a file may sit (12); read by `dori-file-relay` on the host that may `sudo -n -u` the others |
 | `DORI_GOOGLE_ACCOUNT`, `DORI_GOOGLE_EVENTS`, `DORI_GOOGLE_STATE`, `DORI_GOOGLE_INTERVAL_MS`, `DORI_GOOGLE_WINDOW_MIN`, `DORI_GOOGLE_TIME_ZONE` | no | no | Google mail and calendar watcher; it runs when its unit `dori-google-watch` is enabled, these only tune it ([table](#google-mail-and-calendar)) |
 | `DORI_KAKAO_SELF_ID` | no | no | Turns the KakaoTalk watcher on (unset: `KAKAO_WATCH_OFF`) |
-| `DORI_KAKAO_OWNER_ID`, `DORI_KAKAO_MENTION`, `DORI_KAKAO_STATE_DIR`, `DORI_KAKAO_INBOX`, `DORI_KAKAO_CLI`, `DORI_KAKAO_POLL_MS`, `DORI_KAKAO_SWEEP_MS`, `DORI_KAKAO_DISCOVER_MS`, `DORI_KAKAO_AUTH_FAILS` | no | no | Tune the KakaoTalk watcher ([table](#kakaotalk)) |
+| `DORI_KAKAO_OWNER_ID`, `DORI_KAKAO_MENTION`, `DORI_KAKAO_STATE_DIR`, `DORI_KAKAO_INBOX`, `DORI_KAKAO_CLI`, `DORI_KAKAO_POLL_MS`, `DORI_KAKAO_SWEEP_MS`, `DORI_KAKAO_DISCOVER_MS`, `DORI_KAKAO_NEW_ROOM_BACKLOG_S`, `DORI_KAKAO_AUTH_FAILS` | no | no | Tune the KakaoTalk watcher ([table](#kakaotalk)) |
 | `DORI_KAKAO_ACCOUNT_FILE`, `DORI_KAKAO_DEVICE_TYPE` | no | the file it names is | Login only (`kakao-login.ts`); the password lives in that separate 0600 file, never in `dori.env` |
 | `DORI_USAGE_DIR`, `DORI_USAGE_SNAP_DIR` | no | no | Usage screenshot ([below](#usage-screenshot)) |
 | `DORI_SLACK_TOKEN`, `DORI_SLACK_COOKIE`, `DORI_TELEGRAM_TOKEN` | no | yes | Other messengers: `dori send slack\|telegram`, `dori presence`, `dori inbound slack\|telegram` |
@@ -309,6 +309,7 @@ you are signed in. `DORI_KAKAO_DEVICE_TYPE` (default `tablet`) picks the second-
 | `DORI_KAKAO_POLL_MS` | `8000` | Pause between two polls of all rooms |
 | `DORI_KAKAO_SWEEP_MS` | `300000` | Mark-read sweep interval |
 | `DORI_KAKAO_DISCOVER_MS` | `20000` | New-room discovery interval |
+| `DORI_KAKAO_NEW_ROOM_BACKLOG_S` | `600` | A room seen for the first time takes in its messages of the last this many seconds; older backlog is skipped |
 | `DORI_KAKAO_AUTH_FAILS` | `3` | `invalid access token (status -950)` replies in a row before the one refresh, and again before polling stops (below) |
 | `DORI_KAKAO_PROOF_SOCKET` | `dori-kakao-proof` | Linux abstract Unix attestation socket; `off` disables it. Normal watch only, never `--once` or `--mark-read` |
 | `DORI_KAKAO_ACCOUNT_FILE`, `DORI_KAKAO_DEVICE_TYPE` | none, `tablet` | Login only |
