@@ -321,7 +321,11 @@ class MisStatus(unittest.TestCase):
                                           "dateColumn": ["DAY"]}, "mapping": {"done": "completed", "odd": "approved"}}
         self.assertEqual(fill(PROBE, d, {}), {"dataset": ["mainframe", "form", "ds_list"], "total": ["mainframe", "form", "cnt"],
                                              "ownerColumn": "OWNER", "idColumn": "DOC", "stateColumn": "STAT", "dateColumn": "DAY",
-                                             "mapping": {"done": "completed"}, "guild": "2" * 19})
+                                             "ownerMatched": False, "mapping": {"done": "completed"}, "guild": "2" * 19})
+        held = {**PROBE, "datasets": [{**PROBE["datasets"][0], "owner": ["DAY"]}]}
+        self.assertEqual({k: fill(held, d, {})[k] for k in ("ownerColumn", "ownerMatched")}, {"ownerColumn": "DAY", "ownerMatched": True})
+        both = {**PROBE, "datasets": [{**PROBE["datasets"][0], "owner": ["DAY", "OWNER"]}]}
+        self.assertEqual({k: fill(both, d, {})[k] for k in ("ownerColumn", "ownerMatched")}, {"ownerColumn": "OWNER", "ownerMatched": True})
         self.assertEqual(fill(PROBE, d, {"guild": "1" * 18})["guild"], "1" * 18)
         self.assertIsNone(fill(PROBE, {**d, "columns": {**d["columns"], "dateColumn": ["WHEN"]}}, {}))
         self.assertIsNone(fill({**PROBE, "totals": PROBE["totals"] * 2}, d, {}))
@@ -362,6 +366,30 @@ class MisStatus(unittest.TestCase):
             self.assertFalse(any("self-value" in line for line in shown))
             self.assertTrue(run(["Y"], tree={"menus": [], "calls": []}))
             self.assertNotIn("menu", json.loads(target.read_text()))
+
+    def test_staged_owner_value_is_used_only_when_the_probe_found_it(self):
+        d = {"guild": "2" * 19, "ownerValue": "Fiction Owner", "mapping": {"done": "completed"},
+             "columns": {"ownerColumn": ["OWNER"], "idColumn": ["DOC"], "stateColumn": ["STAT"], "dateColumn": ["DAY"]}}
+        held = {**PROBE, "datasets": [{**PROBE["datasets"][0], "owner": ["OWNER"]}]}
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "mis-status.json"
+            shown, secrets = [], []
+
+            def run(probe):
+                def secret(q):
+                    secrets.append(q)
+                    return "typed-value"
+                return INSTALL["prefilled"]({"menus": [], "calls": []}, lambda m: probe, d, "https://example.invalid/list",
+                                            target, lambda _: "", secret, shown.append, os.getgid())
+
+            self.assertTrue(run(held))
+            self.assertEqual(secrets, [])
+            self.assertEqual(json.loads(target.read_text())["ownerValue"], "Fiction Owner")
+            self.assertTrue(run(PROBE))
+            self.assertEqual(len(secrets), 1)
+            self.assertEqual(json.loads(target.read_text())["ownerValue"], "typed-value")
+            self.assertIn("the staged owner value was not found in this list", shown)
+            self.assertFalse(any("Fiction Owner" in line or "typed-value" in line for line in shown))
 
     def test_defaults_file_is_a_root_only_json_object_named_safely(self):
         with tempfile.TemporaryDirectory() as temp:

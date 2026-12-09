@@ -19,7 +19,7 @@ from pathlib import Path
 
 V2_NAME = "root-vault-mis-status-v2-1.py"
 # MIS v2.1's installer (#609). Its PINS are the installed state this release requires.
-V2_PIN = "7eac6da1a86e13f297196307f2625e173df3c315cee4162b0087b239976accef"
+V2_PIN = "d94a6b8eb4c423cf5d205c88d76b7d9cd70640406beebcac012b1f1410c2db9e"
 PINS = {
     "portal-read.ts": "fe3bff547ea1070701de15dee709c287e101021e61a4835e5be918384a84dea5",
     "portal-owner-read": "651a9bc88f3527dd508fab43ea8fe8791c12f38ef031e988179449307773647d",
@@ -329,8 +329,10 @@ def probe_all(urls, stage, base, defaults):
 
 
 def probe_and_policies(urls, stage, base, defaults=None):
+    # With a defaults file the pages are the staged ones only: a source without an address
+    # stays skipped and is never asked for.
     prefill = defaults is not None and not urls
-    urls = urls or (default_urls(defaults) if prefill else {}) or ask_urls(input, print)
+    urls = urls or (default_urls(defaults) if prefill else ask_urls(input, print))
     if not urls:
         print("no source URL given; nothing probed (run the probe line later)", flush=True)
         return
@@ -344,9 +346,9 @@ def probe_and_policies(urls, stage, base, defaults=None):
     target = Path("/") / POLICY
     if prefill and prefilled(urls, probes, defaults, target, input, print, group, base, hint):
         return
-    if prefill:
-        more = {n: u for n, u in ask_urls(input, print).items() if n not in urls}
-        probes.update(probe_all(more, stage, base, defaults))
+    if not probes:
+        print("no page could be probed; nothing written (run the probe line later)", flush=True)
+        return
     write_sources(probes, target, input, getpass.getpass, print, group, base, hint)
 
 

@@ -161,8 +161,8 @@ With no URL arguments:
 3. One summary lists every source: settled, page not recognised, probe failed, or no
    address. The installer asks once `이대로? [Y/n]`. Enter or `y` writes all settled sources
    in one write and keeps other sources and queries. No owner filter is prefilled.
-4. `n`, or nothing settled, asks URLs for the sources not yet probed, then goes source by
-   source as before. Re-run the
+4. `n`, or nothing settled, goes field by field for the probed pages only. A source without
+   a default address stays skipped and is never asked for. Re-run the
 probes and policy writer alone, from the same stage (pins of the installed files are
 checked): replace `--install` with `--probe`. Query references are then added by root
 to `queries` as for MIS.

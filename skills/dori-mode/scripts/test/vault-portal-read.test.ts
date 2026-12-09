@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
-import { guardedRead, type Load } from "../../setups/moodori-vpn-keep/mis-status.ts";
+import { guardedRead, type Load, probeRead } from "../../setups/moodori-vpn-keep/mis-status.ts";
 import { portalProbe, type Query, type Source, sourceRead } from "../../setups/moodori-vpn-keep/portal-read.ts";
 import { tryEdgeLock } from "../../setups/moodori-vpn-keep/vault-edge.ts";
 import { ask, board, edu, eduQ, iris, irisQ, SECRET, sources } from "./portal-fixtures.ts";
@@ -183,6 +183,19 @@ test.skipIf(process.platform === "win32")("missing record, unmapped state and a 
     // A table shows one page only: a missing row there is not proof of absence.
     await expect(sourceRead("education", sources["education"]!, { ...eduQ, key: "Course on page 2" }, edge.sock, fast())).rejects.toThrow("unavailable");
     await expect(sourceRead("iris", { ...sources["iris"]!, mapping: { "not-yet": "not_started" } }, irisQ, edge.sock, fast())).rejects.toThrow("unavailable");
+    expect(edge.log.closed).toEqual(edge.log.created);
+  } finally { await edge.stop(); }
+});
+
+test.skipIf(process.platform === "win32")("MIS probe given the staged owner value names only the columns holding it, never the value", async () => {
+  const edge = fakeEdge(lockFile());
+  try {
+    const owners = async (owner?: string) => (await probeRead(iris, edge.sock, fast(), undefined, owner)).datasets.map(d => d.owner);
+    expect(await owners(SECRET.person)).toEqual([["OWN"]]);
+    expect(await owners("Nobody Here")).toEqual([[]]);
+    expect(await owners()).toEqual([undefined]);
+    const text = JSON.stringify(await probeRead(iris, edge.sock, fast(), undefined, SECRET.person));
+    for (const s of Object.values(SECRET)) expect(text).not.toContain(s);
     expect(edge.log.closed).toEqual(edge.log.created);
   } finally { await edge.stop(); }
 });

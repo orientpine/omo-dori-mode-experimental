@@ -197,6 +197,9 @@ out of the release. Keys:
   candidate column ids.
 - `mapping`: site state label to state.
 - `guild`.
+- `ownerValue` (optional): the owner's value in the owner column. The installer passes it
+  to the list probe on stdin (never argv). The probe answers only which column ids hold it
+  in some row, never the value or a row.
 
 After the menu-tree probe and the list probe, the installer settles each of these, or
 gives up when any is missing or ambiguous:
@@ -206,8 +209,9 @@ gives up when any is missing or ambiguous:
 - the mapping and the guild (an existing policy's guild wins).
 
 It prints that summary (no list value) and asks once `이대로? [Y/n]`. Enter or `y` writes
-the policy. The owner-column value cannot come from a masked probe, so it is the one
-typed answer (hidden). `n`, or anything unsettled, falls back to the field-by-field prompts
+the policy. The owner column is the candidate the probe found holding `ownerValue` (or the
+one column that holds it). When the value was found there, nothing else is typed. When it
+was not, or none is staged, the owner value is the one typed answer (hidden). `n`, or anything unsettled, falls back to the field-by-field prompts
 below, unchanged.
 
 Re-run the probe and policy writer alone (pins of the installed files are checked):

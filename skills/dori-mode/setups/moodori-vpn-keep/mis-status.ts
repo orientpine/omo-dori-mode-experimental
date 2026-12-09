@@ -116,7 +116,9 @@ function snapshot(s: Omit<Site, "queries">, q: Omit<Query, "owner_text">, now: n
 // property paths, dataset column ids/declared types and, per column, the type
 // and length of the first row's value. Never a value, a data-derived key or a
 // number other than row counts.
-function structure() {
+// `owner`, when given, is the installer's staged owner value: each dataset then also
+// lists the ids of the columns in which some row equals it, never the value or a row.
+function structure(owner: string | null) {
   const g = globalThis as unknown as { nexacro: { getApplication(): object } };
   const name = /^[A-Za-z_]\w{0,63}$/;
   const safe = (k: unknown): k is string => typeof k === "string" && name.test(k) && !/\d{5}/.test(k)
@@ -125,7 +127,7 @@ function structure() {
     getColumnInfo?(i: number): { type?: unknown; size?: unknown } | undefined; getColumn(r: number, c: string): unknown };
   const isDs = (o: { getRowCount?: unknown; getColCount?: unknown; getColID?: unknown; getColumn?: unknown }) => typeof o.getRowCount === "function" && typeof o.getColCount === "function"
     && typeof o.getColID === "function" && typeof o.getColumn === "function";
-  const datasets: { path: string[]; rows: number; columns: unknown[] }[] = [];
+  const datasets: { path: string[]; rows: number; columns: unknown[]; owner?: string[] }[] = [];
   const grids: { path: string[]; binds: string }[] = [];
   const numbers: { path: string[]; n: number }[] = [];
   const calls: string[][] = [];
@@ -151,7 +153,9 @@ function structure() {
           first: rows > 0 ? { t: v === null ? "null" : typeof v, len: typeof v === "string" ? v.length : null } : null,
         });
       }
-      datasets.push({ path, rows, columns });
+      const has = (id: string) => { for (let r = 0; r < Math.min(rows, 9999); ++r) if (d.getColumn(r, id) === owner) return true; return false; };
+      datasets.push({ path, rows, columns,
+        ...(owner ? { owner: columns.flatMap(c => (c as { id: unknown }).id && has((c as { id: string }).id) ? [(c as { id: string }).id] : []) } : {}) });
       return;
     }
     if (path.length >= 12 || "nodeType" in o) return;
@@ -263,7 +267,8 @@ function invoke(path: string[], arg: string | null) {
 }
 
 export type Probe = {
-  datasets: { path: string[]; rows: number; columns: { id: string | null; type?: string | null; size?: number | null; first?: { t: string; len: number | null } | null }[] }[];
+  datasets: { path: string[]; rows: number; columns: { id: string | null; type?: string | null; size?: number | null; first?: { t: string; len: number | null } | null }[];
+    owner?: string[] }[];
   grids: { path: string[]; binds: string }[];
   totals: { path: string[]; rows_of: number[] }[];
   calls: string[][];
@@ -281,8 +286,9 @@ export function cleanProbe(raw: unknown): Probe {
   const int = (v: unknown, max: number) => Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= max ? v as number : null;
   const kinds = ["string", "number", "boolean", "undefined", "object", "null", "bigint"];
   return {
-    datasets: r.datasets.slice(0, 64).flatMap((d: { path: unknown; rows: unknown; columns: unknown }) => !path(d.path) ? [] : [{
+    datasets: r.datasets.slice(0, 64).flatMap((d: { path: unknown; rows: unknown; columns: unknown; owner?: unknown }) => !path(d.path) ? [] : [{
       path: path(d.path)!, rows: int(d.rows, 1e7) ?? fail(),
+      ...(d.owner === undefined ? {} : { owner: (Array.isArray(d.owner) ? d.owner : fail()).slice(0, 200).flatMap(id => name(id) ? [name(id)!] : []) }),
       columns: (Array.isArray(d.columns) ? d.columns : fail()).slice(0, 200).map((c: { id?: unknown; type?: unknown; size?: unknown; first?: unknown } | null) => {
         const id = name(c?.id);
         if (!id) return { id: null };
@@ -546,7 +552,7 @@ export async function menuTreeRead(url: string, sock: string, o: Load): Promise<
   });
 }
 
-export async function probeRead(url: string, sock: string, o: Load, menu?: Menu): Promise<Probe> {
+export async function probeRead(url: string, sock: string, o: Load, menu?: Menu, owner?: string): Promise<Probe> {
   if (!httpsUrl(url) || (menu && !validMenu(menu))) return fail();
   begin(o);
   return ownTab(sock, o.end, async tab => {
@@ -554,7 +560,7 @@ export async function probeRead(url: string, sock: string, o: Load, menu?: Menu)
     if (menu?.search) await searchWhenReady(tab, menu.search, o);
     // Forms load after the application: keep looking until a list has rows.
     for (const end = o.end - SCAN_RESERVE_MS; ;) {
-      const p = cleanProbe(await evaluate(tab, `(${structure.toString()})()`));
+      const p = cleanProbe(await evaluate(tab, `(${structure.toString()})(${JSON.stringify(owner || null)})`));
       if (p.datasets.some(d => d.rows > 0) || Date.now() > end) return p;
       await o.sleep(250);
     }
@@ -583,8 +589,13 @@ if (import.meta.main) {
     if (!probe && !tree && (!/^[a-f0-9]{32}$/.test(first!) || !/^[1-9]\d{16,19}\/[1-9]\d{16,19}$/.test(second!))) fail();
     let read: () => Promise<unknown>;
     if (tree) read = () => menuTreeRead(second!, socketPath, budget);
-    else if (probe) read = () => probeRead(second!, socketPath, budget, extra.length
-      ? { call: extra[0]!.split("."), arg: extra[1]!, ...(extra[2] ? { search: extra[2].split(".") } : {}) } : undefined);
+    else if (probe) {
+      // The installer's staged owner value comes on stdin (never argv, which other users can list).
+      const owner = (await Bun.stdin.text()).trim();
+      if (owner.length > 200) fail();
+      read = () => probeRead(second!, socketPath, budget, extra.length
+        ? { call: extra[0]!.split("."), arg: extra[1]!, ...(extra[2] ? { search: extra[2].split(".") } : {}) } : undefined, owner);
+    }
     else {
       const profile = readFileSync("/etc/dori-vault/mis-status.json");
       const digest = createHash("sha256").update(profile).digest("hex");

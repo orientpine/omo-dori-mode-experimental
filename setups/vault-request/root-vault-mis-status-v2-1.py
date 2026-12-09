@@ -37,7 +37,7 @@ BASE_CHECKER = "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a
 FILES = ("vault-edge.ts", "mis-status.ts", "mis-owner-read", "keep.ts")
 PINS = {
     "vault-edge.ts": "6becb6c18e14a4f8593f674443f28894484d893a0b8badf838db93f0c50cd047",
-    "mis-status.ts": "01e51f51461aaeacb0d2da7c0c34702b952ba8facabd5b6649c5d5d1a9b882b8",
+    "mis-status.ts": "9387a780ebfb8c998882a7993a354c30d0da4c5653cefabdcf28e38732e4aa34",
     "mis-owner-read": "ccad72b54988270d026bc58c30511248238fee2b2c4a0bc01f4669364549d6e6",
     "keep.ts": "d095ff954a86d9079b9a147279231029557f5e133428249330b982dff64367ad",
     "mis-request.json": "11430f85beedad5cb668650f073f3a552e30f1dbcdaa442bae3d47141ea6480d",
@@ -267,8 +267,13 @@ def prefill_policy(probe, defaults, old):
     for i, d in enumerate(probe["datasets"]):
         ids = [c["id"] for c in d["columns"] if c.get("id")]
         pick = {k: next((c for c in names.get(k, []) if c in ids), None) for k in ROLES}
+        # Columns the probe saw holding the staged owner value (masked: ids only).
+        held = d.get("owner") or []
+        owner = (next((c for c in names.get("ownerColumn", []) if c in held), None)
+                 or (held[0] if len(held) == 1 else None) or pick["ownerColumn"])
+        pick["ownerColumn"] = owner
         if all(pick.values()):
-            found.append((i, pick))
+            found.append((i, {**pick, "ownerMatched": owner in held}))
     if len(found) != 1:
         return None
     i, pick = found[0]
@@ -281,9 +286,15 @@ def prefill_policy(probe, defaults, old):
     return {"dataset": probe["datasets"][i]["path"], "total": totals[0]["path"], **pick, "mapping": mapping, "guild": guild}
 
 
+def staged_owner(defaults):
+    v = defaults.get("ownerValue")
+    return v if isinstance(v, str) and 0 < len(v) <= 200 else ""
+
+
 def prefilled(tree, probe, defaults, url, target, ask, secret, say, group):
-    """One Y for everything the probes and defaults settle; the owner-column value (never
-    derivable from a masked probe) is the only typed answer. False means: ask field by field."""
+    """One Y for everything the probes and defaults settle. The staged owner value is used
+    only if the probe found it in the chosen owner column; otherwise that value is the only
+    typed answer (hidden). False means: ask field by field."""
     old = json.loads(target.read_bytes()) if target.exists() else {}
     has_menu = any(m["rows"] for m in tree["menus"])
     menu = prefill_menu(tree, defaults) if has_menu else None
@@ -295,12 +306,17 @@ def prefilled(tree, probe, defaults, url, target, ask, secret, say, group):
     say(f"  menu     {menu['label']} -> {'.'.join(menu['call'])}({menu['arg']})" if menu else "  menu     none (the list loads with the page)")
     say(f"  list     {'.'.join(fill['dataset'])}, total {'.'.join(fill['total'])}")
     say("  columns  " + ", ".join(f"{k}={fill[k]}" for k in ROLES))
+    staged = staged_owner(defaults) if fill["ownerMatched"] else ""
+    say("  owner    staged value (hidden), found in the owner column" if staged
+        else "  owner    value to type after Y (hidden)")
     say("  states   " + ", ".join(f"{k}->{v}" for k, v in fill["mapping"].items()))
     say(f"  guild    {fill['guild']}")
     if ask("이대로? [Y/n] ").strip().lower() not in ("", "y"):
         say("not accepted; asking field by field")
         return False
-    owner_value = secret("your value in the owner column (not echoed): ")
+    if not staged and staged_owner(defaults):
+        say("the staged owner value was not found in this list")
+    owner_value = staged or secret("your value in the owner column (not echoed): ")
     need(owner_value and len(owner_value) <= 200)
     policy = {"guild": fill["guild"], "url": url, "dataset": fill["dataset"], "total": fill["total"],
               **{k: fill[k] for k in ROLES}, "ownerValue": owner_value, "mapping": fill["mapping"],
@@ -454,11 +470,11 @@ def wait_ready(seconds):
     return False
 
 
-def vault_json(args, stage, name):
+def vault_json(args, stage, name, stdin=b""):
     vault = pwd.getpwuid(VAULT_UID)
     p = subprocess.run([BUN, str(Path("/") / KEEP / "mis-status.ts"), *args], user=VAULT_UID, group=VAULT_UID,
                        extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": vault.pw_dir, "USER": vault.pw_name,
-                                             "LANG": "C.UTF-8"}, cwd=vault.pw_dir, stdin=subprocess.DEVNULL,
+                                             "LANG": "C.UTF-8"}, cwd=vault.pw_dir, input=stdin,
                        capture_output=True, timeout=120)
     need(len(p.stdout) <= 1 << 20)
     out = json.loads(p.stdout)
@@ -477,7 +493,8 @@ def probe_and_policy(url, stage, defaults=None):
     tree = vault_json(["--menu-tree", url], stage, "mis-menu-tree.json")
     group = pwd.getpwuid(VAULT_UID).pw_gid
     def probe(menu):
-        return vault_json(["--probe", url, *([".".join(menu["call"]), menu["arg"]] if menu else [])], stage, "mis-probe.json")
+        return vault_json(["--probe", url, *([".".join(menu["call"]), menu["arg"]] if menu else [])], stage, "mis-probe.json",
+                          staged_owner(defaults or {}).encode())
 
     if defaults is not None and prefilled(tree, probe, defaults, url, Path("/") / POLICY, input, getpass.getpass, print, group):
         return
