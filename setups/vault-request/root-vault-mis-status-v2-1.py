@@ -492,7 +492,8 @@ def wait_ready(seconds):
 
 def vault_json(args, stage, name, stdin=b""):
     vault = pwd.getpwuid(VAULT_UID)
-    p = subprocess.run([BUN, str(Path("/") / KEEP / "mis-status.ts"), *args], user=VAULT_UID, group=VAULT_UID,
+    # the vault user's own group (as systemd runs the keeper), not a group that merely shares its number
+    p = subprocess.run([BUN, str(Path("/") / KEEP / "mis-status.ts"), *args], user=VAULT_UID, group=vault.pw_gid,
                        extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": vault.pw_dir, "USER": vault.pw_name,
                                              "LANG": "C.UTF-8"}, cwd=vault.pw_dir, input=stdin,
                        capture_output=True, timeout=120)

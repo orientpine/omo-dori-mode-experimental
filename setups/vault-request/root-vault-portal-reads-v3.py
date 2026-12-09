@@ -19,7 +19,7 @@ from pathlib import Path
 
 V2_NAME = "root-vault-mis-status-v2-1.py"
 # MIS v2.1's installer (#609). Its PINS are the installed state this release requires.
-V2_PIN = "41791910df9f5118fc538961ef180c68e6c8166f4e3c0b1492fa3b6bc13ab686"
+V2_PIN = "784cab60b01594a6b5c77b25ee047e33922ef71f9654eefca829d41ce334d9a7"
 PINS = {
     "portal-read.ts": "daa9213b565af201503bd90c0eda2ca0b58a8abd3c3819bd0edef37f04810a7f",
     "portal-owner-read": "651a9bc88f3527dd508fab43ea8fe8791c12f38ef031e988179449307773647d",
@@ -321,7 +321,7 @@ def probe(url, stage, name, base, labels=None, owner=""):
     # header labels and the owner value go on stdin: argv is visible to every local user
     given = {**({"labels": labels} if labels else {}), **({"owner": owner} if owner else {})}
     p = subprocess.run([base["BUN"], str(Path("/") / base["KEEP"] / "portal-read.ts"), "--probe", url], user=VAULT_UID,
-                       group=VAULT_UID, extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": vault.pw_dir,
+                       group=vault.pw_gid, extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": vault.pw_dir,
                                                               "USER": vault.pw_name, "LANG": "C.UTF-8"},
                        cwd=vault.pw_dir, input=json.dumps(given, ensure_ascii=False).encode(), capture_output=True, timeout=120)
     base["need"](len(p.stdout) <= 1 << 20)
