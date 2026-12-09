@@ -301,3 +301,83 @@ class MisStatus(unittest.TestCase):
         for bad in ("1", "-1", "\u00b2"):
             with self.assertRaisesRegex(RuntimeError, "search call number: enter a number from 0 to 0"):
                 run([bad])
+
+    def test_defaults_settle_the_menu_only_when_one_row_and_one_call_match(self):
+        pick = INSTALL["prefill_menu"]
+        self.assertEqual(pick(TREE, {"menu": {"form": "work::ext_list.xfdl"}}),
+                         {"call": ["mainframe", "frame", "set_formurl"], "arg": "work::ext_list.xfdl", "label": "ext list"})
+        self.assertEqual(pick(TREE, {"menu": {"form": "nope.xfdl", "label": "approval"}})["arg"], "work::appr.xfdl")
+        self.assertIsNone(pick(TREE, {"menu": {"label": "l"}}))
+        self.assertIsNone(pick(TREE, {}))
+        two_frames = {**TREE, "calls": [["mainframe", "a", "set_formurl"], ["mainframe", "b", "set_formurl"]]}
+        self.assertIsNone(pick(two_frames, {"menu": {"label": "ext"}}))
+        no_forms = {"menus": [{"path": ["m"], "rows": [{"id": "M100", "label": "ext list", "form": ""}]}],
+                    "calls": [["mainframe", "frame", "set_formurl"], ["mainframe", "gfn_openMenu"]]}
+        self.assertEqual(pick(no_forms, {"menu": {"label": "ext"}})["call"], ["mainframe", "gfn_openMenu"])
+
+    def test_defaults_settle_the_list_only_when_every_part_is_unique(self):
+        fill = INSTALL["prefill_policy"]
+        d = {"guild": "2" * 19, "columns": {"ownerColumn": ["EMP_NO", "OWNER"], "idColumn": ["DOC"], "stateColumn": ["STAT"],
+                                          "dateColumn": ["DAY"]}, "mapping": {"done": "completed", "odd": "approved"}}
+        self.assertEqual(fill(PROBE, d, {}), {"dataset": ["mainframe", "form", "ds_list"], "total": ["mainframe", "form", "cnt"],
+                                             "ownerColumn": "OWNER", "idColumn": "DOC", "stateColumn": "STAT", "dateColumn": "DAY",
+                                             "mapping": {"done": "completed"}, "guild": "2" * 19})
+        self.assertEqual(fill(PROBE, d, {"guild": "1" * 18})["guild"], "1" * 18)
+        self.assertIsNone(fill(PROBE, {**d, "columns": {**d["columns"], "dateColumn": ["WHEN"]}}, {}))
+        self.assertIsNone(fill({**PROBE, "totals": PROBE["totals"] * 2}, d, {}))
+        self.assertIsNone(fill(PROBE, {**d, "mapping": {"odd": "approved"}}, {}))
+        self.assertIsNone(fill(PROBE, {**d, "guild": ""}, {}))
+
+    def test_one_y_writes_the_prefilled_policy_and_n_falls_back_to_field_prompts(self):
+        d = {"guild": "2" * 19, "menu": {"form": "work::ext_list.xfdl"}, "mapping": {"done": "completed"},
+             "columns": {"ownerColumn": ["OWNER"], "idColumn": ["DOC"], "stateColumn": ["STAT"], "dateColumn": ["DAY"]}}
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "mis-status.json"
+            shown, asked, probed = [], [], []
+
+            def run(answers, defaults=d, tree=TREE):
+                replies = iter(answers)
+
+                def ask(q):
+                    asked.append(q)
+                    return next(replies)
+                return INSTALL["prefilled"](tree, lambda m: probed.append(m) or PROBE, defaults, "https://example.invalid/list",
+                                            target, ask, lambda _: "self-value", shown.append, os.getgid())
+
+            self.assertFalse(run(["n"]))
+            self.assertFalse(target.exists())
+            self.assertFalse(run([], defaults={**d, "guild": ""}))
+            self.assertFalse(run([], defaults={**d, "menu": {"form": "nope.xfdl"}}))
+            self.assertEqual(len(probed), 2)
+            asked.clear()
+            self.assertTrue(run([""]))
+            self.assertEqual(asked, ["\uc774\ub300\ub85c? [Y/n] "])
+            self.assertEqual(probed[-1], {"call": ["mainframe", "frame", "set_formurl"], "arg": "work::ext_list.xfdl", "label": "ext list"})
+            self.assertEqual(target.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(json.loads(target.read_text()), {
+                "guild": "2" * 19, "url": "https://example.invalid/list", "dataset": ["mainframe", "form", "ds_list"],
+                "total": ["mainframe", "form", "cnt"], "ownerColumn": "OWNER", "idColumn": "DOC", "stateColumn": "STAT",
+                "dateColumn": "DAY", "ownerValue": "self-value", "mapping": {"done": "completed"},
+                "menu": {"call": ["mainframe", "frame", "set_formurl"], "arg": "work::ext_list.xfdl"}, "queries": {}})
+            self.assertFalse(any("self-value" in line for line in shown))
+            self.assertTrue(run(["Y"], tree={"menus": [], "calls": []}))
+            self.assertNotIn("menu", json.loads(target.read_text()))
+
+    def test_defaults_file_is_a_root_only_json_object_named_safely(self):
+        with tempfile.TemporaryDirectory() as temp:
+            stage = Path(temp)
+            load = INSTALL["load_defaults"]
+            self.assertIsNone(load(stage, None, os.geteuid()))
+            (stage / "mis-defaults.json").write_text(json.dumps({"guild": "2" * 19}))
+            (stage / "mis-defaults.json").chmod(0o600)
+            self.assertEqual(load(stage, "mis-defaults.json", os.geteuid()), {"guild": "2" * 19})
+            for bad in ("../x.json", "mis-defaults", ".hidden.json", "a/b.json"):
+                with self.assertRaises(ValueError):
+                    load(stage, bad, os.geteuid())
+            (stage / "mis-defaults.json").chmod(0o666)
+            with self.assertRaises(ValueError):
+                load(stage, "mis-defaults.json", os.geteuid())
+            (stage / "list.json").write_text("[]")
+            (stage / "list.json").chmod(0o600)
+            with self.assertRaises(ValueError):
+                load(stage, "list.json", os.geteuid())

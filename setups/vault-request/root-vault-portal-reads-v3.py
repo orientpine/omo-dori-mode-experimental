@@ -1,7 +1,9 @@
 #!/usr/bin/python3 -I
 """One owner root line, run after the MIS v2.1 line: register the read-only IRIS
 and company lookups, probe each named page with every value masked, then write
-each source's root-only policy after the owner confirms it with y. No draft, no
+each source's root-only policy after the owner confirms it with y. With a staged
+defaults file the page addresses come from it and each page's list and columns are
+recognised from the masked probe; one Y writes every settled source. No draft, no
 submit, no keeper restart (the keeper never loads the new files)."""
 import getpass
 import hashlib
@@ -17,9 +19,9 @@ from pathlib import Path
 
 V2_NAME = "root-vault-mis-status-v2-1.py"
 # MIS v2.1's installer (#609). Its PINS are the installed state this release requires.
-V2_PIN = "e55f5f38069c411dd9746c895b7a43e6cf2e3ca538a423449637c6b28158759a"
+V2_PIN = "7eac6da1a86e13f297196307f2625e173df3c315cee4162b0087b239976accef"
 PINS = {
-    "portal-read.ts": "e984d45feab059388bc6ccb5caa6f975c680b6d7fc97ba77e8916e44b7b432b7",
+    "portal-read.ts": "fe3bff547ea1070701de15dee709c287e101021e61a4835e5be918384a84dea5",
     "portal-owner-read": "651a9bc88f3527dd508fab43ea8fe8791c12f38ef031e988179449307773647d",
     "portal-request.json": "b5c3bc0abc90aff771ff35f848799803f1354682fd2cf1f3ba0f5849e5fea917",
 }
@@ -40,6 +42,25 @@ STATES = ("planned", "active", "closed", "not_started", "draft", "submitted", "p
           "returned", "accepted", "completed", "open")
 NAME = re.compile(r"[A-Za-z_]\w{0,63}")
 URL = re.compile(r"https://[^\s@/]+/\S{0,2000}")
+GUILD = re.compile(r"[1-9]\d{16,19}")
+# Generic list headers and state words (screen vocabulary, no site data). The probe only
+# reports which field a header equals; a staged defaults file adds per-site words or ids.
+LABELS = {
+    "title": ["제목", "글제목", "과제명", "교육명", "과정명", "교육과정명", "강좌명"],
+    "date": ["등록일", "작성일", "게시일", "등록일자", "작성일자", "일자", "날짜"],
+    "start": ["시작일", "과제시작일", "연구시작일", "협약시작일"],
+    "end": ["종료일", "과제종료일", "연구종료일", "협약종료일"],
+    "due": ["마감일", "기한", "제출기한", "이수기한", "교육기한"],
+    "state": ["상태", "진행상태", "이수여부", "이수상태", "수료여부"],
+    "evaluation": ["평가상태", "평가결과", "평가"],
+    "budget": ["예산상태", "예산"],
+    "report": ["보고서상태", "연차보고", "보고서"],
+    "required_hours": ["필수시간", "의무시간", "기준시간", "필수이수시간"],
+    "done_hours": ["이수시간", "인정시간", "수강시간"],
+}
+STATE_WORDS = {"완료": "completed", "이수": "completed", "수료": "completed", "미이수": "open", "진행중": "in_progress",
+               "진행": "in_progress", "대기": "pending", "접수": "pending", "반려": "returned", "제출": "submitted",
+               "제출완료": "submitted", "작성중": "draft", "임시저장": "draft", "승인": "accepted", "종료": "closed"}
 
 
 def v2(stage, uid):
@@ -192,9 +213,80 @@ def write_source(probe, name, url, target, ask, secret, say, group, base, guild_
     return True
 
 
-def probe(url, stage, name, base):
+def source_defaults(name, defaults):
+    """This source's staged defaults and its candidate header labels / column ids per field."""
+    sd = (defaults.get("sources") or {}).get(name) or {}
+    mine = sd.get("columns") or {}
+    cands = {f: list(dict.fromkeys([*mine.get(f, []), *LABELS.get(f, [])]))[:12] for f in ALLOWED[name]}
+    return sd, cands
+
+
+def prefill_source(name, url, result, defaults):
+    """The one list on the page that covers the most of this source's fields (header labels
+    for a table, column ids for a Nexacro dataset); None when no list or no unique best."""
+    sd, cands = source_defaults(name, defaults)
+    needs = {"title", "date"} if name in ("board", "library") else set()
+    best = []
+    if result["mode"] == "nexacro":
+        nx = result["nexacro"]
+        for i, d in enumerate(nx["datasets"]):
+            ids = [c["id"] for c in d["columns"] if c.get("id")]
+            cols = {f: next(c for c in cs if c in ids) for f, cs in cands.items() if any(c in ids for c in cs)}
+            totals = [t["path"] for t in nx["totals"] if i in t["rows_of"]]
+            key = next((c for c in sd.get("key", []) if c in ids), cols.get("title"))
+            if cols and needs <= set(cols) and len(totals) == 1:
+                best.append((len(cols), {"url": url, "mode": "nexacro", "dataset": d["path"], "total": totals[0],
+                                         "columns": cols, **({"key": key} if key else {})}))
+    else:
+        for i, t in enumerate(result["tables"]):
+            cols = {}
+            for j, c in enumerate(t["columns"]):
+                if c.get("match") in cands and c["match"] not in cols:
+                    cols[c["match"]] = j
+            if cols and needs <= set(cols) and 1 <= t["cols"] <= 64 and t["head"] <= 20:
+                empty = " ".join(str(sd.get("empty") or "").split())[:200] if t["cols"] >= 2 else ""
+                best.append((len(cols), {"url": url, "mode": "table", "table": i, "skip": t["head"], "cols": t["cols"],
+                                         **({"empty": empty} if empty else {}), "columns": cols,
+                                         **({"key": cols["title"]} if "title" in cols else {})}))
+    if not best or [n for n, _ in best].count(max(n for n, _ in best)) != 1:
+        return None
+    src = max(best, key=lambda b: b[0])[1]
+    if set(src["columns"]) & set(STATE_FIELDS):
+        src["mapping"] = {k: v for k, v in (sd.get("mapping") or STATE_WORDS).items() if v in STATES}
+    return src
+
+
+def prefilled(urls, probes, defaults, target, ask, say, group, base, hint=None):
+    """One Y for every source the probes and defaults settle; False means: ask source by source."""
+    old = json.loads(target.read_bytes()) if target.exists() else {}
+    guild = old.get("guild") or defaults.get("guild") or hint or ""
+    settled = {n: s for n, (result, url) in probes.items() if (s := prefill_source(n, url, result, defaults))}
+    if not settled or not GUILD.fullmatch(guild):
+        say("the defaults settled no source; asking source by source")
+        return False
+    say("prefilled from the staged defaults and the masked probes (no page value is shown):")
+    for n in SOURCES:
+        s = settled.get(n)
+        if s:
+            say(f"  {n:<10} {s['url']}  {s['mode']} list, fields {', '.join(s['columns'])}, key={'yes' if 'key' in s else 'no'}, "
+                f"no-results line={'yes' if 'empty' in s else 'no'}, {len(s.get('mapping', {}))} state labels")
+        else:
+            why = ("page probed, list not recognised" if n in probes else "probe failed" if n in urls else "no address found")
+            say(f"  {n:<10} skipped ({why})")
+    say(f"  guild      {guild}")
+    if ask("이대로? [Y/n] ").strip().lower() not in ("", "y"):
+        say("not accepted; asking source by source")
+        return False
+    policy = {"guild": guild, "sources": {**old.get("sources", {}), **settled}, "queries": old.get("queries", {})}
+    base["replace"](target, (json.dumps(policy, indent=2, ensure_ascii=False) + "\n").encode(), 0o640, group)
+    say(f"policy written root:dori-vault 0640 ({target}): {', '.join(settled)}")
+    return True
+
+
+def probe(url, stage, name, base, labels=None):
     vault = pwd.getpwuid(VAULT_UID)
-    p = subprocess.run([base["BUN"], str(Path("/") / base["KEEP"] / "portal-read.ts"), "--probe", url], user=VAULT_UID,
+    p = subprocess.run([base["BUN"], str(Path("/") / base["KEEP"] / "portal-read.ts"), "--probe", url,
+                        *([json.dumps(labels, ensure_ascii=False)] if labels else [])], user=VAULT_UID,
                        group=VAULT_UID, extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": vault.pw_dir,
                                                               "USER": vault.pw_name, "LANG": "C.UTF-8"},
                        cwd=vault.pw_dir, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
@@ -220,24 +312,42 @@ def ask_urls(ask, say):
     return urls
 
 
-def probe_and_policies(urls, stage, base):
-    urls = urls or ask_urls(input, print)
+def default_urls(defaults):
+    return {n: s["url"] for n, s in (defaults.get("sources") or {}).items()
+            if n in SOURCES and isinstance(s, dict) and isinstance(s.get("url"), str) and URL.fullmatch(s["url"])}
+
+
+def probe_all(urls, stage, base, defaults):
+    probes = {}
+    for name, url in urls.items():
+        try:
+            labels = source_defaults(name, defaults)[1] if defaults is not None else None
+            probes[name] = (probe(url, stage, name, base, labels), url)
+        except RuntimeError as e:
+            print(f"{e}; other sources continue", flush=True)
+    return probes
+
+
+def probe_and_policies(urls, stage, base, defaults=None):
+    prefill = defaults is not None and not urls
+    urls = urls or (default_urls(defaults) if prefill else {}) or ask_urls(input, print)
     if not urls:
         print("no source URL given; nothing probed (run the probe line later)", flush=True)
         return
     if not base["wait_ready"](180):
         sys.exit("INSTALLED; probes deferred: keeper not ready (outside the keep window or VPN down). Later run the "
-                 "same line with --probe instead of --install")
+                 "portal reads v3 probe line")
     group = pwd.getpwuid(VAULT_UID).pw_gid
     mis = Path("/") / MIS_POLICY
     hint = json.loads(mis.read_bytes()).get("guild") if mis.exists() else None
-    probes = {}
-    for name, url in urls.items():
-        try:
-            probes[name] = (probe(url, stage, name, base), url)
-        except RuntimeError as e:
-            print(f"{e}; other sources continue", flush=True)
-    write_sources(probes, Path("/") / POLICY, input, getpass.getpass, print, group, base, hint)
+    probes = probe_all(urls, stage, base, defaults)
+    target = Path("/") / POLICY
+    if prefill and prefilled(urls, probes, defaults, target, input, print, group, base, hint):
+        return
+    if prefill:
+        more = {n: u for n, u in ask_urls(input, print).items() if n not in urls}
+        probes.update(probe_all(more, stage, base, defaults))
+    write_sources(probes, target, input, getpass.getpass, print, group, base, hint)
 
 
 def write_sources(probes, target, ask, secret, say, group, base, hint=None):
@@ -255,31 +365,35 @@ def write_sources(probes, target, ask, secret, say, group, base, hint=None):
 def parse(argv):
     if not (len(argv) % 2 == 1 and argv[0:1] in (["--install"], ["--probe"])):
         raise ValueError("precondition")
-    urls = {}
-    for flag, url in zip(argv[1::2], argv[2::2]):
+    urls, defaults = {}, None
+    for flag, value in zip(argv[1::2], argv[2::2]):
         name = flag[2:]
-        if not (flag.startswith("--") and name in SOURCES and name not in urls and URL.fullmatch(url)):
+        if flag == "--defaults" and defaults is None:
+            defaults = value
+        elif flag.startswith("--") and name in SOURCES and name not in urls and URL.fullmatch(value):
+            urls[name] = value
+        else:
             raise ValueError("precondition")
-        urls[name] = url
-    return argv[0], urls
+    return argv[0], urls, defaults
 
 
 def main(argv):
-    mode, urls = parse(argv)
+    mode, urls, name = parse(argv)
     stage = Path.cwd()
     if not (os.geteuid() == 0 and stage.parent == Path("/root") and stage.stat().st_uid == 0
             and stat.S_IMODE(stage.stat().st_mode) == 0o700):
         raise ValueError("precondition")
     base = v2(stage, 0)
+    defaults = base["load_defaults"](stage, name, 0)
     vault = pwd.getpwnam("dori-vault")
     base["need"](vault.pw_uid == VAULT_UID and vault.pw_dir == "/var/lib/dori-vault")
     if mode == "--probe":
         for n, p in paths(Path("/"), base).items():
             base["need"](base["digest"](base["regular"](p, 0)) == PINS[n])
-        return probe_and_policies(urls, stage, base)
+        return probe_and_policies(urls, stage, base, defaults)
     apply(Path("/"), stage, 0, base)
     print("INSTALLED; portal.iris.lookup and portal.company.lookup registered", flush=True)
-    probe_and_policies(urls, stage, base)
+    probe_and_policies(urls, stage, base, defaults)
 
 
 if __name__ == "__main__":

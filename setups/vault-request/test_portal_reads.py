@@ -186,13 +186,91 @@ class PortalReads(unittest.TestCase):
             self.assertEqual(now["sources"]["library"]["url"], "https://example.invalid/l")
 
 
+def col(match, t="text"):
+    return {"t": t, "len": 5, "head": 2, "match": match}
+
+
+BOARD_PAGE = {"mode": "table", "tables": [
+    {"rows": 3, "head": 1, "cols": 2, "columns": [col(None), col(None)]},
+    {"rows": 9, "head": 1, "cols": 4, "columns": [col(None, "number"), col("title"), col(None), col("date", "date")]}]}
+EDU_PAGE = {"mode": "table", "tables": [
+    {"rows": 3, "head": 1, "cols": 5, "columns": [col("title"), col("required_hours"), col("done_hours"), col("state"), col(None)]}]}
+IRIS_PAGE = {"mode": "nexacro", "nexacro": {
+    "datasets": [{"path": ["app", "ds_menu"], "rows": 4, "columns": [{"id": "MENU_NM"}]},
+                 {"path": ["app", "form", "ds_pjt"], "rows": 2, "columns": [{"id": c} for c in ("PJT_NO", "PJT_NM", "PJT_FR_DT", "PJT_TO_DT", "RPT_STAT_NM")]}],
+    "grids": [], "totals": [{"path": ["app", "form", "cnt"], "rows_of": [1]}]}}
+DEFAULTS = {"guild": "2" * 19, "sources": {
+    "board": {"url": "https://intra.example.invalid/board", "empty": "  No   posts. "},
+    "education": {"url": "https://edu.example.invalid/list"},
+    "iris": {"url": "https://iris.example.invalid/list", "key": ["PJT_NO"], "mapping": {"제출완료": "submitted", "x": "bogus"},
+             "columns": {"title": ["PJT_NM"], "start": ["PJT_FR_DT"], "end": ["PJT_TO_DT"], "report": ["RPT_STAT_NM"]}},
+    "library": {"url": "http://not-https.example.invalid/"}}}
+
+
+class PortalPrefill(unittest.TestCase):
+    def test_each_source_settles_only_on_one_best_list(self):
+        fill = V3["prefill_source"]
+        self.assertEqual(fill("board", "https://b.example.invalid/", BOARD_PAGE, DEFAULTS), {
+            "url": "https://b.example.invalid/", "mode": "table", "table": 1, "skip": 1, "cols": 4, "empty": "No posts.",
+            "columns": {"title": 1, "date": 3}, "key": 1})
+        edu = fill("education", "https://e.example.invalid/", EDU_PAGE, DEFAULTS)
+        self.assertEqual(edu["columns"], {"title": 0, "required_hours": 1, "done_hours": 2, "state": 3})
+        self.assertEqual(edu["mapping"], V3["STATE_WORDS"])
+        self.assertNotIn("empty", edu)
+        iris = fill("iris", "https://i.example.invalid/", IRIS_PAGE, DEFAULTS)
+        self.assertEqual(iris, {"url": "https://i.example.invalid/", "mode": "nexacro", "dataset": ["app", "form", "ds_pjt"],
+                                "total": ["app", "form", "cnt"], "key": "PJT_NO", "mapping": {"제출완료": "submitted"},
+                                "columns": {"title": "PJT_NM", "start": "PJT_FR_DT", "end": "PJT_TO_DT", "report": "RPT_STAT_NM"}})
+        self.assertIsNone(fill("library", "https://l.example.invalid/", EDU_PAGE, DEFAULTS))
+        tie = {"mode": "table", "tables": [BOARD_PAGE["tables"][1]] * 2}
+        self.assertIsNone(fill("board", "https://b.example.invalid/", tie, DEFAULTS))
+        no_total = {"mode": "nexacro", "nexacro": {**IRIS_PAGE["nexacro"], "totals": []}}
+        self.assertIsNone(fill("iris", "https://i.example.invalid/", no_total, DEFAULTS))
+        self.assertIsNone(fill("iris", "https://i.example.invalid/", IRIS_PAGE, {}))
+
+    def test_one_y_writes_every_settled_source_and_n_writes_nothing(self):
+        base = V2
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "portal-sources.json"
+            target.write_text(json.dumps({"sources": {"kept": {"x": 1}}, "queries": {"a" * 32: {"q": 1}}}))
+            target.chmod(0o600)
+            urls = V3["default_urls"](DEFAULTS)
+            self.assertEqual(set(urls), {"board", "education", "iris"})
+            probes = {"board": (BOARD_PAGE, urls["board"]), "iris": (IRIS_PAGE, urls["iris"])}
+            shown, asked = [], []
+
+            def run(answer, defaults=DEFAULTS):
+                def ask(q):
+                    asked.append(q)
+                    return answer
+                return V3["prefilled"](urls, probes, defaults, target, ask, shown.append, os.getgid(), base)
+
+            before = target.read_bytes()
+            self.assertFalse(run("n"))
+            self.assertFalse(run("", {**DEFAULTS, "guild": ""}))
+            self.assertEqual(target.read_bytes(), before)
+            asked.clear()
+            shown.clear()
+            self.assertTrue(run(""))
+            self.assertEqual(asked, ["\uc774\ub300\ub85c? [Y/n] "])
+            pol = json.loads(target.read_text())
+            self.assertEqual(pol["guild"], "2" * 19)
+            self.assertEqual(set(pol["sources"]), {"kept", "board", "iris"})
+            self.assertEqual(pol["queries"], {"a" * 32: {"q": 1}})
+            self.assertEqual(target.stat().st_mode & 0o777, 0o640)
+            self.assertIn("  education  skipped (probe failed)", shown)
+            self.assertIn("  library    skipped (no address found)", shown)
+
+
 class PortalArgs(unittest.TestCase):
     def test_urls_come_from_arguments_or_the_owner(self):
-        self.assertEqual(V3["parse"](["--install"]), ("--install", {}))
+        self.assertEqual(V3["parse"](["--install"]), ("--install", {}, None))
         self.assertEqual(V3["parse"](["--probe", "--board", "https://x.example.invalid/b"]),
-                         ("--probe", {"board": "https://x.example.invalid/b"}))
+                         ("--probe", {"board": "https://x.example.invalid/b"}, None))
+        self.assertEqual(V3["parse"](["--install", "--defaults", "portal-defaults.json"]),
+                         ("--install", {}, "portal-defaults.json"))
         for bad in ([], ["--install", "--board"], ["--rollback"], ["--probe", "--payroll", "https://x.example.invalid/"],
-                    ["--probe", "--board", "http://x.example.invalid/"]):
+                    ["--probe", "--board", "http://x.example.invalid/"], ["--install", "--defaults", "a.json", "--defaults", "b.json"]):
             with self.assertRaises(ValueError):
                 V3["parse"](bad)
         shown = []

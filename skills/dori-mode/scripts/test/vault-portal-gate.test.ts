@@ -31,8 +31,14 @@ test("argv and policy gate refuses bad input before any owner message is spent",
   expect("digest" in ok && /^[a-f0-9]{64}$/.test(ok.digest)).toBe(true);
   expect(plan(["company", boardRef, coord], buf)).toMatchObject({ request: "portal.company.lookup", name: "board" });
   expect(plan(["--probe", "https://x.example.invalid/list"])).toEqual({ probe: "https://x.example.invalid/list" });
+  expect(plan(["--probe", "https://x.example.invalid/list", JSON.stringify({ title: ["제목"], date: ["등록일", "작성일"] })]))
+    .toEqual({ probe: "https://x.example.invalid/list", labels: { title: ["제목"], date: ["등록일", "작성일"] } });
+  for (const labels of ["{", "[]", "null", JSON.stringify({ salary: ["x"] }), JSON.stringify({ title: [] }), JSON.stringify({ title: [""] }),
+    JSON.stringify({ title: ["x".repeat(41)] }), JSON.stringify({ title: Array(13).fill("x") }), JSON.stringify({ title: "제목" })])
+    expect(() => plan(["--probe", "https://x.example.invalid/list", labels])).toThrow("unavailable");
   const bad: [string[], Uint8Array?][] = [
     [[]], [["--probe"]], [["--probe", "http://x.example.invalid/"]], [["--probe", "https://x.example.invalid/", coord]],
+    [["--probe", "https://x.example.invalid/", "{}", "extra"]],
     [["iris", ref, coord, "extra"], buf], [["iris", ref], buf], [["iris", ref.toUpperCase(), coord], buf],
     [["iris", ref, "1/2"], buf], [["payroll", ref, coord], buf], [["iris", ref, coord]], [["iris", ref, coord], Buffer.from("{")],
     [["company", ref, coord], buf], [["iris", boardRef, coord], buf], [["iris", "c".repeat(32), coord], buf],
