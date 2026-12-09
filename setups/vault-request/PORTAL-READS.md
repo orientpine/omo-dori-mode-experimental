@@ -152,7 +152,9 @@ release. Keys:
 With no URL arguments:
 1. Every source with a default `url` is probed. A table probe is given the candidate
    header labels per field: the installer's generic list headers (제목, 등록일, 이수시간…)
-   plus the defaults. It reports only which field each header equals, never header text.
+   plus the defaults, on the probe's stdin (never argv). It reports only which field each
+   header equals, never header text. A state field needs a mapping of 1-200 character labels
+   to known states; with none left the source is not settled.
 2. Each source settles on the one table (or dataset with one server total) that covers the
    most of its fields:
    - board and library need title and date;

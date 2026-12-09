@@ -260,19 +260,21 @@ def prefill_menu(tree, defaults):
 
 
 def prefill_policy(probe, defaults, old):
-    """The one dataset in which every role finds a default column id, its one server total,
-    the default state labels and the guild; None unless every part is settled."""
+    """The one dataset with rows in which every role finds its own default column id, its one
+    server total, the default state labels and the guild; None unless every part is settled.
+    A dataset still empty after opening is never settled: its list may fill only after a search."""
     names = defaults.get("columns") or {}
     found = []
     for i, d in enumerate(probe["datasets"]):
         ids = [c["id"] for c in d["columns"] if c.get("id")]
         pick = {k: next((c for c in names.get(k, []) if c in ids), None) for k in ROLES}
-        # Columns the probe saw holding the staged owner value (masked: ids only).
+        # Columns the probe saw holding the staged owner value (masked: ids only). A candidate
+        # holding it wins; the one column holding it counts only when no candidate is present.
         held = d.get("owner") or []
-        owner = (next((c for c in names.get("ownerColumn", []) if c in held), None)
-                 or (held[0] if len(held) == 1 else None) or pick["ownerColumn"])
+        owner = (next((c for c in names.get("ownerColumn", []) if c in held), None) or pick["ownerColumn"]
+                 or (held[0] if len(held) == 1 else None))
         pick["ownerColumn"] = owner
-        if all(pick.values()):
+        if d["rows"] > 0 and all(pick.values()) and len(set(pick.values())) == len(ROLES):
             found.append((i, {**pick, "ownerMatched": owner in held}))
     if len(found) != 1:
         return None
@@ -287,8 +289,17 @@ def prefill_policy(probe, defaults, old):
 
 
 def staged_owner(defaults):
+    """Trimmed, so the probe and the written policy compare the same string."""
     v = defaults.get("ownerValue")
-    return v if isinstance(v, str) and 0 < len(v) <= 200 else ""
+    v = v.strip() if isinstance(v, str) else ""
+    return v if len(v) <= 200 else ""
+
+
+def staged_search(defaults, menu, opened):
+    """The defaults' search call for the opened form, only if that form offers it."""
+    want = (defaults.get("menu") or {}).get("search")
+    want = want.split(".") if isinstance(want, str) else want
+    return want if menu and isinstance(want, list) and want in (opened.get("calls") or []) else None
 
 
 def prefilled(tree, probe, defaults, url, target, ask, secret, say, group):
@@ -298,12 +309,20 @@ def prefilled(tree, probe, defaults, url, target, ask, secret, say, group):
     old = json.loads(target.read_bytes()) if target.exists() else {}
     has_menu = any(m["rows"] for m in tree["menus"])
     menu = prefill_menu(tree, defaults) if has_menu else None
-    fill = prefill_policy(probe(menu), defaults, old) if menu or not has_menu else None
+    fill = None
+    if menu or not has_menu:
+        opened = probe(menu)
+        search = staged_search(defaults, menu, opened)
+        if search:
+            menu = {**menu, "search": search}
+            opened = probe(menu)
+        fill = prefill_policy(opened, defaults, old)
     if not fill:
         say("the defaults did not settle every field; asking field by field")
         return False
     say("prefilled from the probes and the staged defaults (no list value is shown):")
-    say(f"  menu     {menu['label']} -> {'.'.join(menu['call'])}({menu['arg']})" if menu else "  menu     none (the list loads with the page)")
+    say(f"  menu     {menu['label']} -> {'.'.join(menu['call'])}({menu['arg']}), search "
+        f"{'.'.join(menu['search']) if 'search' in menu else 'none'}" if menu else "  menu     none (the list loads with the page)")
     say(f"  list     {'.'.join(fill['dataset'])}, total {'.'.join(fill['total'])}")
     say("  columns  " + ", ".join(f"{k}={fill[k]}" for k in ROLES))
     staged = staged_owner(defaults) if fill["ownerMatched"] else ""
@@ -320,7 +339,8 @@ def prefilled(tree, probe, defaults, url, target, ask, secret, say, group):
     need(owner_value and len(owner_value) <= 200)
     policy = {"guild": fill["guild"], "url": url, "dataset": fill["dataset"], "total": fill["total"],
               **{k: fill[k] for k in ROLES}, "ownerValue": owner_value, "mapping": fill["mapping"],
-              **({"menu": {"call": menu["call"], "arg": menu["arg"]}} if menu else {}), "queries": old.get("queries", {})}
+              **({"menu": {k: menu[k] for k in ("call", "arg", "search") if k in menu}} if menu else {}),
+              "queries": old.get("queries", {})}
     save_policy(target, policy, say, group)
     return True
 
@@ -493,7 +513,8 @@ def probe_and_policy(url, stage, defaults=None):
     tree = vault_json(["--menu-tree", url], stage, "mis-menu-tree.json")
     group = pwd.getpwuid(VAULT_UID).pw_gid
     def probe(menu):
-        return vault_json(["--probe", url, *([".".join(menu["call"]), menu["arg"]] if menu else [])], stage, "mis-probe.json",
+        args = [".".join(menu["call"]), menu["arg"], *([".".join(menu["search"])] if "search" in menu else [])] if menu else []
+        return vault_json(["--probe", url, *args], stage, "mis-probe-search.json" if menu and "search" in menu else "mis-probe.json",
                           staged_owner(defaults or {}).encode())
 
     if defaults is not None and prefilled(tree, probe, defaults, url, Path("/") / POLICY, input, getpass.getpass, print, group):

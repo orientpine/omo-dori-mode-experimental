@@ -246,14 +246,15 @@ export type Plan = { probe: string; labels?: Labels }
 // `--probe` is reachable only by root/vault directly: both request allowlists
 // put a fixed group word first. A query must be valid for its own request,
 // source group and source before any owner message is spent on it.
-export function plan(argv: readonly string[], profile?: Uint8Array): Plan {
+export function plan(argv: readonly string[], profile?: Uint8Array, stdin = ""): Plan {
   const [first, second, third, ...extra] = argv;
   if (!first || !second || extra.length) return fail();
   if (first === "--probe") {
-    if (!httpsUrl(second)) return fail();
-    if (third === undefined) return { probe: second };
+    // header labels come on stdin (argv is visible to every local user); empty means none
+    if (!httpsUrl(second) || third !== undefined) return fail();
+    if (!stdin.trim()) return { probe: second };
     let labels: unknown;
-    try { labels = JSON.parse(third); } catch { return fail(); }
+    try { labels = JSON.parse(stdin); } catch { return fail(); }
     return validLabels(labels) ? { probe: second, labels } : fail();
   }
   if (!Object.hasOwn(requests, first) || !/^[a-f0-9]{32}$/.test(second) || !/^[1-9]\d{16,19}\/[1-9]\d{16,19}$/.test(third ?? "") || !profile)
@@ -359,7 +360,8 @@ if (import.meta.main) {
   try {
     const argv = process.argv.slice(2);
     if (process.geteuid?.() !== 994) fail();
-    const p = plan(argv, argv[0] === "--probe" ? undefined : readFileSync("/etc/dori-vault/portal-sources.json"));
+    const probing = argv[0] === "--probe";
+    const p = plan(argv, probing ? undefined : readFileSync("/etc/dori-vault/portal-sources.json"), probing ? await Bun.stdin.text() : "");
     let read: () => Promise<unknown>;
     if ("probe" in p) read = () => portalProbe(p.probe, socketPath, budget, p.labels);
     else {

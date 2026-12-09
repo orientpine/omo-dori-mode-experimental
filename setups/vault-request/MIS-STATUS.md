@@ -192,7 +192,8 @@ What it checks and does, in order:
 `--install --url U --defaults <name>.json` (and the same on `--probe`) reads a root-only
 JSON object staged next to the installer and pinned by the owner line. It keeps site data
 out of the release. Keys:
-- `menu`: `{form, label}`.
+- `menu`: `{form, label, search?}`. `search` is a dot path, used only if the opened form
+  offers that call (then the list is probed again after it).
 - `columns`: per role (`ownerColumn`, `idColumn`, `stateColumn`, `dateColumn`) a list of
   candidate column ids.
 - `mapping`: site state label to state.
@@ -204,7 +205,10 @@ out of the release. Keys:
 After the menu-tree probe and the list probe, the installer settles each of these, or
 gives up when any is missing or ambiguous:
 - the one menu row (form path first, else label) and the one call that opens it,
-- the one dataset in which every role finds a candidate id,
+- the one dataset that has rows and in which every role finds its own candidate id (four
+  distinct columns). A list still empty after opening is never settled, since it may fill
+  only after a search. An owner candidate holding the staged value wins; the one column
+  holding it counts only when no candidate is present.
 - that dataset's one server total,
 - the mapping and the guild (an existing policy's guild wins).
 

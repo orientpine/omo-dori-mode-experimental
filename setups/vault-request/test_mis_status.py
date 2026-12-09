@@ -322,10 +322,18 @@ class MisStatus(unittest.TestCase):
         self.assertEqual(fill(PROBE, d, {}), {"dataset": ["mainframe", "form", "ds_list"], "total": ["mainframe", "form", "cnt"],
                                              "ownerColumn": "OWNER", "idColumn": "DOC", "stateColumn": "STAT", "dateColumn": "DAY",
                                              "ownerMatched": False, "mapping": {"done": "completed"}, "guild": "2" * 19})
-        held = {**PROBE, "datasets": [{**PROBE["datasets"][0], "owner": ["DAY"]}]}
-        self.assertEqual({k: fill(held, d, {})[k] for k in ("ownerColumn", "ownerMatched")}, {"ownerColumn": "DAY", "ownerMatched": True})
-        both = {**PROBE, "datasets": [{**PROBE["datasets"][0], "owner": ["DAY", "OWNER"]}]}
-        self.assertEqual({k: fill(both, d, {})[k] for k in ("ownerColumn", "ownerMatched")}, {"ownerColumn": "OWNER", "ownerMatched": True})
+        def with_owner(held, **ds):
+            return {**PROBE, "datasets": [{**PROBE["datasets"][0], "owner": held, **ds}]}
+        # a candidate present wins over a non-candidate column that happens to hold the value
+        self.assertEqual({k: fill(with_owner(["DAY"]), d, {})[k] for k in ("ownerColumn", "ownerMatched")}, {"ownerColumn": "OWNER", "ownerMatched": False})
+        self.assertEqual({k: fill(with_owner(["DAY", "OWNER"]), d, {})[k] for k in ("ownerColumn", "ownerMatched")}, {"ownerColumn": "OWNER", "ownerMatched": True})
+        # the one column holding it counts only when no candidate is present, and never twice
+        no_cand = {**d, "columns": {**d["columns"], "ownerColumn": ["EMP_NO"]}}
+        self.assertEqual({k: fill(with_owner(["OWNER"]), no_cand, {})[k] for k in ("ownerColumn", "ownerMatched")}, {"ownerColumn": "OWNER", "ownerMatched": True})
+        self.assertIsNone(fill(with_owner(["DAY"]), no_cand, {}))
+        self.assertIsNone(fill(PROBE, {**d, "columns": {**d["columns"], "idColumn": ["STAT"]}}, {}))
+        # a list still empty after opening (it may fill only after a search) is never settled
+        self.assertIsNone(fill(with_owner(["OWNER"], rows=0), d, {}))
         self.assertEqual(fill(PROBE, d, {"guild": "1" * 18})["guild"], "1" * 18)
         self.assertIsNone(fill(PROBE, {**d, "columns": {**d["columns"], "dateColumn": ["WHEN"]}}, {}))
         self.assertIsNone(fill({**PROBE, "totals": PROBE["totals"] * 2}, d, {}))
@@ -367,6 +375,30 @@ class MisStatus(unittest.TestCase):
             self.assertTrue(run(["Y"], tree={"menus": [], "calls": []}))
             self.assertNotIn("menu", json.loads(target.read_text()))
 
+    def test_a_staged_search_is_run_only_when_the_opened_form_offers_it(self):
+        d = {"guild": "2" * 19, "menu": {"form": "work::ext_list.xfdl", "search": "mainframe.form.fn_search"},
+             "mapping": {"done": "completed"},
+             "columns": {"ownerColumn": ["OWNER"], "idColumn": ["DOC"], "stateColumn": ["STAT"], "dateColumn": ["DAY"]}}
+        empty = {**PROBE, "datasets": [{**PROBE["datasets"][0], "rows": 0}]}
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "mis-status.json"
+            probed = []
+
+            def run(defaults, opened=empty):
+                def probe(menu):
+                    probed.append(menu)
+                    return PROBE if menu and "search" in menu else opened
+                return INSTALL["prefilled"](TREE, probe, defaults, "https://example.invalid/list", target,
+                                            lambda _: "", lambda _: "self-value", lambda _: None, os.getgid())
+
+            self.assertTrue(run(d))
+            self.assertEqual(probed[-1]["search"], ["mainframe", "form", "fn_search"])
+            self.assertEqual(json.loads(target.read_text())["menu"]["search"], ["mainframe", "form", "fn_search"])
+            probed.clear()
+            self.assertFalse(run(d, opened={**empty, "calls": []}))
+            self.assertEqual(len(probed), 1)
+            self.assertFalse(run({**d, "menu": {"form": "work::ext_list.xfdl"}}))
+
     def test_staged_owner_value_is_used_only_when_the_probe_found_it(self):
         d = {"guild": "2" * 19, "ownerValue": "Fiction Owner", "mapping": {"done": "completed"},
              "columns": {"ownerColumn": ["OWNER"], "idColumn": ["DOC"], "stateColumn": ["STAT"], "dateColumn": ["DAY"]}}
@@ -390,6 +422,10 @@ class MisStatus(unittest.TestCase):
             self.assertEqual(json.loads(target.read_text())["ownerValue"], "typed-value")
             self.assertIn("the staged owner value was not found in this list", shown)
             self.assertFalse(any("Fiction Owner" in line or "typed-value" in line for line in shown))
+            d["ownerValue"] = "  Fiction Owner "
+            self.assertEqual(INSTALL["staged_owner"](d), "Fiction Owner")
+            self.assertTrue(run(held))
+            self.assertEqual(json.loads(target.read_text())["ownerValue"], "Fiction Owner")
 
     def test_defaults_file_is_a_root_only_json_object_named_safely(self):
         with tempfile.TemporaryDirectory() as temp:

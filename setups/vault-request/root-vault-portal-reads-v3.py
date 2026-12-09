@@ -19,9 +19,9 @@ from pathlib import Path
 
 V2_NAME = "root-vault-mis-status-v2-1.py"
 # MIS v2.1's installer (#609). Its PINS are the installed state this release requires.
-V2_PIN = "d94a6b8eb4c423cf5d205c88d76b7d9cd70640406beebcac012b1f1410c2db9e"
+V2_PIN = "ec3138e6e9a5aceec4a74e043c06dada2578e3bfc063a0dd9e1de60695804ed2"
 PINS = {
-    "portal-read.ts": "fe3bff547ea1070701de15dee709c287e101021e61a4835e5be918384a84dea5",
+    "portal-read.ts": "c4c6c3a52d404f4e4ccdc52e184a82bc4f477523c52a28111c2f1b173af001f9",
     "portal-owner-read": "651a9bc88f3527dd508fab43ea8fe8791c12f38ef031e988179449307773647d",
     "portal-request.json": "b5c3bc0abc90aff771ff35f848799803f1354682fd2cf1f3ba0f5849e5fea917",
 }
@@ -252,7 +252,11 @@ def prefill_source(name, url, result, defaults):
         return None
     src = max(best, key=lambda b: b[0])[1]
     if set(src["columns"]) & set(STATE_FIELDS):
-        src["mapping"] = {k: v for k, v in (sd.get("mapping") or STATE_WORDS).items() if v in STATES}
+        # same rule as MIS v2.1: label strings of 1-200 characters to a known state; none left is unsettled
+        src["mapping"] = {k: v for k, v in (sd.get("mapping") or STATE_WORDS).items()
+                          if isinstance(k, str) and 0 < len(k) <= 200 and v in STATES}
+        if not src["mapping"]:
+            return None
     return src
 
 
@@ -285,11 +289,11 @@ def prefilled(urls, probes, defaults, target, ask, say, group, base, hint=None):
 
 def probe(url, stage, name, base, labels=None):
     vault = pwd.getpwuid(VAULT_UID)
-    p = subprocess.run([base["BUN"], str(Path("/") / base["KEEP"] / "portal-read.ts"), "--probe", url,
-                        *([json.dumps(labels, ensure_ascii=False)] if labels else [])], user=VAULT_UID,
+    # header labels go on stdin like the MIS owner value: argv is visible to every local user
+    p = subprocess.run([base["BUN"], str(Path("/") / base["KEEP"] / "portal-read.ts"), "--probe", url], user=VAULT_UID,
                        group=VAULT_UID, extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": vault.pw_dir,
                                                               "USER": vault.pw_name, "LANG": "C.UTF-8"},
-                       cwd=vault.pw_dir, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+                       cwd=vault.pw_dir, input=json.dumps(labels or {}, ensure_ascii=False).encode(), capture_output=True, timeout=120)
     base["need"](len(p.stdout) <= 1 << 20)
     out = json.loads(p.stdout)
     base["replace"](stage / f"probe-{name}.json", p.stdout, 0o600)

@@ -224,6 +224,9 @@ class PortalPrefill(unittest.TestCase):
         self.assertIsNone(fill("library", "https://l.example.invalid/", EDU_PAGE, DEFAULTS))
         tie = {"mode": "table", "tables": [BOARD_PAGE["tables"][1]] * 2}
         self.assertIsNone(fill("board", "https://b.example.invalid/", tie, DEFAULTS))
+        # state fields need a usable mapping: invalid keys or states are dropped, nothing left is unsettled
+        bad_map = {**DEFAULTS, "sources": {**DEFAULTS["sources"], "iris": {**DEFAULTS["sources"]["iris"], "mapping": {"": "submitted", "x": "bogus"}}}}
+        self.assertIsNone(fill("iris", "https://i.example.invalid/", IRIS_PAGE, bad_map))
         no_total = {"mode": "nexacro", "nexacro": {**IRIS_PAGE["nexacro"], "totals": []}}
         self.assertIsNone(fill("iris", "https://i.example.invalid/", no_total, DEFAULTS))
         self.assertIsNone(fill("iris", "https://i.example.invalid/", IRIS_PAGE, {}))
