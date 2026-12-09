@@ -20,9 +20,16 @@ export const useAgyDirs = (): void => {
 };
 
 // The tool hands agy a fixed environment, so the fake's behaviour is written into the script itself.
-export const fake = (opts: { sleep?: number; mode?: "ok" | "ban" | "error" | "empty" | "quota"; child?: boolean; geminiLeft?: string; geminiFiveLeft?: string; claudeLeft?: string; errorText?: string; usageFail?: boolean; rewriteToken?: string } = {}): string => {
+// picture: the bytes generate_image saves, as agy does, into the artifact folder of the main conversation (c-1), of its
+// image subagent (s-1), or into the work folder; response: agy's answer text (no quotes)
+export const fake = (opts: { sleep?: number; mode?: "ok" | "ban" | "error" | "empty" | "quota"; child?: boolean; geminiLeft?: string; geminiFiveLeft?: string; claudeLeft?: string; errorText?: string; usageFail?: boolean; rewriteToken?: string;
+  picture?: Buffer; pictureName?: string; pictureIn?: "main" | "sub" | "work"; response?: string } = {}): string => {
   const path = join(t.dir, "agy");
-  const answer = `printf '%s\\n' '{"event":"init","conversation_id":"c-1","init":{}}' '{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"ANSWER-SECRET-42\\n","usage":{"total_tokens":42}}}'`;
+  const answer = `printf '%s\\n' '{"event":"init","conversation_id":"c-1","init":{}}' '{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"${opts.response ?? "ANSWER-SECRET-42\\n"}","usage":{"total_tokens":42}}}'`;
+  const brain = `"$HOME/.gemini/antigravity-cli/brain"`;
+  const pictureDir = opts.pictureIn === "work" ? `"$PWD"` : opts.pictureIn === "sub" ? `${brain}/s-1` : `${brain}/c-1`;
+  const save = opts.picture ? `${opts.pictureIn === "sub" ? `mkdir -p ${brain}/c-1/.system_generated/subagents && echo '{}' > ${brain}/c-1/.system_generated/subagents/s-1.json` : ":"}
+mkdir -p ${pictureDir} && echo ${opts.picture.toString("base64")} | base64 -d > ${pictureDir}/${opts.pictureName ?? "pic_1.png"}` : "";
   const ban = `printf '%s\\n' '{"event":"result","result":{"conversation_id":"","status":"ERROR","error":"403 This service has been disabled in this account for violation of Terms of Service."}}'; exit 1`;
   const error = `printf '%s\\n' '{"event":"result","result":{"conversation_id":"","status":"ERROR","error":"${opts.errorText ?? "internal error"}"}}'; exit 1`;
   const quota = `printf '%s\\n' '{"event":"result","result":{"conversation_id":"","status":"ERROR","error":"429 RESOURCE_EXHAUSTED: You have exhausted your capacity on this model."}}'; exit 1`;
@@ -34,6 +41,8 @@ D=${t.fakeDir}
 if [ "$1" = usage ]; then ${opts.usageFail ? `echo usage down >&2; touch "$D/usage.$$"; exit 1` : usage}; fi
 printf '%s\\n' "$@" > "$D/argv.$$"
 pwd > "$D/cwd.$$"
+ls -A > "$D/ls.$$"
+${save}
 ${opts.rewriteToken ? `printf %s ${opts.rewriteToken} > "$HOME/.gemini/antigravity-cli/token.tmp" && mv "$HOME/.gemini/antigravity-cli/token.tmp" "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"` : ""}
 env > "$D/env.$$"
 cat > "$D/stdin.$$"

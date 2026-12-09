@@ -10,10 +10,12 @@
 // No --dangerously-skip-permissions: actions that need approval are soft-denied by agy itself.
 // With no agy installed it prints DORI_AGY_NOT_INSTALLED and how to set it up, sends nothing and exits 3.
 // First used on ZzangDori's account (2026-11-26 to 2026-12-08), moved into the fork unchanged apart from finding agy.
+// `dori-agy image` asks agy's built-in image subagent (Nano Banana 3 on a personal account) for pictures instead of
+// text, under the same lock, stops and --data rules, and moves the files it made into --out (README.md, "Images").
 import { parseArgs } from "node:util";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 
 const env = process.env;
 // where agy is: DORI_AGY_BIN, else the official installer's place (curl -fsSL https://antigravity.google/cli | bash puts it
@@ -75,15 +77,25 @@ const LIGHT_MAX = 600;
 // at least this much of that quota is left; under it, or when agy usage does not read, the job goes to the next candidate
 const CARBON_FLOOR = Number(env["DORI_AGY_CARBON_FLOOR"]?.trim() || 40);
 
-const USAGE = `usage: dori-agy -f <prompt file> --data public|personal|company [--task ${Object.keys(TASKS).join("|")}] [--weight ${WEIGHTS.join("|")}] [--model <slug>] [--conversation <id>] [--timeout <s>] [--raw]`;
+// the aspect ratios agy's generate_image takes as AspectRatio
+const ASPECTS = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
+const IMAGE = process.argv[2] === "image";
+const USAGE = `usage: dori-agy -f <prompt file> --data public|personal|company [--task ${Object.keys(TASKS).join("|")}] [--weight ${WEIGHTS.join("|")}] [--model <slug>] [--conversation <id>] [--timeout <s>] [--raw]
+       dori-agy image -f <prompt file> --out <folder> --data public|personal|company [--aspect ${ASPECTS.join("|")}] [--transparent] [--ref <image>]... [--model <slug>] [--timeout <s>]`;
+const TEXT_ONLY = ["task", "weight", "conversation", "raw"] as const;
+const IMAGE_ONLY = ["out", "aspect", "transparent", "ref"] as const;
 const opts = (() => {
   try {
-    return parseArgs({ options: { file: { type: "string", short: "f" }, data: { type: "string" }, task: { type: "string" }, weight: { type: "string" }, conversation: { type: "string" }, model: { type: "string" }, timeout: { type: "string" }, raw: { type: "boolean" } }, strict: true }).values;
+    return parseArgs({ args: process.argv.slice(IMAGE ? 3 : 2), options: { file: { type: "string", short: "f" }, data: { type: "string" }, task: { type: "string" }, weight: { type: "string" }, conversation: { type: "string" }, model: { type: "string" }, timeout: { type: "string" }, raw: { type: "boolean" },
+      out: { type: "string" }, aspect: { type: "string" }, transparent: { type: "boolean" }, ref: { type: "string", multiple: true } }, strict: true }).values;
   } catch (e) {
     return fail(EXIT.usage, `DORI_AGY_USAGE ${(e as Error).message}\n${USAGE}`);
   }
 })();
+for (const o of IMAGE ? TEXT_ONLY : IMAGE_ONLY) if (opts[o] !== undefined) fail(EXIT.usage, `DORI_AGY_USAGE --${o} ${IMAGE ? "is not for dori-agy image" : "is only for dori-agy image"}\n${USAGE}`);
 if (!opts.file) fail(EXIT.usage, `DORI_AGY_USAGE -f <prompt file> is required\n${USAGE}`);
+if (IMAGE && !opts.out) fail(EXIT.usage, `DORI_AGY_USAGE dori-agy image needs --out <folder>\n${USAGE}`);
+if (opts.aspect !== undefined && !ASPECTS.includes(opts.aspect)) fail(EXIT.usage, `DORI_AGY_USAGE --aspect must be one of ${ASPECTS.join("|")}\n${USAGE}`);
 if (!DATA.includes(opts.data as (typeof DATA)[number])) fail(EXIT.usage, `DORI_AGY_USAGE --data must be one of ${DATA.join("|")}: public = public documents, our own code and test text; personal = the owner's, his wife's or anyone else's personal material; company = company material\n${USAGE}`);
 if (opts.task !== undefined && !Object.hasOwn(TASKS, opts.task)) fail(EXIT.usage, `DORI_AGY_USAGE --task must be one of ${Object.keys(TASKS).join("|")}\n${USAGE}`);
 if (opts.weight !== undefined && !WEIGHTS.includes(opts.weight as Weight)) fail(EXIT.usage, `DORI_AGY_USAGE --weight must be one of ${WEIGHTS.join("|")}\n${USAGE}`);
@@ -112,10 +124,50 @@ const prompt = (() => {
   }
 })();
 if (!prompt.trim()) fail(EXIT.usage, "DORI_AGY_USAGE the prompt file is empty");
+// what a picture file is, from its first bytes: the format, the pixel size and whether it can be transparent
+type Picture = { format: "png" | "jpeg" | "webp"; width: number; height: number; alpha: boolean };
+const picture = (b: Buffer): Picture | undefined => {
+  if (b.length > 33 && b.readUInt32BE(0) === 0x89504e47 && b.readUInt32BE(4) === 0x0d0a1a0a) {
+    // colour types 4 and 6 carry alpha; any other gets it only from a tRNS chunk before the image data
+    let trns = false;
+    for (let at = 8; at + 8 <= b.length; at += 12 + b.readUInt32BE(at)) {
+      const type = b.toString("latin1", at + 4, at + 8);
+      if (type === "tRNS") trns = true;
+      if (type === "IDAT") break;
+    }
+    return { format: "png", width: b.readUInt32BE(16), height: b.readUInt32BE(20), alpha: b[25] === 4 || b[25] === 6 || trns };
+  }
+  if (b[0] === 0xff && b[1] === 0xd8) {
+    // the frame header (SOF0 to SOF15 but DHT, JPG and DAC) holds the size; JPEG has no alpha
+    for (let at = 2; at + 9 < b.length && b[at] === 0xff; at += 2 + b.readUInt16BE(at + 2)) {
+      const m = b[at + 1]!;
+      if (m >= 0xc0 && m <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(m)) return { format: "jpeg", width: b.readUInt16BE(at + 7), height: b.readUInt16BE(at + 5), alpha: false };
+    }
+    return undefined;
+  }
+  if (b.length > 30 && b.toString("latin1", 0, 4) === "RIFF" && b.toString("latin1", 8, 12) === "WEBP") {
+    const chunk = b.toString("latin1", 12, 16);
+    if (chunk === "VP8X") return { format: "webp", width: b.readUIntLE(24, 3) + 1, height: b.readUIntLE(27, 3) + 1, alpha: (b[20]! & 0x10) !== 0 };
+    if (chunk === "VP8L") { const v = b.readUInt32LE(21); return { format: "webp", width: (v & 0x3fff) + 1, height: ((v >> 14) & 0x3fff) + 1, alpha: ((v >> 28) & 1) === 1 }; }
+    if (chunk === "VP8 ") return { format: "webp", width: b.readUInt16LE(26) & 0x3fff, height: b.readUInt16LE(28) & 0x3fff, alpha: false };
+  }
+  return undefined;
+};
+const refs = opts.ref ?? [];
+for (const r of refs) {
+  const head = (() => {
+    try {
+      return readFileSync(r).subarray(0, 65536);
+    } catch (e) {
+      return fail(EXIT.usage, `DORI_AGY_USAGE cannot read the reference image ${r} (${(e as NodeJS.ErrnoException).code ?? "unreadable"})`);
+    }
+  })();
+  if (!picture(head)) fail(EXIT.usage, `DORI_AGY_USAGE the reference ${r} is not a PNG, JPEG or WebP picture`);
+}
 if (!existsSync(PRIVATE_OK)) {
-  // the path as given, from the working folder, and through any link: a prompt inside private/ is refused however it is named
-  const inPrivate = [opts.file!, resolve(opts.file!), realpathSync(opts.file!)].some((p) => PRIVATE_PATH.test(p));
-  const why = opts.data !== "public" ? `--data ${opts.data}` : inPrivate ? "the prompt file is under private/ or named *.private.*" : PRIVATE_TEXT.test(prompt) ? "the prompt holds a resident or mobile number" : "";
+  // the path as given, from the working folder, and through any link: a prompt or reference inside private/ is refused however it is named
+  const inPrivate = (f: string): boolean => [f, resolve(f), realpathSync(f)].some((p) => PRIVATE_PATH.test(p));
+  const why = opts.data !== "public" ? `--data ${opts.data}` : inPrivate(opts.file!) ? "the prompt file is under private/ or named *.private.*" : refs.some(inPrivate) ? "a reference image is under private/ or named *.private.*" : PRIVATE_TEXT.test(prompt) ? "the prompt holds a resident or mobile number" : "";
   if (why) fail(EXIT.private, `DORI_AGY_PRIVATE ${why}: personal and company material does not go to agy until the owner decides the training-use setting (terms 5); nothing was sent`);
 }
 const timeoutS = Math.min(opts.timeout ? Number(opts.timeout) : TIMEOUT_MAX, TIMEOUT_MAX);
@@ -123,9 +175,14 @@ if (!(timeoutS > 0)) fail(EXIT.usage, `DORI_AGY_USAGE --timeout must be a positi
 
 const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul" }).format(new Date());
 // agy reads files in its workspace even in plan mode, so it always works in this empty folder of the tool's own
-// where it really is: through a linked state folder agy would find the rules of the repository it sits in
-mkdirSync(join(STATE, "work"), { recursive: true, mode: 0o700 });
-const cwd = realpathSync(join(STATE, "work"));
+// where it really is: through a linked state folder agy would find the rules of the repository it sits in.
+// An image call gets a fresh folder of its own, holding only copies of its references, removed when the call ends
+const workDir = IMAGE ? join(STATE, "image-work", crypto.randomUUID()) : join(STATE, "work");
+mkdirSync(workDir, { recursive: true, mode: 0o700 });
+const cwd = realpathSync(workDir);
+if (IMAGE) process.on("exit", () => rmSync(cwd, { recursive: true, force: true }));
+const refNames = refs.map((r, i) => `ref-${i + 1}${extname(r).toLowerCase()}`);
+refs.forEach((r, i) => copyFileSync(r, join(cwd, refNames[i]!)));
 // agy reads its settings, rules, skills, custom agents, hooks, plugins and MCP servers from ~/.gemini
 // (https://antigravity.google/docs/customization-discovery), and saved settings outrank plan mode. So it runs with a home of
 // its own, where nothing of the user's is but a link to the login token file: agy keeps its own built-ins there and finds
@@ -254,8 +311,16 @@ if (blocks.length === candidates.length) fail(EXIT.quota, blocks.join("\n"));
 // DORI_AGY_QUOTA stays the tag of a refused call (exit 8); a candidate passed over on the way to one that goes is a skip
 for (const [i, b] of blocks.entries()) console.error(b.startsWith("DORI_AGY_SKIP") ? b : `DORI_AGY_SKIP ${candidates[i]}: its quota group is stopped and agy usage still shows it used up`);
 
-const argv = [BIN, "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan", "--sandbox",
+// an image call may only make pictures: accept-edits lets agy run its image subagent (plan mode soft-denies it), these
+// deny rules (for this session only, never saved) refuse every command, web page, download and MCP tool, and any other
+// ask, such as a file outside the work folder, is denied in headless mode
+const IMAGE_SETTINGS = { toolPermission: "request-review", permissions: { deny: ["command(*)", "read_url(*)", "execute_url(*)", "download_url(*)", "mcp(*)"] } };
+const modeArgs = IMAGE ? ["--mode", "accept-edits", "--sandbox", "--disable-slash-commands", "--settings", JSON.stringify(IMAGE_SETTINGS)] : ["--mode", "plan", "--sandbox"];
+const argv = [BIN, "--input-format", "stream-json", "--output-format", "stream-json", ...modeArgs,
   ...(opts.conversation ? ["--conversation", opts.conversation] : []), ...(model ? ["--model", model] : [])];
+const IMAGE_GUARD = "generate_image 도구로 아래 그림만 만들어 줘. 명령 실행, 웹 열기, 파일 만들기·고치기는 하지 말고, 그림은 도구가 저장하는 곳에 그대로 둬. 끝나면 만든 그림 이름만 말해 줘.\n";
+const imageAsk = (): string => IMAGE_GUARD + [opts.aspect && `비율(AspectRatio): ${opts.aspect}`, opts.transparent && "배경: 완전히 투명하게 (알파 채널이 있는 PNG, 체크무늬나 흰 바탕 없이)",
+  refNames.length && `참고 이미지(작업 폴더): ${refNames.join(", ")}`].filter(Boolean).map((l) => `${l}\n`).join("") + "\n" + prompt;
 const started = Date.now();
 // setsid makes agy the leader of its own process group, so a timeout kills everything it started
 // agy also gets the account lock (fd 9, which the wrapper took): a supervisor killed outright leaves the lock with agy
@@ -278,7 +343,7 @@ const timer = setTimeout(() => {
   timedOut = true;
   killAgy();
 }, timeoutS * 1000);
-proc.stdin.write(JSON.stringify({ event: "user", message: { content: opts.raw ? prompt : GUARD + prompt } }) + "\n");
+proc.stdin.write(JSON.stringify({ event: "user", message: { content: IMAGE ? imageAsk() : opts.raw ? prompt : GUARD + prompt } }) + "\n");
 await proc.stdin.end();
 const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
 clearTimeout(timer);
@@ -294,11 +359,32 @@ for (const line of out.split("\n")) {
 }
 const seconds = Math.round((Date.now() - started) / 100) / 10;
 const status = timedOut ? "TIMEOUT" : result?.status ?? "NO_RESULT";
+// generate_image saves into the artifact folder of a conversation in agy's home (brain/<id>/): the main one's, or its
+// image subagent's; the work folder is looked at too, for a picture agy wrote there itself. References are not results
+const BRAIN = join(AGY_HOME, ".gemini/antigravity-cli/brain");
+const ID = /^[\w-]+$/;
+const listed = (dir: string): string[] => {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return []; // no such folder: nothing there
+  }
+};
+const made = (conv: string): string[] => {
+  const subs = ID.test(conv) ? listed(join(BRAIN, conv, ".system_generated/subagents")).map((f) => basename(f, ".json")) : [];
+  const dirs = [cwd, ...[conv, ...subs].filter((c) => ID.test(c)).map((c) => join(BRAIN, c))];
+  return dirs.flatMap((d) => listed(d).filter((f) => !(d === cwd && refNames.includes(f))).map((f) => join(d, f)))
+    .filter((p) => statSync(p).isFile() && picture(readFileSync(p).subarray(0, 65536)));
+};
+const images = IMAGE && status === "SUCCESS" ? made(result?.conversation_id ?? "") : [];
+// with no picture, the image subagent's failure is only in agy's answer: a used-up quota, or no capacity for the model
+const noImage = IMAGE && status === "SUCCESS" && !images.length ? result?.response ?? "" : "";
 const banned = !timedOut && status !== "SUCCESS" && BANNED.test(`${result?.error ?? ""}\n${err}`);
-const quota = !timedOut && !banned && status !== "SUCCESS" && QUOTA.test(`${result?.error ?? ""}\n${err}`);
+const quota = !timedOut && !banned && ((status !== "SUCCESS" && QUOTA.test(`${result?.error ?? ""}\n${err}`)) || /RESOURCE_EXHAUSTED|\b429\b/.test(noImage));
 // metadata only: never the prompt, the answer, or agy's error text (it may quote the prompt)
 const record = { at: new Date().toISOString(), day, conversation_id: result?.conversation_id ?? "", status, banned, quota, agy_exit: code, seconds, data: opts.data, task: opts.task ?? null, weight: weight ?? null, model: model ?? null,
-  prompt_bytes: Buffer.byteLength(prompt), raw: !!opts.raw, response_bytes: Buffer.byteLength(result?.response ?? ""), total_tokens: result?.usage?.total_tokens ?? null };
+  prompt_bytes: Buffer.byteLength(prompt), raw: !!opts.raw, response_bytes: Buffer.byteLength(result?.response ?? ""), total_tokens: result?.usage?.total_tokens ?? null,
+  ...(IMAGE ? { image: true, images: images.length, aspect: opts.aspect ?? null, transparent: !!opts.transparent, refs: refs.length } : {}) };
 // the stops first, then the login, then the record: a full disk or a failed rename never loses a stop or the answer
 const written = (path: string, text: string): string => {
   try {
@@ -324,6 +410,40 @@ if (quota) fail(EXIT.quota, `DORI_AGY_QUOTA Google answered that the quota is us
 const agyError = `${result?.error ?? ""}\n${err}`;
 const kind = /not logged in|authenticat|\b401\b/i.test(agyError) ? "auth" : /network|ECONN|unavailable|\b503\b|deadline/i.test(agyError) ? "network" : "other";
 if (status !== "SUCCESS") fail(EXIT.agy, `DORI_AGY_ERROR status=${status} agy_exit=${code} kind=${kind}${kind === "auth" ? " (log in again: AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy, setups/agy/README.md)" : ""}; ${tail}`);
+if (IMAGE) {
+  if (/\b503\b|no capacity|UNAVAILABLE/i.test(noImage)) fail(EXIT.agy, `DORI_AGY_ERROR kind=capacity: Google had no capacity for the image model; try again later, once; ${tail}`);
+  if (!images.length) fail(EXIT.empty, `DORI_AGY_EMPTY no picture was made; ${tail}`);
+  // each picture is moved, never over a file already in --out: a taken name gets -2, -3 and so on
+  const place = (src: string): string => {
+    const ext = extname(src);
+    for (let n = 1; ; n++) {
+      const dst = join(opts.out!, n === 1 ? basename(src) : `${basename(src, ext)}-${n}${ext}`);
+      try {
+        copyFileSync(src, dst, constants.COPYFILE_EXCL);
+        rmSync(src);
+        return dst;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      }
+    }
+  };
+  for (const src of images) {
+    const dst = (() => {
+      try {
+        mkdirSync(opts.out!, { recursive: true });
+        return place(src);
+      } catch (e) {
+        return fail(EXIT.agy, `DORI_AGY_ERROR kind=out: a picture could not go into ${opts.out} (${(e as NodeJS.ErrnoException).code ?? "error"}); it is still at ${src}; ${tail}`);
+      }
+    })();
+    const bytes = readFileSync(dst);
+    const p = picture(bytes)!;
+    console.log(`DORI_AGY_IMAGE ${resolve(dst)} sha256=${new Bun.CryptoHasher("sha256").update(bytes).digest("hex")} bytes=${bytes.length} format=${p.format} size=${p.width}x${p.height} alpha=${p.alpha ? "yes" : "no"}`);
+    if (opts.transparent && !p.alpha) console.error(`DORI_AGY_NO_ALPHA ${resolve(dst)}: --transparent was asked, but this ${p.format} has no alpha channel`);
+  }
+  console.error(`DORI_AGY_OK images=${images.length} ${tail}`);
+  process.exit(EXIT.ok);
+}
 // a SUCCESS with no text is not an answer
 if (!(result?.response ?? "").trim()) fail(EXIT.empty, `DORI_AGY_EMPTY ${tail}`);
 process.stdout.write(result!.response ?? "");

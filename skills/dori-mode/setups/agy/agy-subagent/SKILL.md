@@ -1,6 +1,6 @@
 ---
 name: agy-subagent
-description: Hands one self-contained job to Antigravity (agy: Gemini Neon/Hydrogen/Carbon, or Claude/GPT through the owner's Antigravity plan) as a subagent from inside a dori lane, via dori-agy, and gets its text answer back. Use for polishing Korean writing, a second opinion from another model family, a review of a diff or report, or reading, summarizing or translating a long public document. Only on a Dori where agy is set up (skills/dori-mode/setups/agy/README.md).
+description: Hands one self-contained job to Antigravity (agy: Gemini Neon/Hydrogen/Carbon, or Claude/GPT through the owner's Antigravity plan) as a subagent from inside a dori lane, via dori-agy, and gets its text answer back. Use for polishing Korean writing, a second opinion from another model family, a review of a diff or report, or reading, summarizing or translating a long public document; with `dori-agy image`, for an icon (transparent PNG), an illustration or a picture with exact text from Nano Banana 3. Only on a Dori where agy is set up (skills/dori-mode/setups/agy/README.md).
 ---
 
 # agy-subagent
@@ -36,6 +36,23 @@ dori-agy -f "$f" --data public --task polish|review|summarize|translate|research
 - The prompt goes in whole: agy does not see this session. By default a guard line asks for a text-only answer.
   `--raw` drops it.
 
+## Images
+
+```bash
+f=$(mktemp); printf '%s' "<the picture, self-contained: subject, style, colours, exact text in quotes>" > "$f"
+dori-agy image -f "$f" --out <folder> --data public [--aspect 16:9|1:1|4:3|...] [--transparent] [--ref <image>]...; echo "exit=$?"
+```
+
+- stdout has one line per picture moved into `--out`: `DORI_AGY_IMAGE <path> sha256=... bytes=... format=png|jpeg|webp
+  size=WxH alpha=yes|no`. agy may make more than one; check each by eye before using it.
+- `--transparent` asks for an alpha background (it came back as a 1024x1024 RGBA PNG); `DORI_AGY_NO_ALPHA` on stderr
+  says a picture has none. Without it pictures are JPEG. A call takes 75 to 90 s and about one point of the Gemini
+  five-hour quota.
+- `--data` works as for text: an image of the owner's, his family's or company material (in the prompt or a `--ref`
+  picture) is `personal` or `company`, refused (exit 9) until a person opens the training-setting gate (`PRIVATE_OK`).
+  `--ref` pictures go to agy too, so the `private/` rules hold for them.
+- In an image call agy can run no command and open no web page or MCP tool; it sees only its empty work folder.
+
 ## Exit codes
 
 | exit | meaning | do |
@@ -45,8 +62,8 @@ dori-agy -f "$f" --data public --task polish|review|summarize|translate|research
 | 3 | DORI_AGY_NOT_INSTALLED: no agy on this account | go on without agy; setting it up is the owner's call (setups/agy/README.md) |
 | 4 | HALTED: suspension-style refusal | stop all agy use, tell the lead; a person must check the account |
 | 5 | timeout | split the task smaller; do not just resend it |
-| 6 | agy error, by kind only | `kind=auth`: tell the lead agy needs a new login; `kind=network`: one retry at most; `kind=other`: tell the lead |
-| 7 | empty answer | rephrase once as a text-only ask |
+| 6 | agy error, by kind only | `kind=auth`: tell the lead agy needs a new login; `kind=network`: one retry at most; `kind=capacity` (image): Google had no capacity for the image model, one retry later at most; `kind=out` (image): the picture stays where the line says, fix `--out`; `kind=other`: tell the lead |
+| 7 | empty answer (image: no picture) | rephrase once (as a text-only ask for text) |
 | 8 | DORI_AGY_QUOTA: Google says the quota is used up | **no retry**. Send the lead one line with the stderr line and carry on without agy. Later calls stay refused until `agy usage` shows the quota back (every group when no `--model` is given). |
 | 9 | DORI_AGY_PRIVATE | do not send that material; tell the lead if the task needs it |
 | 11 | DORI_AGY_CONTEXT: agy would load workspace rules beside the prompt | tell the lead; only a person moves them |
