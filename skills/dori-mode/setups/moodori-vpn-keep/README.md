@@ -14,8 +14,8 @@ Every minute inside the window (`days`, `hours`, `timeZone`):
 1. Reads the VPN state on the PC: the last line of `%USERPROFILE%\AppData\LocalLow\SecuwaySSLU21\log\sslvpn.log` that
    is a tunnel start (`Initialization Sequence Completed`) or stop (`SIGTERM`), and the number of `SecuwaySSL`
    processes. Up only when that line is a start and the tunnel process runs; else `DOWN` (or `NOLOG` without a log).
-   Failed, timed-out, or empty SSH probe replies are `UNREACHABLE`, not `DOWN`. Before account submission, an
-   unreachable probe waits the usual interval without counting a failure or writing a pause file. The keeper logs
+   Failed, timed-out, or empty SSH probe replies are `UNREACHABLE`, not `DOWN`. An unreachable state probe waits
+   the usual interval without attempting recovery or counting a failure. The keeper logs
    `PC_UNREACHABLE` once per episode and `PC_REACHABLE` at the next usable state probe.
 2. On `DOWN`, opens or reuses the CDP tunnel to the existing Edge and tries the portal without starting or restarting
    either Windows process. On `NOLOG` (initial setup), it still starts any missing processes before trying.
@@ -59,8 +59,9 @@ Every minute inside the window (`days`, `hours`, `timeZone`):
    When `pauseFile` cannot be written, the stop still holds in this keep's memory: it logs `STOP_NOT_SAVED <pauseFile>
    (<why>) ...` and logs in no more until the keep is restarted (fix the folder first, or it starts trying again); its
    inbox row says so (`pauseNotSaved`). An inbox that cannot be written logs `STOP_NOTICE_FAILED <inbox> (<why>)`.
-6. Three failed rounds in a row (`maxFails`; a login that errors counts too) rest 15 minutes (`restMs`), so the
-   account is not tried every minute.
+6. Three failed rounds in a row (`maxFails`) rest 15 minutes (`restMs`), so recovery does not run every minute.
+   An attempted recovery with unreachable link verification counts as a failed round without a pause file if no
+   account was submitted; it logs `RELOGIN ERR PC unreachable during link verification`.
 
 `touch <pauseFile>` pauses it; remove the file to resume. A stop writes the same file; the default
 `/tmp/moodori-vpn-keep.pause` is emptied at a reboot, so set `pauseFile` outside `/tmp` (MooDori:
