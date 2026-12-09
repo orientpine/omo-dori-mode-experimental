@@ -156,8 +156,8 @@ with exactly the commands OkDori's `sudo -u dori-kakao /opt/dori-kakao/bin/kakao
 |---|---|---|
 | `chat list --all` | `kakao.rooms` (120 s) | none |
 | `message list <chat> -n N` | `kakao.read` / `kakao.read-asked` (120 s) | none / owner card for a room in `ask_rooms` |
-| `member list <chat>` | `kakao.members` | none |
-| `message mark-read <chat> <log>` | `kakao.mark-read` | none |
+| `member list <chat>` | `kakao.members` / `kakao.members-asked` | none / owner card for a room in `ask_rooms` |
+| `message mark-read <chat> <log>` | `kakao.mark-read` / `kakao.mark-read-asked` | none / owner card for a room in `ask_rooms` |
 | `whoami` | `kakao.whoami` | none |
 | `message send` | `kakao.reply <alias> <sha256>` | owner card, owner reply, or `kakao:<chat>/<log>` name-call |
 | `message upload-tar` | `kakao.send-file <alias> <sha256>.<ext>` (600 s) | owner card, owner reply, or name-call |
@@ -168,22 +168,27 @@ Sends and leaves name a room by alias from the root-owned allow-list `/etc/dori-
 refused. A name-call is a message in that same room at most 30 minutes old that the watcher's proof socket
 (`SO_PEERCRED` = `dori-kakao`) reports with `mentions_self`; each one is spent once. An owner reply
 (`reply:<message id>`) is the owner's ok-type Discord reply, at most 30 minutes old, to the lead bot's unedited
-`<alias> 에 이렇게 보낼게: <summary> (<first 16 hex of the sha256>)` posted before it in the confirm channel
-(`owner_reply` in `dori-kakao.json`), itself at most 30 minutes old. It is read with the card reader bot under
-one 8-second deadline and spent once in the card ledger only when every read finished in time; ⛔ on either
-message or any other answer refuses it. The card reader is ZzangDori's own bot: the installer copies its
-`DORI_DISCORD_TOKEN` from the lead's `dori.env` into the vault file and takes the bot id from the token. A `confirm` room or a name-call by a `confirm_authors` id (the spouse
-rule) takes the owner card or the owner reply, never a name-call. The body goes to
+confirm posted before it in the confirm channel (`owner_reply` in `dori-kakao.json`), itself at most 30 minutes
+old. The confirm's first line is `<alias> 에 이렇게 보낼게: <summary>` and its last line is the body's full
+sha256 as inline code; the lead writes that text, so the owner approves the lead's summary while the hash binds
+the exact body. The reply is read under one 8-second deadline and spent once in the card ledger only when every
+read finished in time; ⛔ on either message or any other answer refuses it. Cards and owner replies are read
+with the vault's own card bot (`discord_card` of `dori-vault.json`): the installer copies that bot's reader token,
+as root, into `dori-kakao`'s vault file and never touches the lead's token; with no vault card bot, both stay
+refused until `--token` finds one. A `confirm` room or a name-call by a `confirm_authors` id (the spouse
+rule) takes the owner card or the owner reply, never a name-call. Every request naming a chat passes the
+`ask_rooms` gate; its `-asked` form takes an owner card. The body goes to
 `/var/lib/dori-kakao-drafts/<sha256>.txt` and a file to `/var/lib/dori-kakao-outbox/<sha256>.<ext>` (both
 `dori-kakao:<lead group> 1730`, written mode 0644), never in argv; `kakao-vault` checks the hash, sends, and
 removes it. `kakao-vault` logs alias, sha256 prefix, size, evidence kind and result to
 `/var/log/dori-vault/dori-kakao/reply.jsonl`, never a body, chat id or link. `root-vault-kakao-reply.py` installs
-it all with root pressing only Y (the Discord settings are derived; owner-self is the room KakaoTalk calls
+it all with root pressing only Y (the Discord settings are the vault card bot's; owner-self is the room KakaoTalk calls
 나와의 채팅; `--rooms` adds the rest later) after the shape and parity check, including this `vault-request` (per-request bounds, in parentheses
 above) and, last, the watcher on the same tree so it reports `mentions_self`: it restarts only
 `dori-kakao-watch`, checks the installed proof code on a fake name-call and the live socket, and puts the old
-tree back on any failure. An install that does not verify rolls itself back. Its rollback restores the earlier
-wrapper and watcher tree too; okdori's own line is left for a later step.
+tree back on any failure. An install that does not verify rolls itself back. Its rollback removes the reader
+token copy and restores the earlier watcher tree, and the earlier wrapper only if this install swapped it;
+okdori's own line is left for a later step.
 
 ## Tests
 

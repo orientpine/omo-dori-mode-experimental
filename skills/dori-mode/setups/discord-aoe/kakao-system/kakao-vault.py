@@ -7,7 +7,8 @@
     kakao-vault --leave ALIAS           kakao.leave
     kakao-vault --read CHAT COUNT       kakao.read: refuses a room the owner keeps for his ask (ask_rooms)
     kakao-vault --read-asked CHAT COUNT kakao.read-asked: that read, after an owner card
-kakao.rooms, kakao.members, kakao.mark-read and kakao.whoami run /opt/dori-kakao/bin/kakao directly. Together they
+    kakao-vault --members[-asked] CHAT  kakao.members[-asked]; --mark-read[-asked] CHAT LOG  kakao.mark-read[-asked]
+kakao.rooms and kakao.whoami run /opt/dori-kakao/bin/kakao directly. Together they
 are OkDori's kakao command set and no more, with no count limits (owner 1580208472912568363: OkDori's level).
 
 Rooms to send to or leave are aliases in the root-owned allow-list (reply-rooms.json: rooms alias -> chat id and
@@ -18,9 +19,10 @@ Basis (--card), OkDori's rule for every room (owner D-K1, Q847): the owner named
 Dori by name there.
   owner card   a one-use owner Discord card (check-card-discord: owner ✅, ⛔ wins, 24 h, unedited)
   owner reply  reply:<message id>: the owner's ok-type Discord reply, at most 30 minutes old, to the lead bot's
-               unedited "<alias> 에 이렇게 보낼게: <summary> (<first 16 hex of the sha256>)" posted before it in
-               the confirm channel, also at most 30 minutes old; one use, ⛔ on either message or any other reply
-               refuses, and the whole check has one 8-second deadline
+               unedited confirm posted before it in the confirm channel, also at most 30 minutes old: first line
+               "<alias> 에 이렇게 보낼게: <summary>", last line the body's full sha256 as inline code. The lead
+               writes that text, so the owner approves the lead's summary; the hash binds the exact body. One use,
+               ⛔ on either message or any other reply refuses, and the whole check has one 8-second deadline
   name-call    kakao:<chat>/<log>: a message in that same room, at most 30 minutes old, that the watcher's proof
                socket says called this Dori by name; one send per message
 kakao.leave and kakao.read-asked take the owner card only. The spouse-confirm rule: a `confirm` room, or a name-call
@@ -77,7 +79,9 @@ COUNT = re.compile(r"[1-9][0-9]{0,2}")
 TRIGGER = re.compile(r"kakao:([0-9]{1,20})/([0-9]{1,20})")
 TRIGGER_ROW = re.compile(rb"[0-9]{1,20}/[0-9]{1,20}\n")
 REPLY = re.compile(r"reply:([1-9][0-9]{0,19})")
-CONFIRM = re.compile(r"\s*([a-z0-9][a-z0-9-]{0,31}) 에 이렇게 보낼게: .+ \(([0-9a-f]{16})\)\s*", re.S)
+# The lead's confirm: first line `<alias> 에 이렇게 보낼게: <summary>`, last line the body's sha256 as inline code.
+CONFIRM_FIRST = re.compile(r"([a-z0-9][a-z0-9-]{0,31}) 에 이렇게 보낼게: \S.*")
+CONFIRM_LAST = re.compile(r"`([0-9a-f]{64})`")
 YES = frozenset({"ok", "okay", "ㅇㅋ", "오케이", "ㅇㅇ", "응", "어", "네", "예", "좋아", "그래", "보내", "보내줘",
                  "ㄱㄱ", "고", "yes", "y", "✅", "👍"})
 MAX_CHARS = 2000
@@ -321,11 +325,13 @@ def owner_reply(name: str, alias: str, digest: str, proof: str, now: float) -> N
             case {"id": str(cid), "channel_id": str(where), "author": {"id": str(poster), "bot": True},
                   "content": str(content), "timestamp": str(posted_at), "edited_timestamp": None} as posted if (
                     (cid, where, poster) == (ref, channel, bot) and posted.get("webhook_id") is None):
-                said = CONFIRM.fullmatch(content)
+                lines = [line.strip() for line in content.strip().splitlines()]
+                first = CONFIRM_FIRST.fullmatch(lines[0]) if len(lines) >= 2 else None
+                last = CONFIRM_LAST.fullmatch(lines[-1]) if len(lines) >= 2 else None
                 asked = dt.datetime.fromisoformat(posted_at.replace("Z", "+00:00")).timestamp()
             case _:
                 raise Refused("owner-reply-mismatch")
-        if not said or said[1] != alias or said[2] != digest[:16]:
+        if not first or not last or first[1] != alias or last[1] != digest:
             raise Refused("owner-reply-mismatch")
         if not asked <= replied or not 0 <= now - asked <= REPLY_AGE:
             raise Refused("owner-reply-stale")
@@ -396,7 +402,9 @@ def check(stdin: BinaryIO, now: float, record: dict) -> None:
             record["alias"] = alias
             room(alias)
             basis(None, proof, raw, now, record)
-        case "kakao.read-asked", [chat, count] if CHAT.fullmatch(chat) and COUNT.fullmatch(count):
+        case ("kakao.read-asked", [chat, count]) if CHAT.fullmatch(chat) and COUNT.fullmatch(count):
+            basis(None, proof, raw, now, record)
+        case ("kakao.members-asked", [chat]) | ("kakao.mark-read-asked", [chat, _]) if CHAT.fullmatch(chat):
             basis(None, proof, raw, now, record)
         case _:
             raise Refused("config")
@@ -464,12 +472,21 @@ def send_file(alias: str, name: str, record: dict) -> int:
             (OUTBOX / name).unlink(missing_ok=True)
 
 
-def read(chat: str, count: str, asked: bool, out: BinaryIO) -> int:
-    if not CHAT.fullmatch(chat) or not COUNT.fullmatch(count):
+def in_room(how: str, args: list[str], out: BinaryIO) -> int:
+    """A read, member list or read mark in one chat; a room kept for the owner's ask needs the -asked (card) form."""
+    chat = args[0]
+    if not CHAT.fullmatch(chat) or not all(COUNT.fullmatch(a) if how.startswith("--read") else CHAT.fullmatch(a)
+                                           for a in args[1:]):
         raise Refused("config")
-    if not asked and chat in allow_list().ask_rooms:
+    if not how.endswith("-asked") and chat in allow_list().ask_rooms:
         raise Refused("owner-ask-required")
-    rc, output = kakao(["message", "list", chat, "-n", count], timeout=READ_TIMEOUT)
+    match how.removesuffix("-asked"):
+        case "--read":
+            rc, output = kakao(["message", "list", chat, "-n", args[1]], timeout=READ_TIMEOUT)
+        case "--members":
+            rc, output = kakao(["member", "list", chat])
+        case _:
+            rc, output = kakao(["message", "mark-read", chat, args[1]])
     out.write(output)
     return rc
 
@@ -497,12 +514,14 @@ def main(words: list[str], stdin: BinaryIO, out: BinaryIO, err: BinaryIO,
                 case ["--leave", alias]:
                     record["alias"] = alias
                     rc = kakao(["chat", "leave", room(alias).chat])[0]
-                case ["--read" | "--read-asked" as how, chat, count]:
-                    rc = read(chat, count, how == "--read-asked", out)
+                case ["--read" | "--read-asked" | "--mark-read" | "--mark-read-asked" as how, chat, other]:
+                    rc = in_room(how, [chat, other], out)
+                case ["--members" | "--members-asked" as how, chat]:
+                    rc = in_room(how, [chat], out)
                 case _:
                     raise Refused("config")
             record["result"] = "ok" if rc == 0 else "failed"
-            if words[0] != "--check" and not words[0].startswith("--read"):
+            if words[0] in ("--send", "--send-file", "--leave"):
                 line = f"KAKAO_VAULT_{'DONE' if rc == 0 else 'FAILED'} {record['step']} {record['alias']}\n"
             rc = 0 if rc == 0 else 1
         except Refused as refusal:

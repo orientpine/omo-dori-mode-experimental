@@ -294,6 +294,23 @@ class KakaoVaultTests(VaultFixture):
         self.assertEqual([entry["argv"] for entry in self.sends()],
                          [["message", "list", FAMILY, "-n", "20"], ["message", "list", ASKED, "-n", "20"]])
 
+    def test_members_and_read_marks_keep_the_owners_ask_rooms_for_an_owner_card(self) -> None:
+        self.assertEqual(self.call("--members", FAMILY)[0], 0)
+        self.assertEqual(self.call("--mark-read", FAMILY, "7")[0], 0)
+        for words in (("--members", ASKED), ("--mark-read", ASKED, "7")):
+            with self.subTest(words=words):
+                self.assertEqual(self.call(*words), (2, "KAKAO_VAULT_REFUSED owner-ask-required"))
+        for name, args in (("kakao.members-asked", [ASKED]), ("kakao.mark-read-asked", [ASKED, "7"])):
+            with self.subTest(name=name):
+                self.assertEqual(self.check(name, args, LINK), (2, "KAKAO_VAULT_REFUSED card"))
+        self.approve_cards()
+        self.assertEqual(self.check("kakao.members-asked", [ASKED], LINK), (0, ""))
+        self.assertEqual(self.call("--members-asked", ASKED)[0], 0)
+        self.assertEqual(self.call("--mark-read-asked", ASKED, "7")[0], 0)
+        self.assertEqual([entry["argv"] for entry in self.sends()],
+                         [["member", "list", FAMILY], ["message", "mark-read", FAMILY, "7"],
+                          ["member", "list", ASKED], ["message", "mark-read", ASKED, "7"]])
+
     def test_failed_kakao_call_is_reported(self) -> None:
         Path(str(self.sent) + ".fail").touch()
         self.assertEqual(self.call("--send", "family", self.draft("x")), (1, "KAKAO_VAULT_FAILED send family"))
@@ -400,12 +417,13 @@ class OwnerReplyTests(VaultFixture):
 
     def confirm(self, alias: str, sha: str, *, reply: str = "ㅇㅋ", age: float = 60, author: str = OWNER,
                 reply_to: bool = True, poster: str = BOT, ids: tuple[str, str] = ("301", "302"), kind: int = 19,
-                asked_age: float | None = None, edited: bool = False) -> str:
+                asked_age: float | None = None, edited: bool = False, content: str | None = None) -> str:
         confirm_id, reply_id = ids
         when = lambda ago: dt.datetime.fromtimestamp(NOW - ago, dt.timezone.utc).isoformat()
         stamp = when(age)
+        text = content if content is not None else f"{alias} 에 이렇게 보낼게: 형수님께 저녁 (7시) 답\n\n`{sha}`"
         self.messages[confirm_id] = {"id": confirm_id, "channel_id": CONFIRM_CHANNEL, "author": {"id": poster, "bot": True},
-                                     "content": f"{alias} 에 이렇게 보낼게: 형수님께 저녁 (7시) 답 ({sha[:16]})",
+                                     "content": text,
                                      "timestamp": when(age + 30 if asked_age is None else asked_age),
                                      "edited_timestamp": when(age - 10) if edited else None}
         message = {"id": reply_id, "channel_id": CONFIRM_CHANNEL, "type": kind if reply_to else 0, "author": {"id": author},
@@ -445,7 +463,12 @@ class OwnerReplyTests(VaultFixture):
             ("confirm edited after posting", dict(edited=True), "owner-reply-mismatch"),
             ("confirm posted after the reply", dict(asked_age=30), "owner-reply-stale"),
             ("confirm older than the window", dict(asked_age=vault.REPLY_AGE + 1), "owner-reply-stale"),
-            ("hash agrees in 8 hex only", dict(sha=sha[:8] + "0" * 56), "owner-reply-mismatch"),
+            ("hash agrees in its first 16 hex only", dict(sha=sha[:16] + "0" * 48), "owner-reply-mismatch"),
+            ("hash on the first line, not the last",
+             dict(content=f"spouse 에 이렇게 보낼게: `{sha}`\n저녁 답"), "owner-reply-mismatch"),
+            ("alias not on the first line", dict(content=f"확인\nspouse 에 이렇게 보낼게: 저녁 답\n`{sha}`"),
+             "owner-reply-mismatch"),
+            ("hash not inline code", dict(content=f"spouse 에 이렇게 보낼게: 저녁 답\n{sha}"), "owner-reply-mismatch"),
         ]
         for label, change, code in cases:
             with self.subTest(label):
@@ -469,9 +492,22 @@ class OwnerReplyTests(VaultFixture):
         self.assertLess(time.monotonic() - started, 3)
         self.assertEqual((self.ledger.read_text(), self.sends()), ("", []))
 
+    def test_owner_reply_sends_a_file_too(self) -> None:
+        data = b"\x89PNG " + "형수님께 보낼 사진".encode()
+        name = self.file(data, "png")
+        self.assertEqual(self.check("kakao.send-file", ["spouse", name], self.confirm("spouse", name[:64])), (0, ""))
+        self.assertEqual(self.call("--send-file", "spouse", name)[0], 0)
+        self.assertEqual(self.sends(), [{"argv": ["message", "upload-tar", SPOUSE],
+                                         "files": [[name, hashlib.sha256(data).hexdigest()]]}])
+
     def test_owner_reply_is_not_a_basis_for_leave_or_reads(self) -> None:
-        self.assertEqual(self.check("kakao.leave", ["spouse"], self.confirm("spouse", "0" * 64)),
-                         (2, "KAKAO_VAULT_REFUSED owner-card-required"))
+        cases = [("kakao.leave", ["spouse"]), ("kakao.read-asked", [ASKED, "20"]), ("kakao.members-asked", [ASKED]),
+                 ("kakao.mark-read-asked", [ASKED, "7"])]
+        for i, (name, args) in enumerate(cases):
+            with self.subTest(name=name):
+                proof = self.confirm("spouse", "0" * 64, ids=(str(401 + 2 * i), str(402 + 2 * i)))
+                self.assertEqual(self.check(name, args, proof), (2, "KAKAO_VAULT_REFUSED owner-card-required"))
+        self.assertEqual(self.ledger.read_text(), "")
 
 
 if __name__ == "__main__":
