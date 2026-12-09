@@ -4,13 +4,13 @@
 // opens its own tab in the keeper's Edge under the keeper's lock, loads the
 // fixed page from the root-only private policy, reads configured columns and
 // closes that tab. The owner's other tabs are never listed, attached or closed.
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { run } from "../../scripts/src/run.ts";
-import { inWindow, keepConfig, realDeps, stopTunnel, type Tunnel } from "./keep.ts";
+import { keepConfig, realDeps, stopTunnel, type Tunnel, vaultReadAllowed } from "./keep.ts";
 import { evaluate, guardedRead, type Load, load, ownTab, pageState, type Probe, probeRead } from "./mis-status.ts";
-import { lockPath, readyPath, socketPath } from "./vault-edge.ts";
+import { lockPath, socketPath } from "./vault-edge.ts";
 
 export const requests = { iris: "portal.iris.lookup", company: "portal.company.lookup" } as const;
 type Group = keyof typeof requests;
@@ -388,12 +388,7 @@ if (import.meta.main) {
     if (!c.on) throw new Error("vpn_unavailable");
     const tunnel: Tunnel = {};
     const d = realDeps(c.options, (args, opts) => run(args, { ...opts, timeoutMs: 3500 }), undefined, tunnel, undefined, socketPath);
-    const allowed = () => {
-      if (!inWindow(new Date(), c.options) || existsSync(c.options.pauseFile)) return false;
-      const pid = Number(readFileSync(readyPath, "utf8"));
-      if (!Number.isSafeInteger(pid) || pid <= 1) return false;
-      return readFileSync(`/proc/${pid}/cgroup`, "utf8").split("\n").some(l => l.endsWith("/dori-vault-vpn-keep.service"));
-    };
+    const allowed = () => vaultReadAllowed(c.options, new Date());
     const answer = await guardedRead(lockPath, allowed, d.state, async () => {
       try {
         await d.ensureAgents("existing-edge"); // tunnel only; never launch Edge, submit credentials or retry login
