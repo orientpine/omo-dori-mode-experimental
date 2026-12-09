@@ -1195,6 +1195,51 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         status, body = await self.request(origin=f"20/{other}")
         self.assertEqual((status, json.loads(body)["error"]), (403, "owner-message-required"))
 
+    async def test_intake_pick_basis(self):
+        self.config["owner_proof"]["intake_picks"] = True
+        self.open_card(CARD)
+        event = dict(id="555", application_id="7", type=3, guild_id="10", channel_id="20",
+                     member={"user": {"id": "1"}}, message=self.card_answers[CARD], token="fixture-token",
+                     data={"custom_id": "q:Q13:0", "component_type": 2})
+        parts = event["message"]["components"][0]["components"]
+        parts[0]["content"] = "<@1> **Q13** fixture question"
+        parts[1]["components"][0]["content"] = "**1.** fixture choice"
+        route = "/_gate/fork-picks/555"
+        async def wake():
+            return (await self.request("POST", route, raw=b"", port="discord", proof=False))[0]
+
+        with tempfile.TemporaryDirectory() as intake:
+            fake = Path(intake, "fork-answers", "Q13.json")
+            fake.parent.mkdir()
+            fake.write_text(json.dumps(dict(id="Q13", messageId=CARD, channel="20", answer="forged")))
+            with patch.dict(os.environ, DORI_TOOLS_STATE=intake):
+                self.assertEqual((await self.request(origin=f"20/{CARD}"))[0], 403)
+                self.assertEqual(await wake(), 403)
+        self.assertEqual((await self.request("POST", route, data=event, port="discord", proof=False))[0], 400)
+        for wrong in (dict(member={"user": {"id": "9"}}), dict(guild_id="11"), dict(application_id="8"),
+                      dict(type=5), dict(data={"component_type": 2, "custom_id": "q:Q13:other"}),
+                      dict(message={**event["message"], "channel_id": "22"})):
+            self.service.saw_interaction({**event, **wrong})
+            self.assertEqual(await wake(), 403)
+        for self.callback_status in (200, 400):
+            self.service.saw_interaction(event)
+            self.assertEqual(await wake(), 502)
+            self.assertFalse(self.service.records("card-receipts.jsonl"))
+        self.callback_status = 204
+        self.service.saw_interaction(event)
+        self.assertEqual(sorted(await asyncio.gather(wake(), wake())), [204, 403])
+        rows = self.service.records("card-receipts.jsonl")
+        self.assertEqual([(r["channel"], r["message"], r["qid"], r["answer"]) for r in rows],
+                         [("20", CARD, "Q13", "fixture choice")])
+        self.assertNotIn("fixture-token", json.dumps(rows))
+        callbacks = [r for r in self.seen if r[1] == "/api/v10/interactions/555/fixture-token/callback"]
+        self.assertEqual(len(callbacks), 3)
+        update = json.loads(callbacks[-1][3])
+        self.assertEqual(update["type"], 7)
+        self.assertEqual(update["data"]["components"][0]["components"][0]["content"],
+                         "✅ **Q13** fixture question\n→ **1. fixture choice**")
+        self.assertEqual((await self.request(origin=f"20/{CARD}"))[0], 200)
+
     async def test_the_tapped_answer_must_be_the_pressed_option_as_written(self):
         # The challenge of round 7: comparing with every backslash taken out let a pressed a\_b pass an answer a_b.
         self.open_card()
