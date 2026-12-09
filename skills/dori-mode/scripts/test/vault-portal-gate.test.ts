@@ -31,14 +31,16 @@ test("argv and policy gate refuses bad input before any owner message is spent",
   expect("digest" in ok && /^[a-f0-9]{64}$/.test(ok.digest)).toBe(true);
   expect(plan(["company", boardRef, coord], buf)).toMatchObject({ request: "portal.company.lookup", name: "board" });
   expect(plan(["--probe", "https://x.example.invalid/list"])).toEqual({ probe: "https://x.example.invalid/list" });
-  // header labels come on stdin, never argv
-  expect(plan(["--probe", "https://x.example.invalid/list"], undefined, JSON.stringify({ title: ["제목"], date: ["등록일", "작성일"] })))
-    .toEqual({ probe: "https://x.example.invalid/list", labels: { title: ["제목"], date: ["등록일", "작성일"] } });
+  // header labels and the staged owner value come on stdin as {labels, owner}, never argv
+  const labels = { title: ["제목"], date: ["등록일", "작성일"], owner: ["성명"] };
+  expect(plan(["--probe", "https://x.example.invalid/list"], undefined, JSON.stringify({ labels, owner: "Fiction Person" })))
+    .toEqual({ probe: "https://x.example.invalid/list", labels, owner: "Fiction Person" });
   expect(plan(["--probe", "https://x.example.invalid/list"], undefined, " \n")).toEqual({ probe: "https://x.example.invalid/list" });
   expect(() => plan(["--probe", "https://x.example.invalid/list", JSON.stringify({ title: ["제목"] })])).toThrow("unavailable");
-  for (const labels of ["{", "[]", "null", JSON.stringify({ salary: ["x"] }), JSON.stringify({ title: [] }), JSON.stringify({ title: [""] }),
-    JSON.stringify({ title: ["x".repeat(41)] }), JSON.stringify({ title: Array(13).fill("x") }), JSON.stringify({ title: "제목" })])
-    expect(() => plan(["--probe", "https://x.example.invalid/list"], undefined, labels)).toThrow("unavailable");
+  for (const given of ["{", "[]", "null", JSON.stringify({ title: ["제목"] }), JSON.stringify({ labels: {}, extra: 1 }),
+    ...[{ salary: ["x"] }, { title: [] }, { title: [""] }, { title: ["x".repeat(41)] }, { title: Array(13).fill("x") }, { title: "제목" }]
+      .map(l => JSON.stringify({ labels: l })), JSON.stringify({ owner: "" }), JSON.stringify({ owner: "x".repeat(201) }), JSON.stringify({ owner: 7 })])
+    expect(() => plan(["--probe", "https://x.example.invalid/list"], undefined, given)).toThrow("unavailable");
   const bad: [string[], Uint8Array?][] = [
     [[]], [["--probe"]], [["--probe", "http://x.example.invalid/"]], [["--probe", "https://x.example.invalid/", coord]],
     [["--probe", "https://x.example.invalid/", "{}", "extra"]],

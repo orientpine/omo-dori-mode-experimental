@@ -111,7 +111,10 @@ tab and loads the URL with the same sign-in refusal. For a Nexacro page it then 
 #607's masked dataset probe in a tab of its own. For an HTML page it prints per table
 only the row count, header row count, column count and, per column of the first data
 row, the header **length** and the value's **shape** (`empty|date|number|text`) and
-length. No cell value, header text, name, document ID or URL is printed.
+length. No cell value, header text, name, document ID or URL is printed. On stdin it may
+get `{labels, owner}`: per column it then also names which label key the header equals,
+and per table (or Nexacro dataset) which column indexes (ids) hold the owner value in
+some row, never the value itself.
 
 ## Owner root line
 
@@ -147,24 +150,34 @@ pinned by the owner line (the same loader as MIS v2.1). It keeps site data out o
 release. Keys:
 - `guild`.
 - `sources.<source>`: `url`; `columns` (per field, extra header labels for a table or column
-  ids for a Nexacro page); `key` (column ids); `empty` (the no-results line); `mapping`.
+  ids for a Nexacro page); `key` (column ids); `empty` (the no-results line); `mapping`;
+  `owner` (owner-column candidates: header labels or column ids); `ownerOnly: true` only for
+  a page that never lists other people's rows.
 
 With no URL arguments:
 1. Every source with a default `url` is probed. A table probe is given the candidate
    header labels per field: the installer's generic list headers (제목, 등록일, 이수시간…)
    plus the defaults, on the probe's stdin (never argv). It reports only which field each
    header equals, never header text. A state field needs a mapping of 1-200 character labels
-   to known states; with none left the source is not settled.
+   (whitespace runs collapsed, as the read does) to known states; with none left the source
+   is not settled. The probe also gets the owner value MIS v2.1 wrote into
+   `/etc/dori-vault/mis-status.json` (stdin, never argv or a log).
 2. Each source settles on the one table (or dataset with one server total) that covers the
    most of its fields:
    - board and library need title and date;
    - the title column is the record key unless the defaults name one;
-   - state labels come from the defaults, else the generic words (완료, 이수, 미이수…).
+   - state labels come from the defaults, else the generic words (완료, 이수, 미이수…);
+   - the owner filter is the column the probe saw holding the owner value (an `owner`
+     candidate first, else the one such column that is no field column). Unless the page
+     is marked `ownerOnly`, a source without one is not settled;
+   - a Nexacro dataset needs rows (one that fills only after a search is not settled).
 3. One summary lists every source: settled, page not recognised, probe failed, or no
    address. The installer asks once `이대로? [Y/n]`. Enter or `y` writes all settled sources
-   in one write and keeps other sources and queries. No owner filter is prefilled.
-4. `n`, or nothing settled, goes field by field for the probed pages only. A source without
-   a default address stays skipped and is never asked for. Re-run the
+   in one write and keeps other sources and queries. Every settled line says
+   `owner filter=column <c> (value hidden)` or `owner filter=no (owner-only page)`.
+4. A probed source left unsettled goes field by field after Y; `n`, or nothing settled,
+   goes field by field for every probed page. A source without a default address stays
+   skipped and is never asked for. Re-run the
 probes and policy writer alone, from the same stage (pins of the installed files are
 checked): replace `--install` with `--probe`. Query references are then added by root
 to `queries` as for MIS.

@@ -21,7 +21,7 @@ V2_NAME = "root-vault-mis-status-v2-1.py"
 # MIS v2.1's installer (#609). Its PINS are the installed state this release requires.
 V2_PIN = "ec3138e6e9a5aceec4a74e043c06dada2578e3bfc063a0dd9e1de60695804ed2"
 PINS = {
-    "portal-read.ts": "c4c6c3a52d404f4e4ccdc52e184a82bc4f477523c52a28111c2f1b173af001f9",
+    "portal-read.ts": "498016dfe5afd6b2c89f03725c758487c1e9e2b76d45d486617fa75f8837f748",
     "portal-owner-read": "651a9bc88f3527dd508fab43ea8fe8791c12f38ef031e988179449307773647d",
     "portal-request.json": "b5c3bc0abc90aff771ff35f848799803f1354682fd2cf1f3ba0f5849e5fea917",
 }
@@ -221,9 +221,22 @@ def source_defaults(name, defaults):
     return sd, cands
 
 
-def prefill_source(name, url, result, defaults):
+def owner_candidates(sd):
+    """The defaults' owner-column candidates: header labels for a table, column ids for Nexacro."""
+    c = sd.get("owner")
+    return [v for v in c if isinstance(v, str) and 0 < len(v) <= 40][:12] if isinstance(c, list) else []
+
+
+def probe_labels(name, defaults):
+    sd, cands = source_defaults(name, defaults)
+    return {**cands, **({"owner": owner_candidates(sd)} if owner_candidates(sd) else {})}
+
+
+def prefill_source(name, url, result, defaults, owner_value=""):
     """The one list on the page that covers the most of this source's fields (header labels
-    for a table, column ids for a Nexacro dataset); None when no list or no unique best."""
+    for a table, column ids for a Nexacro dataset), with its owner filter: the column the probe
+    saw holding the staged owner value (a candidate first, else the one such column). Only a
+    page the defaults mark ownerOnly goes without one. None when anything is unsettled."""
     sd, cands = source_defaults(name, defaults)
     needs = {"title", "date"} if name in ("board", "library") else set()
     best = []
@@ -234,9 +247,11 @@ def prefill_source(name, url, result, defaults):
             cols = {f: next(c for c in cs if c in ids) for f, cs in cands.items() if any(c in ids for c in cs)}
             totals = [t["path"] for t in nx["totals"] if i in t["rows_of"]]
             key = next((c for c in sd.get("key", []) if c in ids), cols.get("title"))
-            if cols and needs <= set(cols) and len(totals) == 1:
+            # like MIS v2.1: a list still empty after opening may fill only after a search
+            if d["rows"] > 0 and cols and needs <= set(cols) and len(totals) == 1:
+                owner_cands = [c for c in owner_candidates(sd) if c in ids]
                 best.append((len(cols), {"url": url, "mode": "nexacro", "dataset": d["path"], "total": totals[0],
-                                         "columns": cols, **({"key": key} if key else {})}))
+                                         "columns": cols, **({"key": key} if key else {})}, owner_cands, d.get("owner") or []))
     else:
         for i, t in enumerate(result["tables"]):
             cols = {}
@@ -245,55 +260,70 @@ def prefill_source(name, url, result, defaults):
                     cols[c["match"]] = j
             if cols and needs <= set(cols) and 1 <= t["cols"] <= 64 and t["head"] <= 20:
                 empty = " ".join(str(sd.get("empty") or "").split())[:200] if t["cols"] >= 2 else ""
+                owner_cands = [j for j, c in enumerate(t["columns"]) if c.get("match") == "owner"]
                 best.append((len(cols), {"url": url, "mode": "table", "table": i, "skip": t["head"], "cols": t["cols"],
                                          **({"empty": empty} if empty else {}), "columns": cols,
-                                         **({"key": cols["title"]} if "title" in cols else {})}))
-    if not best or [n for n, _ in best].count(max(n for n, _ in best)) != 1:
+                                         **({"key": cols["title"]} if "title" in cols else {})}, owner_cands, t.get("owner") or []))
+    if not best or [b[0] for b in best].count(max(b[0] for b in best)) != 1:
         return None
-    src = max(best, key=lambda b: b[0])[1]
+    _, src, owner_cands, held = max(best, key=lambda b: b[0])
+    if sd.get("ownerOnly") is not True:
+        used = set(src["columns"].values())
+        free = [c for c in held if c not in used]
+        col = next((c for c in owner_cands if c in free), None)
+        if col is None and not owner_cands and len(free) == 1:
+            col = free[0]
+        if col is None or not owner_value:
+            return None
+        src["owner"] = {"column": col, "value": owner_value}
     if set(src["columns"]) & set(STATE_FIELDS):
-        # same rule as MIS v2.1: label strings of 1-200 characters to a known state; none left is unsettled
-        src["mapping"] = {k: v for k, v in (sd.get("mapping") or STATE_WORDS).items()
-                          if isinstance(k, str) and 0 < len(k) <= 200 and v in STATES}
+        # same rule as the manual path and MIS v2.1: whitespace runs collapsed (the read does so),
+        # then 1-200 characters to a known state; none left is unsettled
+        norm = {" ".join(k.split()) if isinstance(k, str) else "": v for k, v in (sd.get("mapping") or STATE_WORDS).items()}
+        src["mapping"] = {k: v for k, v in norm.items() if 0 < len(k) <= 200 and v in STATES}
         if not src["mapping"]:
             return None
     return src
 
 
-def prefilled(urls, probes, defaults, target, ask, say, group, base, hint=None):
-    """One Y for every source the probes and defaults settle; False means: ask source by source."""
+def prefilled(urls, probes, defaults, target, ask, say, group, base, hint=None, owner_value=""):
+    """One Y for every source the probes and defaults settle. Returns the sources written;
+    an empty set means: ask source by source. A probed source left unsettled is asked after."""
     old = json.loads(target.read_bytes()) if target.exists() else {}
     guild = old.get("guild") or defaults.get("guild") or hint or ""
-    settled = {n: s for n, (result, url) in probes.items() if (s := prefill_source(n, url, result, defaults))}
+    settled = {n: s for n, (result, url) in probes.items() if (s := prefill_source(n, url, result, defaults, owner_value))}
     if not settled or not GUILD.fullmatch(guild):
         say("the defaults settled no source; asking source by source")
-        return False
+        return set()
     say("prefilled from the staged defaults and the masked probes (no page value is shown):")
     for n in SOURCES:
         s = settled.get(n)
         if s:
+            owner = f"column {s['owner']['column']} (value hidden)" if "owner" in s else "no (owner-only page)"
             say(f"  {n:<10} {s['url']}  {s['mode']} list, fields {', '.join(s['columns'])}, key={'yes' if 'key' in s else 'no'}, "
-                f"no-results line={'yes' if 'empty' in s else 'no'}, {len(s.get('mapping', {}))} state labels")
+                f"no-results line={'yes' if 'empty' in s else 'no'}, {len(s.get('mapping', {}))} state labels, owner filter={owner}")
         else:
-            why = ("page probed, list not recognised" if n in probes else "probe failed" if n in urls else "no address found")
+            why = ("list or owner column not recognised; asked field by field after Y" if n in probes
+                   else "probe failed" if n in urls else "no address found")
             say(f"  {n:<10} skipped ({why})")
     say(f"  guild      {guild}")
     if ask("이대로? [Y/n] ").strip().lower() not in ("", "y"):
         say("not accepted; asking source by source")
-        return False
+        return set()
     policy = {"guild": guild, "sources": {**old.get("sources", {}), **settled}, "queries": old.get("queries", {})}
     base["replace"](target, (json.dumps(policy, indent=2, ensure_ascii=False) + "\n").encode(), 0o640, group)
     say(f"policy written root:dori-vault 0640 ({target}): {', '.join(settled)}")
-    return True
+    return set(settled)
 
 
-def probe(url, stage, name, base, labels=None):
+def probe(url, stage, name, base, labels=None, owner=""):
     vault = pwd.getpwuid(VAULT_UID)
-    # header labels go on stdin like the MIS owner value: argv is visible to every local user
+    # header labels and the owner value go on stdin: argv is visible to every local user
+    given = {**({"labels": labels} if labels else {}), **({"owner": owner} if owner else {})}
     p = subprocess.run([base["BUN"], str(Path("/") / base["KEEP"] / "portal-read.ts"), "--probe", url], user=VAULT_UID,
                        group=VAULT_UID, extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": vault.pw_dir,
                                                               "USER": vault.pw_name, "LANG": "C.UTF-8"},
-                       cwd=vault.pw_dir, input=json.dumps(labels or {}, ensure_ascii=False).encode(), capture_output=True, timeout=120)
+                       cwd=vault.pw_dir, input=json.dumps(given, ensure_ascii=False).encode(), capture_output=True, timeout=120)
     base["need"](len(p.stdout) <= 1 << 20)
     out = json.loads(p.stdout)
     base["replace"](stage / f"probe-{name}.json", p.stdout, 0o600)
@@ -321,12 +351,12 @@ def default_urls(defaults):
             if n in SOURCES and isinstance(s, dict) and isinstance(s.get("url"), str) and URL.fullmatch(s["url"])}
 
 
-def probe_all(urls, stage, base, defaults):
+def probe_all(urls, stage, base, defaults, owner_value=""):
     probes = {}
     for name, url in urls.items():
         try:
-            labels = source_defaults(name, defaults)[1] if defaults is not None else None
-            probes[name] = (probe(url, stage, name, base, labels), url)
+            labels = probe_labels(name, defaults) if defaults is not None else None
+            probes[name] = (probe(url, stage, name, base, labels, owner_value), url)
         except RuntimeError as e:
             print(f"{e}; other sources continue", flush=True)
     return probes
@@ -345,15 +375,19 @@ def probe_and_policies(urls, stage, base, defaults=None):
                  "portal reads v3 probe line")
     group = pwd.getpwuid(VAULT_UID).pw_gid
     mis = Path("/") / MIS_POLICY
-    hint = json.loads(mis.read_bytes()).get("guild") if mis.exists() else None
-    probes = probe_all(urls, stage, base, defaults)
+    mis_policy = json.loads(mis.read_bytes()) if mis.exists() else {}
+    hint = mis_policy.get("guild")
+    # The owner filter uses the same owner value MIS v2.1 wrote (root-only); only the one-Y path sends it.
+    v = mis_policy.get("ownerValue")
+    owner_value = v.strip() if prefill and isinstance(v, str) and 0 < len(v.strip()) <= 200 else ""
+    probes = probe_all(urls, stage, base, defaults, owner_value)
     target = Path("/") / POLICY
-    if prefill and prefilled(urls, probes, defaults, target, input, print, group, base, hint):
-        return
+    done = prefilled(urls, probes, defaults, target, input, print, group, base, hint, owner_value) if prefill and probes else set()
+    rest = {n: p for n, p in probes.items() if n not in done}
     if not probes:
         print("no page could be probed; nothing written (run the probe line later)", flush=True)
-        return
-    write_sources(probes, target, input, getpass.getpass, print, group, base, hint)
+    if rest:
+        write_sources(rest, target, input, getpass.getpass, print, group, base, hint)
 
 
 def write_sources(probes, target, ask, secret, say, group, base, hint=None):

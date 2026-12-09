@@ -207,8 +207,13 @@ test.skipIf(process.platform === "win32")("probe is masked: table shapes and lab
     const shapes = [{ t: "text", len: 21, head: 6 }, { t: "text", len: 4, head: 8 }, { t: "number", len: 3, head: 4 },
       { t: "text", len: 13, head: 5 }, { t: "date", len: 10, head: 3 }, { t: "text", len: 14, head: 5 }];
     expect(t).toEqual({ mode: "table", tables: [{ rows: 2, head: 1, cols: 6, columns: shapes.map(s => ({ ...s, match: null })) }] });
-    const labelled = await portalProbe(edu, edge.sock, fast(), { title: ["Course"], required_hours: ["Needed", "Required"], done_hours: ["Done"] });
-    expect(labelled.mode === "table" && labelled.tables[0]!.columns.map(c => c.match)).toEqual(["title", "required_hours", "done_hours", null, null, null]);
+    const labelled = await portalProbe(edu, edge.sock, fast(), { title: ["Course"], required_hours: ["Needed", "Required"], done_hours: ["Done"], owner: ["Owner"] });
+    expect(labelled.mode === "table" && labelled.tables[0]!.columns.map(c => c.match)).toEqual(["title", "required_hours", "done_hours", null, null, "owner"]);
+    // the staged owner value: only the index of the column holding it comes back
+    const held = async (owner: string) => { const p = await portalProbe(edu, edge.sock, fast(), {}, owner); return p.mode === "table" ? p.tables[0]!.owner : null; };
+    expect(await held(SECRET.person)).toEqual([5]);
+    expect(await held("Nobody Here")).toEqual([]);
+    expect("owner" in (t.mode === "table" ? t.tables[0]! : {})).toBe(false);
     const n = await portalProbe(iris, edge.sock, fast());
     expect(n.mode).toBe("nexacro");
     const text = JSON.stringify([t, labelled, n]);
