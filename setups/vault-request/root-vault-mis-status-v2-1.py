@@ -1,7 +1,9 @@
 #!/usr/bin/python3 -I
 """One owner root line: install the MIS status read, probe the app's menu tree and
 the chosen list form's structure (every value masked), then write the root-only site
-policy after the owner confirms the menu and the column map. Read-only toward the
+policy after the owner confirms the menu and the column map. With a staged defaults
+file the menu, list, columns, state labels and guild are prefilled from the probes and
+confirmed with one Y; only the hidden owner-column value is typed. Read-only toward the
 portal: no draft, no submit."""
 import getpass
 import hashlib
@@ -35,7 +37,7 @@ BASE_CHECKER = "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a
 FILES = ("vault-edge.ts", "mis-status.ts", "mis-owner-read", "keep.ts")
 PINS = {
     "vault-edge.ts": "6becb6c18e14a4f8593f674443f28894484d893a0b8badf838db93f0c50cd047",
-    "mis-status.ts": "01e51f51461aaeacb0d2da7c0c34702b952ba8facabd5b6649c5d5d1a9b882b8",
+    "mis-status.ts": "9387a780ebfb8c998882a7993a354c30d0da4c5653cefabdcf28e38732e4aa34",
     "mis-owner-read": "ccad72b54988270d026bc58c30511248238fee2b2c4a0bc01f4669364549d6e6",
     "keep.ts": "d095ff954a86d9079b9a147279231029557f5e133428249330b982dff64367ad",
     "mis-request.json": "11430f85beedad5cb668650f073f3a552e30f1dbcdaa442bae3d47141ea6480d",
@@ -224,6 +226,130 @@ def choose_search(probe, menu, ask, say):
     return {**menu, "search": calls[index(pick, len(calls), "search call number")]}
 
 
+ROLES = ("ownerColumn", "idColumn", "stateColumn", "dateColumn")
+DEFAULTS = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.json")
+
+
+def load_defaults(stage, name, uid):
+    """A root-only JSON file staged next to the installer (the owner line pins its bytes)."""
+    if name is None:
+        return None
+    need(DEFAULTS.fullmatch(name))
+    data = json.loads(regular(stage / name, uid))
+    need(isinstance(data, dict))
+    return data
+
+
+def prefill_menu(tree, defaults):
+    """The one menu row the defaults name (form path first, else label text) and the one
+    call that opens it; None when either is missing or ambiguous."""
+    want = defaults.get("menu") or {}
+    rows = [r for m in tree["menus"] for r in m["rows"]]
+    hit = ([r for r in rows if want.get("form") and r["form"] == want["form"]]
+           or [r for r in rows if want.get("label") and want["label"] in r["label"]])
+    if len({(r["id"], r["form"]) for r in hit}) != 1:
+        return None
+    row = hit[0]
+    by_form = [c for c in tree["calls"] if c[-1] == "set_formurl"]
+    by_id = [c for c in tree["calls"] if c[-1] != "set_formurl"]
+    if row["form"] and len(by_form) == 1:
+        return {"call": by_form[0], "arg": row["form"], "label": row["label"]}
+    if len(by_id) == 1:
+        return {"call": by_id[0], "arg": row["id"], "label": row["label"]}
+    return None
+
+
+def prefill_policy(probe, defaults, old):
+    """The one dataset with rows in which every role finds its own default column id, its one
+    server total, the default state labels and the guild; None unless every part is settled.
+    A dataset still empty after opening is never settled: its list may fill only after a search."""
+    names = defaults.get("columns") or {}
+    found = []
+    for i, d in enumerate(probe["datasets"]):
+        ids = [c["id"] for c in d["columns"] if c.get("id")]
+        pick = {k: next((c for c in names.get(k, []) if c in ids), None) for k in ROLES}
+        # Columns the probe saw holding the staged owner value (masked: ids only). A candidate
+        # holding it wins; the one column holding it counts only when no candidate is present.
+        held = d.get("owner") or []
+        owner = (next((c for c in names.get("ownerColumn", []) if c in held), None) or pick["ownerColumn"]
+                 or (held[0] if len(held) == 1 else None))
+        pick["ownerColumn"] = owner
+        if d["rows"] > 0 and all(pick.values()) and len(set(pick.values())) == len(ROLES):
+            found.append((i, {**pick, "ownerMatched": owner in held}))
+    if len(found) != 1:
+        return None
+    i, pick = found[0]
+    totals = [t for t in probe["totals"] if i in t["rows_of"]]
+    mapping = {k: v for k, v in (defaults.get("mapping") or {}).items()
+               if isinstance(k, str) and 0 < len(k) <= 200 and v in STATES}
+    guild = old.get("guild") or defaults.get("guild") or ""
+    if len(totals) != 1 or not mapping or not re.fullmatch(r"[1-9]\d{16,19}", guild):
+        return None
+    return {"dataset": probe["datasets"][i]["path"], "total": totals[0]["path"], **pick, "mapping": mapping, "guild": guild}
+
+
+def staged_owner(defaults):
+    """Trimmed, so the probe and the written policy compare the same string."""
+    v = defaults.get("ownerValue")
+    v = v.strip() if isinstance(v, str) else ""
+    return v if len(v) <= 200 else ""
+
+
+def staged_search(defaults, menu, opened):
+    """The defaults' search call for the opened form, only if that form offers it."""
+    want = (defaults.get("menu") or {}).get("search")
+    want = want.split(".") if isinstance(want, str) else want
+    return want if menu and isinstance(want, list) and want in (opened.get("calls") or []) else None
+
+
+def prefilled(tree, probe, defaults, url, target, ask, secret, say, group):
+    """One Y for everything the probes and defaults settle. The staged owner value is used
+    only if the probe found it in the chosen owner column; otherwise that value is the only
+    typed answer (hidden). False means: ask field by field."""
+    old = json.loads(target.read_bytes()) if target.exists() else {}
+    has_menu = any(m["rows"] for m in tree["menus"])
+    menu = prefill_menu(tree, defaults) if has_menu else None
+    fill = None
+    if menu or not has_menu:
+        opened = probe(menu)
+        search = staged_search(defaults, menu, opened)
+        if search:
+            menu = {**menu, "search": search}
+            opened = probe(menu)
+        fill = prefill_policy(opened, defaults, old)
+    if not fill:
+        say("the defaults did not settle every field; asking field by field")
+        return False
+    say("prefilled from the probes and the staged defaults (no list value is shown):")
+    say(f"  menu     {menu['label']} -> {'.'.join(menu['call'])}({menu['arg']}), search "
+        f"{'.'.join(menu['search']) if 'search' in menu else 'none'}" if menu else "  menu     none (the list loads with the page)")
+    say(f"  list     {'.'.join(fill['dataset'])}, total {'.'.join(fill['total'])}")
+    say("  columns  " + ", ".join(f"{k}={fill[k]}" for k in ROLES))
+    staged = staged_owner(defaults) if fill["ownerMatched"] else ""
+    say("  owner    staged value (hidden), found in the owner column" if staged
+        else "  owner    value to type after Y (hidden)")
+    say("  states   " + ", ".join(f"{k}->{v}" for k, v in fill["mapping"].items()))
+    say(f"  guild    {fill['guild']}")
+    if ask("이대로? [Y/n] ").strip().lower() not in ("", "y"):
+        say("not accepted; asking field by field")
+        return False
+    if not staged and staged_owner(defaults):
+        say("the staged owner value was not found in this list")
+    owner_value = staged or secret("your value in the owner column (not echoed): ")
+    need(owner_value and len(owner_value) <= 200)
+    policy = {"guild": fill["guild"], "url": url, "dataset": fill["dataset"], "total": fill["total"],
+              **{k: fill[k] for k in ROLES}, "ownerValue": owner_value, "mapping": fill["mapping"],
+              **({"menu": {k: menu[k] for k in ("call", "arg", "search") if k in menu}} if menu else {}),
+              "queries": old.get("queries", {})}
+    save_policy(target, policy, say, group)
+    return True
+
+
+def save_policy(target, policy, say, group):
+    replace(target, (json.dumps(policy, indent=2, ensure_ascii=False) + "\n").encode(), 0o640, group)
+    say(f"policy written root:dori-vault 0640 ({target})")
+
+
 def write_policy(probe, url, target, ask, secret, say, group, menu=None):
     show_probe(probe, say)
     ds = probe["datasets"]
@@ -263,8 +389,7 @@ def write_policy(probe, url, target, ask, secret, say, group, menu=None):
     if ask(f"write {target}? [y/N] ").strip() != "y":
         say("policy not written")
         return False
-    replace(target, (json.dumps(policy, indent=2, ensure_ascii=False) + "\n").encode(), 0o640, group)
-    say(f"policy written root:dori-vault 0640 ({target})")
+    save_policy(target, policy, say, group)
     return True
 
 
@@ -365,11 +490,11 @@ def wait_ready(seconds):
     return False
 
 
-def vault_json(args, stage, name):
+def vault_json(args, stage, name, stdin=b""):
     vault = pwd.getpwuid(VAULT_UID)
     p = subprocess.run([BUN, str(Path("/") / KEEP / "mis-status.ts"), *args], user=VAULT_UID, group=VAULT_UID,
                        extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": vault.pw_dir, "USER": vault.pw_name,
-                                             "LANG": "C.UTF-8"}, cwd=vault.pw_dir, stdin=subprocess.DEVNULL,
+                                             "LANG": "C.UTF-8"}, cwd=vault.pw_dir, input=stdin,
                        capture_output=True, timeout=120)
     need(len(p.stdout) <= 1 << 20)
     out = json.loads(p.stdout)
@@ -381,32 +506,41 @@ def vault_json(args, stage, name):
     return out
 
 
-def probe_and_policy(url, stage):
+def probe_and_policy(url, stage, defaults=None):
     if not wait_ready(180):
-        sys.exit("INSTALLED; probe deferred: keeper not ready (outside the keep window or VPN down). Later run: "
-                 "python3 -I ./root-vault-mis-status-v2-1.py --probe --url '<same URL>'")
+        sys.exit("INSTALLED; probe deferred: keeper not ready (outside the keep window or VPN down). Later run "
+                 "the MIS v2.1 probe line")
     tree = vault_json(["--menu-tree", url], stage, "mis-menu-tree.json")
+    group = pwd.getpwuid(VAULT_UID).pw_gid
+    def probe(menu):
+        args = [".".join(menu["call"]), menu["arg"], *([".".join(menu["search"])] if "search" in menu else [])] if menu else []
+        return vault_json(["--probe", url, *args], stage, "mis-probe-search.json" if menu and "search" in menu else "mis-probe.json",
+                          staged_owner(defaults or {}).encode())
+
+    if defaults is not None and prefilled(tree, probe, defaults, url, Path("/") / POLICY, input, getpass.getpass, print, group):
+        return
     menu = choose_menu(tree, input, print)
     opened = vault_json(["--probe", url, *([".".join(menu["call"]), menu["arg"]] if menu else [])], stage, "mis-probe.json")
     menu = choose_search(opened, menu, input, print)
     result = opened if not (menu and "search" in menu) else vault_json(
         ["--probe", url, ".".join(menu["call"]), menu["arg"], ".".join(menu["search"])], stage, "mis-probe-search.json")
-    group = pwd.getpwuid(VAULT_UID).pw_gid
     write_policy(result, url, Path("/") / POLICY, input, getpass.getpass, print, group, menu)
 
 
 def main(argv):
-    need(os.geteuid() == 0 and len(argv) == 3 and argv[0] in ("--install", "--probe") and argv[1] == "--url")
+    need(os.geteuid() == 0 and len(argv) in (3, 5) and argv[0] in ("--install", "--probe") and argv[1] == "--url"
+         and argv[3:4] in ([], ["--defaults"]))
     url = argv[2]
     need(URL.fullmatch(url))
     stage = Path.cwd()
     need(stage.parent == Path("/root") and stage.stat().st_uid == 0 and stat.S_IMODE(stage.stat().st_mode) == 0o700)
+    defaults = load_defaults(stage, argv[4] if len(argv) == 5 else None, 0)
     vault = pwd.getpwnam("dori-vault")
     need(vault.pw_uid == VAULT_UID and vault.pw_dir == "/var/lib/dori-vault")
     if argv[0] == "--probe":
         for n, p in paths(Path("/")).items():
             need(digest(regular(p, 0)) == PINS[n])
-        return probe_and_policy(url, stage)
+        return probe_and_policy(url, stage, defaults)
     staged(stage, 0)
     keeper_pinned(Path("/"), 0)
     for prop, wanted in [("LoadState", "loaded"), ("ActiveState", "active"), ("User", "dori-vault")]:
@@ -418,7 +552,7 @@ def main(argv):
     need(0 < interval <= 300)
     transaction(Path("/"), stage, 0, pause, interval, keep.get("cdpPort", 9224))
     print("INSTALLED; keeper restarted on the new release", flush=True)
-    probe_and_policy(url, stage)
+    probe_and_policy(url, stage, defaults)
 
 
 if __name__ == "__main__":

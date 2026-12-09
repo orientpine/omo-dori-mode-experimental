@@ -240,16 +240,27 @@ export function project(raw: unknown, q: Query, now = Date.now()): Answer {
   return { rows, count: r.count as number, complete: r.complete, as_of };
 }
 
-export type Plan = { probe: string }
+export type Plan = { probe: string; labels?: Labels; owner?: string }
   | { request: string; ref: string; coordinate: string; digest: string; name: string; source: Source; query: Query };
 // The whole argv and policy gate, pure (the caller reads the policy file).
 // `--probe` is reachable only by root/vault directly: both request allowlists
 // put a fixed group word first. A query must be valid for its own request,
 // source group and source before any owner message is spent on it.
-export function plan(argv: readonly string[], profile?: Uint8Array): Plan {
+export function plan(argv: readonly string[], profile?: Uint8Array, stdin = ""): Plan {
   const [first, second, third, ...extra] = argv;
   if (!first || !second || extra.length) return fail();
-  if (first === "--probe") return third === undefined && httpsUrl(second) ? { probe: second } : fail();
+  if (first === "--probe") {
+    // {labels, owner} come on stdin (argv is visible to every local user); empty means neither
+    if (!httpsUrl(second) || third !== undefined) return fail();
+    if (!stdin.trim()) return { probe: second };
+    let given: { labels?: unknown; owner?: unknown } | null;
+    try { given = JSON.parse(stdin); } catch { return fail(); }
+    if (!given || typeof given !== "object" || Array.isArray(given) || Object.keys(given).some(k => k !== "labels" && k !== "owner")) return fail();
+    const { labels, owner } = given;
+    if (labels !== undefined && !validLabels(labels)) return fail();
+    if (owner !== undefined && !text(owner, 200)) return fail();
+    return { probe: second, ...(labels ? { labels } : {}), ...(owner ? { owner: owner as string } : {}) };
+  }
   if (!Object.hasOwn(requests, first) || !/^[a-f0-9]{32}$/.test(second) || !/^[1-9]\d{16,19}\/[1-9]\d{16,19}$/.test(third ?? "") || !profile)
     return fail();
   const group = first as Group;
@@ -282,7 +293,7 @@ export async function sourceRead(name: string, src: Source, q: Query, sock: stri
 // Serialized into our own tab for the structure probe of a non-Nexacro page:
 // per table only row counts, the header row index, and per column of the first
 // data row the header length plus the value's shape class and length.
-function shape() {
+function shape(labels: Labels, owner: string | null) {
   const g = globalThis as unknown as {
     nexacro?: { getApplication?: unknown };
     document: { querySelectorAll(q: string): ArrayLike<{ rows: ArrayLike<{ cells: ArrayLike<{ tagName: string; textContent: string | null }> }> }> };
@@ -294,32 +305,51 @@ function shape() {
     const head = rows.findIndex(r => Array.from(r.cells).some(c => c.tagName === "TD"));
     const first = head < 0 ? undefined : rows[head];
     const label = head > 0 ? rows[head - 1] : undefined;
+    const norm = (c: { textContent: string | null } | undefined) => (c?.textContent ?? "").replace(/\s+/g, " ").trim();
+    // With the staged owner value: only the indexes of the columns in which some data row equals it.
+    const held = (cols: number) => Array.from({ length: Math.min(cols, 64) }, (_, i) => i)
+      .filter(i => rows.slice(Math.max(head, 0), head + 9999).some(r => norm(r.cells[i]) === owner));
     return {
       rows: rows.length, head: head < 0 ? rows.length : head, cols: first ? first.cells.length : 0,
+      ...(owner && first && head >= 0 ? { owner: held(first.cells.length) } : {}),
       columns: first ? Array.from(first.cells).slice(0, 64).map((c, i) => {
         const v = (c.textContent ?? "").replace(/\s+/g, " ").trim();
-        return { t: kind(v), len: v.length, head: (label?.cells[i]?.textContent ?? "").replace(/\s+/g, " ").trim().length };
+        const h = (label?.cells[i]?.textContent ?? "").replace(/\s+/g, " ").trim();
+        // Only which root-given label the header equals leaves the page, never its text.
+        const match = Object.entries(labels).find(([, ls]) => ls.includes(h))?.[0] ?? null;
+        return { t: kind(v), len: v.length, head: h.length, match };
       }) : [],
     };
   });
   return { nexacro: false, tables };
 }
 
-export type TableProbe = { rows: number; head: number; cols: number; columns: { t: string; len: number; head: number }[] };
+export type Labels = Record<string, string[]>;
+// Header labels for the probe: known field names (plus "owner" for the owner column's
+// header candidates) only, each a short list of short strings.
+const labelKey = (f: unknown) => typeof f === "string" && (Object.hasOwn(FIELDS, f) || f === "owner");
+export const validLabels = (v: unknown): v is Labels => !!v && typeof v === "object" && !Array.isArray(v)
+  && Object.keys(v).length <= Object.keys(FIELDS).length + 1
+  && Object.entries(v).every(([f, ls]) => labelKey(f) && Array.isArray(ls) && ls.length > 0 && ls.length <= 12
+    && ls.every(l => text(l, 40)));
+export type TableProbe = { rows: number; head: number; cols: number; owner?: number[];
+  columns: { t: string; len: number; head: number; match: string | null }[] };
 export type PortalProbe = { mode: "nexacro"; nexacro: Probe } | { mode: "table"; tables: TableProbe[] };
 // Rebuilt outside the page: only small integers and the four shape names survive.
 export function cleanTables(raw: unknown): TableProbe[] {
   const r = raw as { tables?: unknown } | null;
   if (!r || !Array.isArray(r.tables)) return fail();
   const n = (v: unknown, max: number) => int(v, 0, max) ? v as number : fail();
-  return r.tables.slice(0, 64).map((t: { rows?: unknown; head?: unknown; cols?: unknown; columns?: unknown } | null) => ({
+  return r.tables.slice(0, 64).map((t: { rows?: unknown; head?: unknown; cols?: unknown; columns?: unknown; owner?: unknown } | null) => ({
     rows: n(t?.rows, 1e6), head: n(t?.head, 1e6), cols: n(t?.cols, 64),
-    columns: (Array.isArray(t?.columns) ? t.columns : fail()).slice(0, 64).map((c: { t?: unknown; len?: unknown; head?: unknown } | null) => ({
-      t: ["empty", "date", "number", "text"].includes(c?.t as string) ? c!.t as string : fail(), len: n(c?.len, 1e6), head: n(c?.head, 1e6) })),
+    ...(t?.owner === undefined ? {} : { owner: (Array.isArray(t.owner) ? t.owner : fail()).slice(0, 64).map(i => n(i, 63)) }),
+    columns: (Array.isArray(t?.columns) ? t.columns : fail()).slice(0, 64).map((c: { t?: unknown; len?: unknown; head?: unknown; match?: unknown } | null) => ({
+      t: ["empty", "date", "number", "text"].includes(c?.t as string) ? c!.t as string : fail(), len: n(c?.len, 1e6), head: n(c?.head, 1e6),
+      match: c?.match == null ? null : labelKey(c.match) ? c.match as string : fail() })),
   }));
 }
 
-export async function portalProbe(url: string, sock: string, o: Load): Promise<PortalProbe> {
+export async function portalProbe(url: string, sock: string, o: Load, labels: Labels = {}, owner?: string): Promise<PortalProbe> {
   if (!httpsUrl(url)) return fail();
   begin(o);
   const first = await ownTab(sock, o.end, async tab => {
@@ -327,7 +357,7 @@ export async function portalProbe(url: string, sock: string, o: Load): Promise<P
     // Lists render after the document: keep looking until a table has data rows,
     // stopping early enough to report what was found.
     for (const end = o.end - SCAN_RESERVE_MS; ;) {
-      const raw = await evaluate(tab, `(${shape.toString()})()`) as { nexacro?: unknown } | null;
+      const raw = await evaluate(tab, `(${shape.toString()})(${JSON.stringify(labels)},${JSON.stringify(owner || null)})`) as { nexacro?: unknown } | null;
       if (raw?.nexacro === true) return "nexacro" as const;
       const tables = cleanTables(raw);
       if (tables.some(t => t.rows > t.head) || Date.now() > end) return tables;
@@ -335,7 +365,7 @@ export async function portalProbe(url: string, sock: string, o: Load): Promise<P
     }
   });
   // A Nexacro application gets #609's masked dataset probe in a tab of its own, on the budget left.
-  return first === "nexacro" ? { mode: "nexacro", nexacro: await probeRead(url, sock, o) } : { mode: "table", tables: first };
+  return first === "nexacro" ? { mode: "nexacro", nexacro: await probeRead(url, sock, o, undefined, owner) } : { mode: "table", tables: first };
 }
 
 if (import.meta.main) {
@@ -343,9 +373,10 @@ if (import.meta.main) {
   try {
     const argv = process.argv.slice(2);
     if (process.geteuid?.() !== 994) fail();
-    const p = plan(argv, argv[0] === "--probe" ? undefined : readFileSync("/etc/dori-vault/portal-sources.json"));
+    const probing = argv[0] === "--probe";
+    const p = plan(argv, probing ? undefined : readFileSync("/etc/dori-vault/portal-sources.json"), probing ? await Bun.stdin.text() : "");
     let read: () => Promise<unknown>;
-    if ("probe" in p) read = () => portalProbe(p.probe, socketPath, budget);
+    if ("probe" in p) read = () => portalProbe(p.probe, socketPath, budget, p.labels, p.owner);
     else {
       // The policy entry is valid before the owner message is consumed.
       if (spawnSync("/usr/local/libexec/dori-vault/portal-owner-read", [p.request, p.ref, p.coordinate, p.digest],

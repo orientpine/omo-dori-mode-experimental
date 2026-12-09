@@ -186,13 +186,164 @@ class PortalReads(unittest.TestCase):
             self.assertEqual(now["sources"]["library"]["url"], "https://example.invalid/l")
 
 
+def col(match, t="text"):
+    return {"t": t, "len": 5, "head": 2, "match": match}
+
+
+BOARD_PAGE = {"mode": "table", "tables": [
+    {"rows": 3, "head": 1, "cols": 2, "columns": [col(None), col(None)]},
+    {"rows": 9, "head": 1, "cols": 4, "columns": [col(None, "number"), col("title"), col(None), col("date", "date")]}]}
+# a mixed-owner roster: the probe saw the staged owner value in column 4 only
+EDU_PAGE = {"mode": "table", "tables": [
+    {"rows": 3, "head": 1, "cols": 5, "owner": [4], "columns": [col("title"), col("required_hours"), col("done_hours"), col("state"), col(None)]}]}
+PJT = {"path": ["app", "form", "ds_pjt"], "rows": 2, "owner": ["OWN_ID"],
+       "columns": [{"id": c} for c in ("PJT_NO", "PJT_NM", "PJT_FR_DT", "PJT_TO_DT", "RPT_STAT_NM", "OWN_ID")]}
+IRIS_PAGE = {"mode": "nexacro", "nexacro": {
+    "datasets": [{"path": ["app", "ds_menu"], "rows": 4, "columns": [{"id": "MENU_NM"}]}, PJT],
+    "grids": [], "totals": [{"path": ["app", "form", "cnt"], "rows_of": [1]}]}}
+DEFAULTS = {"guild": "2" * 19, "sources": {
+    "board": {"url": "https://intra.example.invalid/board", "empty": "  No   posts. ", "ownerOnly": True},
+    "education": {"url": "https://edu.example.invalid/list"},
+    "iris": {"url": "https://iris.example.invalid/list", "key": ["PJT_NO"], "mapping": {" 제출   완료 ": "submitted", "x": "bogus"},
+             "owner": ["OWN_ID", "EMP_NO"],
+             "columns": {"title": ["PJT_NM"], "start": ["PJT_FR_DT"], "end": ["PJT_TO_DT"], "report": ["RPT_STAT_NM"]}},
+    "library": {"url": "http://not-https.example.invalid/"}}}
+OWNER_VALUE = "Fiction Owner"
+
+
+def nexacro_with(**pjt):
+    return {"mode": "nexacro", "nexacro": {**IRIS_PAGE["nexacro"], "datasets": [IRIS_PAGE["nexacro"]["datasets"][0], {**PJT, **pjt}]}}
+
+
+def edu_with(**table):
+    return {"mode": "table", "tables": [{**EDU_PAGE["tables"][0], **table}]}
+
+
+class PortalPrefill(unittest.TestCase):
+    def test_each_source_settles_only_on_one_best_list_with_its_owner_filter(self):
+        def fill(name, page, defaults=DEFAULTS, owner=OWNER_VALUE):
+            return V3["prefill_source"](name, f"https://{name}.example.invalid/", page, defaults, owner)
+        self.assertEqual(fill("board", BOARD_PAGE), {
+            "url": "https://board.example.invalid/", "mode": "table", "table": 1, "skip": 1, "cols": 4, "empty": "No posts.",
+            "columns": {"title": 1, "date": 3}, "key": 1})
+        edu = fill("education", EDU_PAGE)
+        self.assertEqual(edu["columns"], {"title": 0, "required_hours": 1, "done_hours": 2, "state": 3})
+        self.assertEqual(edu["owner"], {"column": 4, "value": OWNER_VALUE})
+        self.assertEqual(edu["mapping"], V3["STATE_WORDS"])
+        self.assertNotIn("empty", edu)
+        self.assertEqual(fill("iris", IRIS_PAGE), {
+            "url": "https://iris.example.invalid/", "mode": "nexacro", "dataset": ["app", "form", "ds_pjt"],
+            "total": ["app", "form", "cnt"], "key": "PJT_NO", "mapping": {"제출 완료": "submitted"},
+            "owner": {"column": "OWN_ID", "value": OWNER_VALUE},
+            "columns": {"title": "PJT_NM", "start": "PJT_FR_DT", "end": "PJT_TO_DT", "report": "RPT_STAT_NM"}})
+        # a list that may mix people settles only with a column holding the owner value
+        self.assertIsNone(fill("education", edu_with(owner=[])))
+        self.assertIsNone(fill("education", edu_with(owner=[0])))
+        self.assertEqual(fill("education", edu_with(owner=[2, 4]))["owner"]["column"], 4)
+        wide = edu_with(owner=[4, 5], cols=6, columns=[*EDU_PAGE["tables"][0]["columns"], col(None)])
+        self.assertIsNone(fill("education", wide))
+        self.assertIsNone(fill("education", EDU_PAGE, owner=""))
+        self.assertIsNone(fill("iris", nexacro_with(owner=[])))
+        self.assertIsNone(fill("iris", nexacro_with(owner=["PJT_NM"])))
+        # a header that matched the owner candidates wins over another column holding the value
+        two = edu_with(owner=[0, 4], columns=[*EDU_PAGE["tables"][0]["columns"][:4], col("owner")])
+        self.assertEqual(fill("education", two)["owner"]["column"], 4)
+        self.assertIsNone(fill("library", EDU_PAGE))
+        self.assertIsNone(fill("board", {"mode": "table", "tables": [BOARD_PAGE["tables"][1]] * 2}))
+        # state labels are normalised like the read; none usable left is unsettled
+        bad_map = {**DEFAULTS, "sources": {**DEFAULTS["sources"], "iris": {**DEFAULTS["sources"]["iris"], "mapping": {"  ": "submitted", "x": "bogus"}}}}
+        self.assertIsNone(fill("iris", IRIS_PAGE, bad_map))
+        self.assertIsNone(fill("iris", nexacro_with(rows=0)))
+        self.assertIsNone(fill("iris", {"mode": "nexacro", "nexacro": {**IRIS_PAGE["nexacro"], "totals": []}}))
+        self.assertIsNone(fill("iris", IRIS_PAGE, {}))
+        self.assertEqual(V3["probe_labels"]("iris", DEFAULTS)["owner"], ["OWN_ID", "EMP_NO"])
+
+    def test_one_y_writes_every_settled_source_and_n_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "portal-sources.json"
+            target.write_text(json.dumps({"sources": {"kept": {"x": 1}}, "queries": {"a" * 32: {"q": 1}}}))
+            target.chmod(0o600)
+            urls = V3["default_urls"](DEFAULTS)
+            self.assertEqual(set(urls), {"board", "education", "iris"})
+            probes = {"board": (BOARD_PAGE, urls["board"]), "iris": (IRIS_PAGE, urls["iris"]),
+                      "education": (edu_with(owner=[]), urls["education"])}
+            shown, asked = [], []
+
+            def run(answer, defaults=DEFAULTS):
+                def ask(q):
+                    asked.append(q)
+                    return answer
+                return V3["prefilled"](urls, probes, defaults, target, ask, shown.append, os.getgid(), V2, None, OWNER_VALUE)
+
+            before = target.read_bytes()
+            self.assertEqual(run("n"), set())
+            self.assertEqual(run("", {**DEFAULTS, "guild": ""}), set())
+            self.assertEqual(target.read_bytes(), before)
+            asked.clear()
+            shown.clear()
+            self.assertEqual(run(""), {"board", "iris"})
+            self.assertEqual(asked, ["\uc774\ub300\ub85c? [Y/n] "])
+            pol = json.loads(target.read_text())
+            self.assertEqual(pol["guild"], "2" * 19)
+            self.assertEqual(set(pol["sources"]), {"kept", "board", "iris"})
+            self.assertEqual(pol["sources"]["iris"]["owner"], {"column": "OWN_ID", "value": OWNER_VALUE})
+            self.assertEqual(pol["queries"], {"a" * 32: {"q": 1}})
+            self.assertEqual(target.stat().st_mode & 0o777, 0o640)
+            self.assertTrue(any(l.startswith("  iris ") and l.endswith("owner filter=column OWN_ID (value hidden)") for l in shown))
+            self.assertTrue(any(l.startswith("  board ") and l.endswith("owner filter=no (owner-only page)") for l in shown))
+            self.assertIn("  education  skipped (list or owner column not recognised; asked field by field after Y)", shown)
+            self.assertIn("  library    skipped (no address found)", shown)
+            self.assertFalse(any(OWNER_VALUE in l for l in shown))
+
+    def test_staged_pages_only_never_ask_an_address_and_unsettled_ones_go_field_by_field(self):
+        g = V3["probe_and_policies"].__globals__
+        with tempfile.TemporaryDirectory() as temp:
+            d = Path(temp)
+            mis = d / "mis-status.json"
+            mis.write_text(json.dumps({"guild": "2" * 19, "ownerValue": f"  {OWNER_VALUE} "}))
+            target = d / "portal-sources.json"
+            probed, shown, manual = [], [], []
+
+            def run(pages):
+                def fake_probe(url, stage, name, base, labels=None, owner=""):
+                    probed.append((name, owner, "owner" in (labels or {})))
+                    if url not in pages:
+                        raise RuntimeError(f"{name} probe unavailable")
+                    return pages[url]
+
+                def no_ask(*_):
+                    raise AssertionError("an address was asked for")
+                with patch.dict(g, {"probe": fake_probe, "ask_urls": no_ask, "MIS_POLICY": mis, "POLICY": target,
+                                    "pwd": SimpleNamespace(getpwuid=lambda _: SimpleNamespace(pw_gid=os.getgid())),
+                                    "input": lambda _: "", "print": lambda *a, **_: shown.append(" ".join(map(str, a))),
+                                    "write_sources": lambda probes, *_a, **_k: manual.append(set(probes))}):
+                    V3["probe_and_policies"]({}, d, {**V2, "wait_ready": lambda _: True}, DEFAULTS)
+
+            run({})
+            self.assertEqual({p[0] for p in probed}, {"board", "education", "iris"})
+            self.assertIn("no page could be probed; nothing written (run the probe line later)", shown)
+            self.assertFalse(target.exists())
+            self.assertEqual(manual, [])
+            probed.clear()
+            run({"https://edu.example.invalid/list": EDU_PAGE, "https://iris.example.invalid/list": nexacro_with(owner=[])})
+            self.assertEqual({(n, o, has) for n, o, has in probed},
+                             {("board", OWNER_VALUE, False), ("education", OWNER_VALUE, False), ("iris", OWNER_VALUE, True)})
+            pol = json.loads(target.read_text())
+            self.assertEqual(set(pol["sources"]), {"education"})
+            self.assertEqual(pol["sources"]["education"]["owner"], {"column": 4, "value": OWNER_VALUE})
+            self.assertEqual(manual, [{"iris"}])
+            self.assertFalse(any(OWNER_VALUE in l for l in shown))
+
+
 class PortalArgs(unittest.TestCase):
     def test_urls_come_from_arguments_or_the_owner(self):
-        self.assertEqual(V3["parse"](["--install"]), ("--install", {}))
+        self.assertEqual(V3["parse"](["--install"]), ("--install", {}, None))
         self.assertEqual(V3["parse"](["--probe", "--board", "https://x.example.invalid/b"]),
-                         ("--probe", {"board": "https://x.example.invalid/b"}))
+                         ("--probe", {"board": "https://x.example.invalid/b"}, None))
+        self.assertEqual(V3["parse"](["--install", "--defaults", "portal-defaults.json"]),
+                         ("--install", {}, "portal-defaults.json"))
         for bad in ([], ["--install", "--board"], ["--rollback"], ["--probe", "--payroll", "https://x.example.invalid/"],
-                    ["--probe", "--board", "http://x.example.invalid/"]):
+                    ["--probe", "--board", "http://x.example.invalid/"], ["--install", "--defaults", "a.json", "--defaults", "b.json"]):
             with self.assertRaises(ValueError):
                 V3["parse"](bad)
         shown = []

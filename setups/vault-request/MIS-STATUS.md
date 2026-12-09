@@ -187,6 +187,37 @@ What it checks and does, in order:
    probe, the menu choice, the structure probe on the chosen form (both probes as the
    vault user, saved 0600) and the policy writer.
 
+### One Y with a defaults file
+
+`--install --url U --defaults <name>.json` (and the same on `--probe`) reads a root-only
+JSON object staged next to the installer and pinned by the owner line. It keeps site data
+out of the release. Keys:
+- `menu`: `{form, label, search?}`. `search` is a dot path, used only if the opened form
+  offers that call (then the list is probed again after it).
+- `columns`: per role (`ownerColumn`, `idColumn`, `stateColumn`, `dateColumn`) a list of
+  candidate column ids.
+- `mapping`: site state label to state.
+- `guild`.
+- `ownerValue` (optional): the owner's value in the owner column. The installer passes it
+  to the list probe on stdin (never argv). The probe answers only which column ids hold it
+  in some row, never the value or a row.
+
+After the menu-tree probe and the list probe, the installer settles each of these, or
+gives up when any is missing or ambiguous:
+- the one menu row (form path first, else label) and the one call that opens it,
+- the one dataset that has rows and in which every role finds its own candidate id (four
+  distinct columns). A list still empty after opening is never settled, since it may fill
+  only after a search. An owner candidate holding the staged value wins; the one column
+  holding it counts only when no candidate is present.
+- that dataset's one server total,
+- the mapping and the guild (an existing policy's guild wins).
+
+It prints that summary (no list value) and asks once `이대로? [Y/n]`. Enter or `y` writes
+the policy. The owner column is the candidate the probe found holding `ownerValue` (or the
+one column that holds it). When the value was found there, nothing else is typed. When it
+was not, or none is staged, the owner value is the one typed answer (hidden). `n`, or anything unsettled, falls back to the field-by-field prompts
+below, unchanged.
+
 Re-run the probe and policy writer alone (pins of the installed files are checked):
 `/usr/bin/python3 -I ./root-vault-mis-status-v2-1.py --probe --url "<exact MIS app or list URL>"`
 from the same stage. After installation the first operator check should select the

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
-import { guardedRead, type Load } from "../../setups/moodori-vpn-keep/mis-status.ts";
+import { guardedRead, type Load, probeRead } from "../../setups/moodori-vpn-keep/mis-status.ts";
 import { portalProbe, type Query, type Source, sourceRead } from "../../setups/moodori-vpn-keep/portal-read.ts";
 import { tryEdgeLock } from "../../setups/moodori-vpn-keep/vault-edge.ts";
 import { ask, board, edu, eduQ, iris, irisQ, SECRET, sources } from "./portal-fixtures.ts";
@@ -187,17 +187,37 @@ test.skipIf(process.platform === "win32")("missing record, unmapped state and a 
   } finally { await edge.stop(); }
 });
 
-test.skipIf(process.platform === "win32")("probe is masked: table shapes for HTML pages, #607's dataset probe for Nexacro", async () => {
+test.skipIf(process.platform === "win32")("MIS probe given the staged owner value names only the columns holding it, never the value", async () => {
+  const edge = fakeEdge(lockFile());
+  try {
+    const owners = async (owner?: string) => (await probeRead(iris, edge.sock, fast(), undefined, owner)).datasets.map(d => d.owner);
+    expect(await owners(SECRET.person)).toEqual([["OWN"]]);
+    expect(await owners("Nobody Here")).toEqual([[]]);
+    expect(await owners()).toEqual([undefined]);
+    const text = JSON.stringify(await probeRead(iris, edge.sock, fast(), undefined, SECRET.person));
+    for (const s of Object.values(SECRET)) expect(text).not.toContain(s);
+    expect(edge.log.closed).toEqual(edge.log.created);
+  } finally { await edge.stop(); }
+});
+
+test.skipIf(process.platform === "win32")("probe is masked: table shapes and label matches for HTML pages, #609's dataset probe for Nexacro", async () => {
   const edge = fakeEdge(lockFile());
   try {
     const t = await portalProbe(edu, edge.sock, fast());
-    expect(t).toEqual({ mode: "table", tables: [{ rows: 2, head: 1, cols: 6, columns: [
-      { t: "text", len: 21, head: 6 }, { t: "text", len: 4, head: 8 }, { t: "number", len: 3, head: 4 },
-      { t: "text", len: 13, head: 5 }, { t: "date", len: 10, head: 3 }, { t: "text", len: 14, head: 5 }] }] });
+    const shapes = [{ t: "text", len: 21, head: 6 }, { t: "text", len: 4, head: 8 }, { t: "number", len: 3, head: 4 },
+      { t: "text", len: 13, head: 5 }, { t: "date", len: 10, head: 3 }, { t: "text", len: 14, head: 5 }];
+    expect(t).toEqual({ mode: "table", tables: [{ rows: 2, head: 1, cols: 6, columns: shapes.map(s => ({ ...s, match: null })) }] });
+    const labelled = await portalProbe(edu, edge.sock, fast(), { title: ["Course"], required_hours: ["Needed", "Required"], done_hours: ["Done"], owner: ["Owner"] });
+    expect(labelled.mode === "table" && labelled.tables[0]!.columns.map(c => c.match)).toEqual(["title", "required_hours", "done_hours", null, null, "owner"]);
+    // the staged owner value: only the index of the column holding it comes back
+    const held = async (owner: string) => { const p = await portalProbe(edu, edge.sock, fast(), {}, owner); return p.mode === "table" ? p.tables[0]!.owner : null; };
+    expect(await held(SECRET.person)).toEqual([5]);
+    expect(await held("Nobody Here")).toEqual([]);
+    expect("owner" in (t.mode === "table" ? t.tables[0]! : {})).toBe(false);
     const n = await portalProbe(iris, edge.sock, fast());
     expect(n.mode).toBe("nexacro");
-    const text = JSON.stringify([t, n]);
-    for (const s of [...Object.values(SECRET), "Mandatory", "12시간", "2026.12.31", "Fictional robot arm"]) expect(text).not.toContain(s);
+    const text = JSON.stringify([t, labelled, n]);
+    for (const s of [...Object.values(SECRET), "Mandatory", "12시간", "2026.12.31", "Fictional robot arm", "Course", "Required", "Done", "Owner"]) expect(text).not.toContain(s);
     expect(edge.log.closed).toEqual(edge.log.created);
   } finally { await edge.stop(); }
 });
