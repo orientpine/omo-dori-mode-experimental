@@ -72,6 +72,7 @@ finish() {
 }
 trap finish EXIT
 trap 'exit 1' HUP INT TERM
+trap 'echo "STEP FAILED at line $LINENO" >&2' ERR
 for name in gate.py test_gate.py; do install -m 644 "$src/$name" "$stage/$name"; done
 install -m 700 "$undo" "$stage/rollback.sh"
 check "$gate_sha" "$stage/gate.py"; check "$test_sha" "$stage/test_gate.py"; check "$undo_sha" "$stage/rollback.sh"
@@ -127,9 +128,10 @@ invocation=$(systemctl show -p InvocationID --value dori-gate)
 setpriv --reuid="$admin" --regid="$gid" --clear-groups /usr/bin/python3 -I /opt/dori-gate/gatectl.py --port "$port" status >/dev/null 2>&1
 # Outbound stays refused on the running gate: answered by the gate itself, before any upstream.
 setpriv --reuid=yoodori --regid="$(id -g yoodori)" --init-groups --no-new-privs \
-  /usr/bin/curl -q --noproxy '*' --silent --show-error --max-time 15 -X POST --write-out '\n%{http_code}' \
+  /usr/bin/curl -q --noproxy '*' --silent --show-error --max-time 15 -X POST -H 'Content-Type: application/json' \
+  --data-binary '{}' --write-out '\n%{http_code}' \
   "http://127.0.0.1:$port/gmail.googleapis.com/gmail/v1/users/me/messages/send" |
-  /usr/bin/python3 -I -c 'import json,sys; b,s=sys.stdin.read().rsplit("\n",1); sys.exit(int(s!="403" or json.loads(b)!={"error":"mail-send-not-here"}))'
+  /usr/bin/python3 -I -c 'import json,sys; b,s=sys.stdin.read().rsplit("\n",1); sys.exit(int(s!="403" or json.loads(b).get("error")!="mail-send-not-here"))'
 mkdir "$stage/fixture"
 install -m 644 /opt/dori-gate/gate.py "$stage/fixture/gate.py"
 install -m 644 "$stage/test_gate.py" "$stage/fixture/test_gate.py"
@@ -146,7 +148,8 @@ unshare --net /bin/bash -ec '
       GateTests.test_a_cited_open_card_is_held_until_the_owners_answer_arrives \
       GateTests.test_a_late_or_lost_owner_press_on_a_gate_card_is_still_the_answer \
       GateTests.test_gate_owned_ask_end_to_end GateTests.test_intake_pick_basis
-' fixture "$stage/fixture" >/dev/null 2>&1
+' fixture "$stage/fixture" >"$stage/fixture.log" 2>&1 || {
+  grep -E '^(FAIL|ERROR|Ran|FAILED|OK)' "$stage/fixture.log" >&2; false; }
 systemctl is-active --quiet dori-gate
 [[ $(systemctl show -p InvocationID --value dori-gate) == "$invocation" ]]
 armed=0
