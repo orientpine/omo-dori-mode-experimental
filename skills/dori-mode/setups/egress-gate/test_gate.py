@@ -195,7 +195,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             "clients": [os.getuid()], "admins": [], "owner_id": "1", "owner_guild": "10",
             "owner_emails": ["owner@example.com"],
             "owner_proof": {"token_file": str(self.state / "bot"), "max_age_hours": 24, "gateway_url": "",
-                            "tap_wait_seconds": 0.2, "card_wait_seconds": 0.2, "card_wait_read_seconds": 0.2},
+                            "tap_wait_seconds": 0.2, "card_wait_read_seconds": 0.2},
             "owner_order": {"api_base": self.base, "token_file": str(self.state / "dashboard"),
                             "owner_logins": ["owner@example.com"], "max_age_hours": 24},
             "owner_todo": {"api_base": self.base, "token_file": str(self.state / "dashboard"), "max_age_hours": 24},
@@ -1386,7 +1386,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_another_card_bots_open_card_is_refused_at_once_asking_for_its_follow_up(self):
         # Review of #612: no receipt ever reaches the gate for ZzangDori's card, so it must not be held for one.
-        self.config["owner_proof"].update(intake_picks=True, card_wait_seconds=30, card_bots=["55"])
+        self.config["owner_proof"].update(intake_picks=True, card_wait_read_seconds=30, card_bots=["55"])
         self.open_card(CARD)
         self.card_answers[CARD]["author"] = {"id": "55", "bot": True}
         status, body = await asyncio.wait_for(self.basis(origin=f"20/{CARD}"), 5)
@@ -1399,9 +1399,9 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((status, self.changes()[-1]["owner_message"]), (200, gate.WRITE_WITHOUT_COMMAND))
 
     async def test_a_cited_open_card_is_held_until_the_owners_answer_arrives(self):
-        # Lead decision 2026-12-09: the citation waits for the receipt (card_wait_seconds), not Discord's 3 s ACK.
-        # The gate bot's own card: its gateway session sees the owner's press and writes the receipt.
-        self.config["owner_proof"].update(intake_picks=True, card_wait_seconds=30, card_bots=["55"])
+        # Lead decision 2026-12-09: a read citing the card waits for the receipt (card_wait_read_seconds), not
+        # Discord's 3 s ACK. The gate bot's own card: its gateway session sees the owner's press and writes the receipt.
+        self.config["owner_proof"].update(intake_picks=True, card_wait_read_seconds=30, card_bots=["55"])
         self.open_card(CARD)
         asking = asyncio.create_task(self.basis(origin=f"20/{CARD}"))
 
@@ -1422,23 +1422,23 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await asyncio.wait_for(asking, 5), (200, f"https://discord.com/channels/10/20/{CARD}".encode()))
         self.assertEqual(self.service.receipt_waits, {})
 
-    async def test_reads_wait_shorter_than_writes_and_waits_are_capped(self):
-        # Review of #612 @23e2c91f: a read holds its connection card_wait_read_seconds, a write card_wait_seconds;
-        # past CARD_WAITS_PER_CARD (or CARD_WAITS_TOTAL) held requests, more are refused at once.
-        self.config["owner_proof"].update(intake_picks=True, card_wait_seconds=30, card_wait_read_seconds=0.2)
+    async def test_writes_never_wait_on_an_open_card_and_read_waits_are_capped(self):
+        # Reviews of #612 @23e2c91f and @fab0a063: a write needs no basis (Q850), so citing an open card never holds
+        # it (a held write can time out the caller and run twice on a retry); a read waits card_wait_read_seconds, and
+        # past CARD_WAITS_PER_CARD (or CARD_WAITS_TOTAL) held reads, more are refused at once.
+        self.config["owner_proof"].update(intake_picks=True, card_wait_read_seconds=30)
         self.open_card(CARD)
-        status, body = await asyncio.wait_for(self.basis(origin=f"20/{CARD}"), 5)
-        self.assertEqual((status, json.loads(body)["error"]), (403, "owner-message-required"))
-        writing = asyncio.create_task(self.request(origin=f"20/{CARD}"))
+        status, _ = await asyncio.wait_for(self.request(origin=f"20/{CARD}"), 5)
+        self.assertEqual((status, self.changes()[-1]["owner_message"]), (200, gate.WRITE_WITHOUT_COMMAND))
+        self.assertEqual(self.service.receipt_waits, {})
 
         async def held(count):
             while self.service.receipt_waits.get(("20", CARD), [None, 0])[1] < count:
                 await asyncio.sleep(0.01)
-        await asyncio.wait_for(held(1), 5)
-        self.config["owner_proof"]["card_wait_read_seconds"] = 30
         with patch.object(gate, "CARD_WAITS_PER_CARD", 3):
-            readers = [asyncio.create_task(self.basis(origin=f"20/{CARD}")) for _ in range(2)]
+            readers = [asyncio.create_task(self.basis(origin=f"20/{CARD}")) for _ in range(3)]
             await asyncio.wait_for(held(3), 5)
+            self.assertFalse(any(r.done() for r in readers))
             status, body = await asyncio.wait_for(self.basis(origin=f"20/{CARD}"), 5)
             self.assertEqual((status, json.loads(body)["error"]), (429, "card-wait-busy"))
         other = snowflake(dt.timedelta(minutes=20))
@@ -1449,9 +1449,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(("20", other), self.service.receipt_waits)
         self.service.card_receipt(dict(channel="20", message=CARD, qid="Q13", answer="fixture choice", user="1"))
         link = f"https://discord.com/channels/10/20/{CARD}".encode()
-        self.assertEqual(await asyncio.wait_for(asyncio.gather(*readers), 5), [(200, link)] * 2)
-        self.assertEqual((await asyncio.wait_for(writing, 5))[0], 200)
-        self.assertEqual(self.changes()[-1]["owner_message"], link.decode())
+        self.assertEqual(await asyncio.wait_for(asyncio.gather(*readers), 5), [(200, link)] * 3)
         self.assertEqual(self.service.receipt_waits, {})
 
     async def test_unrelated_outbound_writes_without_a_basis_get_their_own_threads(self):
@@ -1481,7 +1479,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service.pending()[0]["status"], "pending")
 
     async def test_a_held_citation_that_gets_no_answer_leaves_nothing_waiting(self):
-        self.config["owner_proof"].update(intake_picks=True, card_wait_seconds=0.2)
+        self.config["owner_proof"].update(intake_picks=True, card_wait_read_seconds=0.2)
         self.open_card(CARD)
         first, second = await asyncio.wait_for(asyncio.gather(self.basis(origin=f"20/{CARD}"),
                                                               self.basis(origin=f"20/{CARD}")), 5)
@@ -1785,6 +1783,27 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                                  [f"/api/v10/channels/20/messages/{CARD}"] if fold else [])
                 self.assertEqual("GATE_ASK fold-failed QG13" in log.getvalue(), not fold)
                 self.assertFalse(any("/interactions/" in p for _, p, *_ in self.seen))
+
+    async def test_an_ask_card_an_older_gate_left_uncertain_is_answered_once_after_the_upgrade(self):
+        # The v6 gate dropped the "uncertain" guard: a press on such a card is the owner's answer, recorded once.
+        self.config["owner_proof"].update(ask_app_id="7", ask_channels=["20"])
+        self.open_card(CARD)
+        path = self.state / "ask-QG15.json"
+        path.write_text(json.dumps(dict(id="QG15", question="Proceed?", options=["Yes"], channel="20", messageId=CARD,
+                                        uncertain=dict(interaction="1", pick=1, ts="2026-12-08T00:00:00+00:00"))))
+
+        def press():
+            return {"id": snowflake(dt.timedelta(milliseconds=100)), "type": 3, "application_id": "7", "guild_id": "10",
+                    "channel_id": "20", "message": self.card_answers[CARD], "member": {"user": {"id": "1"}},
+                    "token": "fixture", "data": {"component_type": 2, "custom_id": "q:QG15:0"}}
+        self.callback_status = 204
+        with patch.object(self.service, "answer_worker", new_callable=AsyncMock) as delivered:
+            await self.service.ask_click(press(), "7")
+            await self.service.ask_click(press(), "7")
+        delivered.assert_awaited_once()
+        [row] = self.service.records("card-receipts.jsonl")
+        self.assertEqual((row["qid"], row["answer"], row["user"]), ("QG15", "Yes", "1"))
+        self.assertIn("answer", json.loads(path.read_bytes()))
 
     async def test_a_press_after_the_cards_proof_window_is_not_delivered(self):
         # Review of #612 @23e2c91f: a late press counts while the card can be cited, max_age_hours from its posting.
@@ -4503,6 +4522,16 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         (waiting,) = self.service.pending()
         self.assertEqual(waiting["vault_content"], "v1")
         self.assertTrue(self.cards[card["card"].rsplit("/", 1)[1]].startswith("🔁 새 판으로 대체됨"))
+
+    async def test_a_clients_restore_needs_no_owner_command(self):
+        # Owner Q850 pick 2: a restore is an in-account write too; it goes without a basis and is journaled as such.
+        await self.request("DELETE", "/tasks.googleapis.com/tasks/v1/lists/l/tasks/t")
+        row = self.changes()[0]
+        status, _ = await self.request(path="/_gate/restore/" + row["id"], proof=False)
+        self.assertEqual(status, 200)
+        restored = self.changes()[-1]
+        self.assertEqual((restored["op"].startswith("restore."), restored["owner_message"], restored["uid"]),
+                         (True, gate.WRITE_WITHOUT_COMMAND, os.getuid()))
 
     async def test_admin_restore_requires_no_owner_proof(self):
         await self.request("DELETE", "/tasks.googleapis.com/tasks/v1/lists/l/tasks/t")

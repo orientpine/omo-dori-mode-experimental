@@ -1612,7 +1612,7 @@ class Gate:
     async def open_card_answer(self, data: dict, channel: str, message: str, authorization: str,
                                seconds: float) -> dict | None:
         """A cited open question card. Only the gate bot's own cards get a receipt here (its gateway session sees
-        their presses), so only they are held for one, up to owner_proof.card_wait_seconds (600): Discord's 3 s ACK
+        their presses), so only they hold a read for one, up to owner_proof.card_wait_read_seconds (120): Discord's 3 s ACK
         is the answering app's business, not the proof window (lead decision 2026-12-09). Another card bot's card
         never gets a receipt in the gate; its owner answer is the bot's interaction follow-up, so that is refused at
         once with cite-answer-followup."""
@@ -2210,18 +2210,18 @@ class Gate:
         쓰기(바깥 발송만 카드)", retiring ledger key writes-owner-command-only): a write citing no basis, or one
         that does not hold, goes as WRITE_WITHOUT_COMMAND and its journal row says so. A cited basis that holds is
         still kept, so cards it asks for share its thread. Outbound writes park on their approval card either way.
-        A cited open gate-bot card holds a write up to owner_proof.card_wait_seconds (600) for the owner's answer,
-        a read up to card_wait_read_seconds (120)."""
-        settings = self.config["owner_proof"]
+        A write never waits on an open card (its basis would only pick a card thread, and a held write can time out
+        the caller and run twice on a retry); a read citing an open gate-bot card waits up to
+        owner_proof.card_wait_read_seconds (120) for the owner's answer."""
         if write:
             if not any(headers.get(h) for h in ("x-dori-owner-message", "x-dori-owner-order", "x-dori-owner-todo")):
                 return WRITE_WITHOUT_COMMAND
             try:
-                return await self.proof(headers, wait=settings.get("card_wait_seconds", 600))
+                return await self.proof(headers, wait=0)
             except Refused:
                 return WRITE_WITHOUT_COMMAND
         if wait is None:
-            wait = settings.get("card_wait_read_seconds", 120)
+            wait = self.config["owner_proof"].get("card_wait_read_seconds", 120)
         if not headers.get("x-dori-owner-message") and headers.get("x-dori-owner-order"):
             return await self.order_proof(headers)
         if not headers.get("x-dori-owner-message") and headers.get("x-dori-owner-todo"):

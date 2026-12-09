@@ -219,10 +219,10 @@ user. A dashboard todo button is no answer. dori-tools intake posts one such `í˜
 answer. Only the press's first follow-up counts (the interaction token can post more for 15 minutes), and not once
 the bot has edited it (`edited_timestamp`): its text is the bot's, only Discord's metadata is the owner's.
 
-A cited open question card of the gate bot is held until its gateway session records the owner's answer, instead of
-being refused at Discord's 3 s ACK: a write up to `owner_proof.card_wait_seconds` (600), a read (the web window) up
-to `card_wait_read_seconds` (120). At most 8 requests wait on one card and 64 in all; more are refused at once with
-`429 card-wait-busy`. An open card of another card bot never gets a receipt in the gate, so citing it is refused at
+A read (the web window) citing an open question card of the gate bot is held until its gateway session records the
+owner's answer, up to `owner_proof.card_wait_read_seconds` (120), instead of being refused at Discord's 3 s ACK. At
+most 8 reads wait on one card and 64 in all; more are refused at once with `429 card-wait-busy`. Writes never wait:
+they need no basis, so one citing an open card goes at once as `owner-command-not-required`. An open card of another card bot never gets a receipt in the gate, so citing it is refused at
 once with `cite-answer-followup`: cite the owner's answer follow-up instead. A write that cites nothing, or a basis
 that does not hold, carries no owner message, so its outbound cards neither share a thread nor merge into a batch
 with other such cards.
