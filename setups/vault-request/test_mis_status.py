@@ -12,7 +12,70 @@ from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
 OWNER = runpy.run_path(str(HERE / "mis-owner-read"))
-INSTALL = runpy.run_path(str(HERE / "root-vault-mis-status-v1.py"))
+INSTALL = runpy.run_path(str(HERE / "root-vault-mis-status-v2.py"))
+PROBE = {
+    "datasets": [{"path": ["mainframe", "form", "ds_list"], "rows": 2, "columns": [
+        {"id": c, "type": "STRING", "size": 32, "first": {"t": "string", "len": 8}} for c in ("OWNER", "DOC", "STAT", "DAY")]}],
+    "grids": [{"path": ["mainframe", "form", "grid"], "binds": "ds_list"}],
+    "totals": [{"path": ["mainframe", "form", "cnt"], "rows_of": [0]}],
+}
+
+SRC = HERE.parents[1] / "skills/dori-mode/setups/moodori-vpn-keep"
+
+
+def scratch(temp):
+    """A scratch root holding a synthetic keeper, the pinned card checker and a
+    staged release, with modes as root would have them."""
+    root, stage = Path(temp) / "root", Path(temp) / "stage"
+    stage.mkdir()
+    keep, lib, cfg = root / INSTALL["KEEP"], root / INSTALL["LIB"], root / INSTALL["CFG"]
+    for d in (keep, lib, cfg.parent):
+        d.mkdir(parents=True)
+    existing = {"requests": {"old.read": {"kind": "read"}}, "extra": "retained"}
+    cfg.write_text(json.dumps(existing))
+    (lib / "check-card-discord").write_bytes((HERE / "check-card-discord").read_bytes())
+    old = b"synthetic previous keeper"
+    (keep / "keep.ts").write_bytes(old)
+    for n in INSTALL["FILES"]:
+        (stage / n).write_bytes(((HERE if n == "mis-owner-read" else SRC) / n).read_bytes())
+    (stage / "mis-request.json").write_bytes((HERE / "mis-request.json").read_bytes())
+    state = root / "var/lib/dori-vault/state/vpn-keep"
+    state.mkdir(parents=True)
+    # CI may use a group-writable umask; the staged deployment must not.
+    for f in [root, *root.rglob("*"), *stage.iterdir()]:
+        f.chmod(0o700 if f.is_dir() else 0o600)
+    return SimpleNamespace(root=root, stage=stage, keep=keep, lib=lib, cfg=cfg, existing=existing, old=old,
+                           state=state, src=SRC)
+
+
+class FakeUnit:
+    """systemctl/journalctl for one keeper unit: each restart starts a new invocation
+    whose journal says VPN_KEEP_ON (healthy) or ERR (broken), in planned order."""
+
+    def __init__(self, last_line, restarts):
+        self.inv = "a" * 32
+        self.journal = {self.inv: ["2026-12-09T00:00:00Z VPN_KEEP_ON cfg", "2026-12-09T00:01:00Z " + last_line]}
+        self.restarts = list(restarts)
+        self.calls = []
+
+    def __call__(self, *args, timeout=90):
+        self.calls.append(args)
+        if args[0].endswith("journalctl"):
+            return "\n".join(self.journal[args[-1].split("=", 1)[1]])
+        verb = args[1]
+        if verb == "show" and args[3] == "InvocationID":
+            return self.inv
+        if verb == "restart":
+            healthy = self.restarts.pop(0)
+            self.inv = f"{len(self.journal) + 1:032x}"
+            self.journal[self.inv] = ["2026-12-09T00:02:00Z " + ("VPN_KEEP_ON cfg" if healthy else "ERR broken")]
+            return ""
+        if verb == "is-active":
+            return ""
+        raise AssertionError(args)
+
+    def restarted(self):
+        return sum(1 for a in self.calls if a[1:2] == ("restart",))
 
 
 class MisStatus(unittest.TestCase):
@@ -62,38 +125,30 @@ class MisStatus(unittest.TestCase):
 
     def test_scratch_install_keeps_existing_requests_and_refuses_wrong_pin(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp) / "root"
-            stage = Path(temp) / "stage"
-            stage.mkdir()
-            keep = root / INSTALL["KEEP"]
-            lib = root / INSTALL["LIB"]
-            cfg = root / INSTALL["CFG"]
-            for d in (keep, lib, cfg.parent):
-                d.mkdir(parents=True)
-            existing = {"requests": {"old.read": {"kind": "read"}}, "extra": "retained"}
-            cfg.write_text(json.dumps(existing))
-            (lib / "check-card-discord").write_bytes((HERE / "check-card-discord").read_bytes())
-            old = b"synthetic previous keeper"
-            (keep / "keep.ts").write_bytes(old)
-            src = HERE.parents[1] / "skills/dori-mode/setups/moodori-vpn-keep"
-            for n in INSTALL["FILES"]:
-                (stage / n).write_bytes(((HERE if n == "mis-owner-read" else src) / n).read_bytes())
-            (stage / "mis-request.json").write_bytes((HERE / "mis-request.json").read_bytes())
-            state = root / "var/lib/dori-vault/state/vpn-keep"
-            state.mkdir(parents=True)
-            # CI may use a group-writable umask; the staged deployment must not.
-            for f in [root, *root.rglob("*"), *stage.iterdir()]:
-                f.chmod(0o700 if f.is_dir() else 0o600)
+            s = scratch(temp)
+            root, stage, keep, lib, cfg, existing, old, state, src = (
+                s.root, s.stage, s.keep, s.lib, s.cfg, s.existing, s.old, s.state, s.src)
             apply = INSTALL["apply"]
-            with self.assertRaises(ValueError):
-                apply(root, stage, os.geteuid(), os.geteuid())
+            uid = os.geteuid()
+            with self.assertRaisesRegex(RuntimeError, "not the #605 tree"):
+                apply(root, stage, uid, uid)
+            with patch.dict(apply.__globals__, PRE_COMBINED_KEEP=hashlib.sha256(old).hexdigest()), \
+                    self.assertRaisesRegex(RuntimeError, "run the combined owner line"):
+                apply(root, stage, uid, uid)
+            pinned = dict(OLD_KEEP=hashlib.sha256(old).hexdigest(), OLD_TREE=INSTALL["tree"](root / INSTALL["SRC"], uid))
+            (keep / "stray.ts").write_bytes(b"not in the #605 tree")
+            (keep / "stray.ts").chmod(0o600)
+            with patch.dict(apply.__globals__, pinned), self.assertRaisesRegex(RuntimeError, "not the #605 tree"):
+                apply(root, stage, uid, uid)
+            (keep / "stray.ts").unlink()
             self.assertEqual(json.loads(cfg.read_text()), existing)
-            with patch.dict(apply.__globals__, OLD_KEEP=hashlib.sha256(old).hexdigest()):
+            self.assertFalse((stage / "before-mis-status").exists())
+            with patch.dict(apply.__globals__, pinned):
                 def install():
                     apply(root, stage, os.geteuid(), os.geteuid())
 
                 def refused_before_writes():
-                    with self.assertRaises((OSError, ValueError)):
+                    with self.assertRaises((OSError, ValueError, RuntimeError)):
                         install()
                     self.assertFalse((stage / "before-mis-status").exists())
                     self.assertEqual(json.loads(cfg.read_text()), existing)
@@ -113,7 +168,7 @@ class MisStatus(unittest.TestCase):
                     refused_before_writes()
                     f.write_bytes(blob)
                 install()
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(RuntimeError, "not the #605 tree"):
                     install()
             conf = json.loads(cfg.read_text())
             self.assertEqual(conf["requests"].pop("portal.mis.status")["kind"], "read")
@@ -121,3 +176,88 @@ class MisStatus(unittest.TestCase):
             self.assertEqual((stage / "before-mis-status/keep.ts").read_bytes(), old)
             self.assertEqual((keep / "keep.ts").read_bytes(), (src / "keep.ts").read_bytes())
             self.assertEqual((lib / "mis-owner-read").stat().st_mode & 0o777, 0o755)
+            INSTALL["undo"](root, stage)
+            self.assertEqual(json.loads(cfg.read_text()), existing)
+            self.assertEqual((keep / "keep.ts").read_bytes(), old)
+            self.assertEqual(sorted(p.name for p in keep.iterdir()), ["keep.ts"])
+            self.assertFalse((lib / "mis-owner-read").exists())
+
+    def run_transaction(self, s, unit):
+        uid = os.geteuid()
+        pinned = dict(OLD_KEEP=hashlib.sha256(s.old).hexdigest(), OLD_TREE=INSTALL["tree"](s.root / INSTALL["SRC"], uid),
+                      cmd=unit, tcp_listener=lambda port: False,
+                      time=SimpleNamespace(sleep=lambda seconds: None, monotonic=lambda: 0.0))
+        with patch.dict(INSTALL["transaction"].__globals__, pinned):
+            INSTALL["transaction"](s.root, s.stage, uid, s.state / "pause", 60, 9224, uid)
+
+    def assert_untouched(self, s):
+        self.assertEqual(json.loads(s.cfg.read_text()), s.existing)
+        self.assertEqual((s.keep / "keep.ts").read_bytes(), s.old)
+        self.assertFalse((s.lib / "mis-owner-read").exists())
+
+    def test_busy_keeper_refuses_the_drain_removes_the_marker_and_stays_rerunnable(self):
+        with tempfile.TemporaryDirectory() as temp:
+            s = scratch(temp)
+            busy = FakeUnit("DOWN", [])
+            with self.assertRaisesRegex(RuntimeError, "not idle"):
+                self.run_transaction(s, busy)
+            self.assertFalse((s.state / "pause").exists())
+            self.assertEqual(busy.restarted(), 0)
+            self.assert_untouched(s)
+            idle = FakeUnit("RELOGIN OK connected after 1 agent restart", [True])
+            self.run_transaction(s, idle)
+            self.assertFalse((s.state / "pause").exists())
+            self.assertEqual(idle.restarted(), 1)
+            self.assertEqual((s.keep / "keep.ts").read_bytes(), (SRC / "keep.ts").read_bytes())
+            self.assertIn("portal.mis.status", json.loads(s.cfg.read_text())["requests"])
+
+    def test_an_existing_pause_is_never_touched(self):
+        with tempfile.TemporaryDirectory() as temp:
+            s = scratch(temp)
+            (s.state / "pause").write_bytes(b"STOP owner must check the account\n")
+            unit = FakeUnit("VPN_KEEP_ON cfg", [True])
+            with self.assertRaisesRegex(RuntimeError, "pause file exists"):
+                self.run_transaction(s, unit)
+            self.assertEqual((s.state / "pause").read_bytes(), b"STOP owner must check the account\n")
+            self.assertEqual(unit.calls, [])
+            self.assert_untouched(s)
+
+    def test_failed_restart_restores_files_and_reports_the_previous_keeper_restart(self):
+        for second, report in ((True, "previous keeper restart: ok"),
+                               (False, "previous keeper restart: FAILED .*systemctl restart dori-vault-vpn-keep.service")):
+            with self.subTest(second=second), tempfile.TemporaryDirectory() as temp:
+                s = scratch(temp)
+                unit = FakeUnit("UP after 2 failed rounds", [False, second])
+                with self.assertRaisesRegex(RuntimeError, "install failed: ValueError; files restored; " + report):
+                    self.run_transaction(s, unit)
+                self.assertEqual(unit.restarted(), 2)
+                self.assertFalse((s.state / "pause").exists())
+                self.assert_untouched(s)
+
+    def test_policy_is_written_only_from_confirmed_probe_columns(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "mis-status.json"
+            target.write_text(json.dumps({"guild": "1" * 18, "target": "old", "stamp": ["x"], "queries": {"a" * 32: {"kind": "count"}}}))
+            shown = []
+
+            def run(answers, owner="self-value"):
+                replies = iter(answers)
+                return INSTALL["write_policy"](PROBE, "https://example.invalid/list", target, lambda _: next(replies),
+                                               lambda _: owner, shown.append, os.getgid())
+
+            before = target.read_bytes()
+            self.assertFalse(run(["0", "0", "OWNER", "DOC", "STAT", "DAY", "done", "completed", "", "n"]))
+            self.assertEqual(target.read_bytes(), before)
+            with self.assertRaises(ValueError):
+                run(["0", "0", "OWNER", "NOPE"])
+            with self.assertRaises(ValueError):
+                run(["0", "0", "OWNER", "DOC", "STAT", "DAY", "done", "approved"])
+            self.assertEqual(target.read_bytes(), before)
+            self.assertTrue(run(["0", "0", "OWNER", "DOC", "STAT", "DAY", "done", "completed", "", "y"]))
+            self.assertEqual(target.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(json.loads(target.read_text()), {
+                "guild": "1" * 18, "url": "https://example.invalid/list", "dataset": ["mainframe", "form", "ds_list"],
+                "total": ["mainframe", "form", "cnt"], "ownerColumn": "OWNER", "idColumn": "DOC", "stateColumn": "STAT",
+                "dateColumn": "DAY", "ownerValue": "self-value", "mapping": {"done": "completed"},
+                "queries": {"a" * 32: {"kind": "count"}}})
+            self.assertFalse(any("self-value" in line for line in shown))

@@ -1,6 +1,7 @@
-// No portal login, navigation, submission, detail view, arbitrary command or
-// caller-provided URL/selector. The only target is the owner's dedicated MIS
-// list view identified in the private site policy. A stale view is not status.
+// No portal login, submission, detail view, arbitrary command or caller-provided
+// URL/selector. Each read opens its own tab in the keeper's Edge, loads the
+// fixed MIS list from the private site policy, reads it and closes that tab.
+// The owner's other tabs are never listed, attached to or closed.
 import { existsSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -13,14 +14,22 @@ type State = typeof states[number];
 type Answer = { status: State; date: string } | { count: number; date: string };
 type Query = { kind: "document" | "count"; key: string; status: State; from: string; to: string; owner_text: string };
 type Site = {
-  url: string; target: string; dataset: string[]; ownerColumn: string; ownerValue: string;
+  url: string; dataset: string[]; total: string[]; ownerColumn: string; ownerValue: string;
   idColumn: string; stateColumn: string; dateColumn: string; mapping: Record<string, State>;
-  stamp: string[]; total: string[]; queries: Record<string, Query>;
+  queries: Record<string, Query>;
 };
+export type Load = { sleep: (ms: number) => Promise<void>; deadlineMs: number };
+const realLoad: Load = { sleep: ms => Bun.sleep(ms), deadlineMs: 12_000 };
 
+const AUTH = "owner_auth_required";
+const OFF_POLLS = 4; // consecutive loaded off-list polls (about 1 s) before it counts as a sign-in page
 const fail = (): never => { throw new Error("unavailable"); };
 const day = (value: unknown): value is string => typeof value === "string" && /^\d{4}-\d\d-\d\d$/.test(value)
   && new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
+const ident = /^[A-Za-z_]\w{0,63}$/;
+const propPath = (path: unknown): path is string[] => Array.isArray(path) && path.length > 0 && path.length <= 24
+  && path.every(k => typeof k === "string" && ident.test(k) && !["__proto__", "prototype", "constructor"].includes(k));
+
 export function project(raw: unknown, kind: Query["kind"]): Answer {
   if (!raw || typeof raw !== "object" || !("date" in raw) || !day(raw.date)) return fail();
   if (kind === "document" && "status" in raw && states.includes(raw.status as State))
@@ -30,9 +39,32 @@ export function project(raw: unknown, kind: Query["kind"]): Answer {
   return fail();
 }
 
-// Serialized into the *fixed* first-party list page; must be self-contained.
+// Serialized into our own tab: "wait" while loading, "auth" on a password field,
+// "off" for a fully loaded page that is not the list (load() treats it as a
+// sign-in only if it persists, so a transient SSO hop is tolerated), "ready"
+// when the configured list reports its server total (or, for the probe, when
+// the Nexacro application exists).
+export function pageState(s: { url: string; dataset?: string[]; total?: string[] }) {
+  const g = globalThis as unknown as {
+    location: { href: string }; document: { readyState: string; querySelector(q: string): unknown };
+    nexacro?: { getApplication?: () => Record<string, unknown> };
+  };
+  if (g.location.href === "about:blank") return "wait";
+  if (g.document.querySelector("input[type=password]")) return "auth";
+  if (g.document.readyState !== "complete") return "wait";
+  if (g.location.href !== s.url) return "off";
+  if (typeof g.nexacro?.getApplication !== "function") return "wait";
+  if (!s.dataset || !s.total) return "ready";
+  try {
+    const app = g.nexacro.getApplication();
+    const at = (path: string[]) => path.reduce<unknown>((o, k) => o == null ? undefined : (o as Record<string, unknown>)[k], app);
+    const d = at(s.dataset) as { getRowCount?: () => number } | undefined, total = at(s.total);
+    return typeof d?.getRowCount === "function" && Number.isSafeInteger(total) && d.getRowCount() === total ? "ready" : "wait";
+  } catch { return "wait"; }
+}
+
 // Read specific columns, never serialize a row or page text. Fail closed if
-// the complete list or its authoritative last-refresh time cannot be checked.
+// the complete list cannot be checked against its server-reported total.
 function snapshot(s: Omit<Site, "queries">, q: Omit<Query, "owner_text">, now: number) {
   const { location, window } = globalThis as unknown as { location: { href: string }; window: { top: unknown } };
   if (location.href !== s.url || window.top !== window) return null;
@@ -40,10 +72,8 @@ function snapshot(s: Omit<Site, "queries">, q: Omit<Query, "owner_text">, now: n
   const app = (globalThis as unknown as { nexacro: { getApplication(): Record<string, unknown> } }).nexacro.getApplication();
   const at = (path: string[]) => path.reduce<unknown>((o, k) => (o as Record<string, unknown>)[k], app);
   const d = at(s.dataset) as Data;
-  const n = d.getRowCount(), total = at(s.total), stamp = at(s.stamp);
-  if (!Number.isSafeInteger(n) || n < 0 || n > 9999 || total !== n || typeof stamp !== "string") return null;
-  const t = Date.parse(stamp);
-  if (!Number.isFinite(t) || !/(?:Z|[+-]\d\d:\d\d)$/.test(stamp) || t > now + 5000 || now - t > 60000) return null;
+  const n = d.getRowCount(), total = at(s.total);
+  if (!Number.isSafeInteger(n) || n < 0 || n > 9999 || total !== n) return null;
   let count = 0, found;
   for (let i = 0; i < n; ++i) {
     if (d.getColumn(i, s.ownerColumn) !== s.ownerValue) continue;
@@ -57,49 +87,233 @@ function snapshot(s: Omit<Site, "queries">, q: Omit<Query, "owner_text">, now: n
       found = { status: s.mapping[val], date: iso };
     } else if (q.from <= iso && iso <= q.to && s.mapping[val] === q.status) count++;
   }
-  return q.kind === "document" ? found ?? null : { count, date: new Date(t).toISOString().slice(0, 10) };
+  // The list was loaded by this read, so the observation date is today (UTC).
+  return q.kind === "document" ? found ?? null : { count, date: new Date(now).toISOString().slice(0, 10) };
 }
 
-export async function listRead(site: Site, q: Query, sock: string): Promise<Answer> {
-  if (new URL(site.url).protocol !== "https:" || !/^[A-Za-z0-9-]{1,80}$/.test(site.target)
-      || !["document", "count"].includes(q.kind) || !site.ownerValue || !q.owner_text
-      || (q.kind === "document" ? !q.key : !day(q.from) || !day(q.to) || q.from > q.to || !states.includes(q.status))) return fail();
-  const { url, target, dataset, ownerColumn, ownerValue, idColumn, stateColumn, dateColumn, mapping, stamp, total } = site;
-  const s = { url, target, dataset, ownerColumn, ownerValue, idColumn, stateColumn, dateColumn, mapping, stamp, total };
-  const { kind, key, status, from, to } = q;
-  const query = { kind, key, status, from, to };
-  for (const path of [s.dataset, s.total, s.stamp]) {
-    if (!Array.isArray(path) || !path.length || path.length > 24 || path.some(k => !/^[A-Za-z_]\w{0,63}$/.test(k)
-        || ["__proto__", "prototype", "constructor"].includes(k))) return fail();
-  }
-  const res = await fetch("http://localhost/json/list", { unix: sock, redirect: "error", signal: AbortSignal.timeout(2000) });
+// Serialized into our own tab for the one-time structure probe. Emits only
+// property paths, dataset column ids/declared types and, per column, the type
+// and length of the first row's value. Never a value, a data-derived key or a
+// number other than row counts.
+function structure() {
+  const g = globalThis as unknown as { nexacro: { getApplication(): object } };
+  const name = /^[A-Za-z_]\w{0,63}$/;
+  const safe = (k: unknown): k is string => typeof k === "string" && name.test(k) && !/\d{5}/.test(k)
+    && !["__proto__", "prototype", "constructor"].includes(k);
+  type Ds = { getRowCount(): number; getColCount(): number; getColID(i: number): unknown;
+    getColumnInfo?(i: number): { type?: unknown; size?: unknown } | undefined; getColumn(r: number, c: string): unknown };
+  const isDs = (o: { getRowCount?: unknown; getColCount?: unknown; getColID?: unknown; getColumn?: unknown }) => typeof o.getRowCount === "function" && typeof o.getColCount === "function"
+    && typeof o.getColID === "function" && typeof o.getColumn === "function";
+  const datasets: { path: string[]; rows: number; columns: unknown[] }[] = [];
+  const grids: { path: string[]; binds: string }[] = [];
+  const numbers: { path: string[]; n: number }[] = [];
+  const seen = new Set<object>();
+  let budget = 20000;
+  const walk = (o: Record<string, unknown>, path: string[]) => {
+    if (seen.has(o) || --budget < 0 || datasets.length >= 64) return;
+    seen.add(o);
+    if (isDs(o)) {
+      const d = o as unknown as Ds;
+      const rows = d.getRowCount(), cols = d.getColCount();
+      if (!Number.isSafeInteger(rows) || !Number.isSafeInteger(cols)) return;
+      const columns = [];
+      for (let i = 0; i < Math.min(cols, 200); ++i) {
+        const id = d.getColID(i);
+        if (!safe(id)) { columns.push({ id: null }); continue; }
+        const info = d.getColumnInfo?.(i);
+        const v = rows > 0 ? d.getColumn(0, id) : undefined;
+        columns.push({
+          id,
+          type: safe(info?.type) ? info.type : null,
+          size: Number.isSafeInteger(info?.size) ? info!.size : null,
+          first: rows > 0 ? { t: v === null ? "null" : typeof v, len: typeof v === "string" ? v.length : null } : null,
+        });
+      }
+      datasets.push({ path, rows, columns });
+      return;
+    }
+    if (path.length >= 12 || "nodeType" in o) return;
+    let keys: string[];
+    try { keys = Object.keys(o); } catch { return; }
+    for (const k of keys.slice(0, 500)) {
+      if (!safe(k)) continue;
+      let v: unknown;
+      try { v = o[k]; } catch { continue; }
+      if (k === "binddataset" && safe(v)) grids.push({ path, binds: v });
+      else if (typeof v === "number" && Number.isSafeInteger(v)) numbers.push({ path: [...path, k], n: v });
+      else if (v && typeof v === "object") walk(v as Record<string, unknown>, [...path, k]);
+    }
+  };
+  walk(g.nexacro.getApplication() as Record<string, unknown>, []);
+  // A total candidate is any integer property equal to some dataset's row count;
+  // its value is never emitted, only which datasets it matches.
+  const totals = numbers.map(x => ({ path: x.path, rows_of: datasets.flatMap((d, i) => d.rows === x.n && d.rows > 0 ? [i] : []) }))
+    .filter(x => x.rows_of.length).slice(0, 200);
+  return { datasets, grids: grids.slice(0, 200), totals };
+}
+
+export type Probe = {
+  datasets: { path: string[]; rows: number; columns: { id: string | null; type?: string | null; size?: number | null; first?: { t: string; len: number | null } | null }[] }[];
+  grids: { path: string[]; binds: string }[];
+  totals: { path: string[]; rows_of: number[] }[];
+};
+// Rebuilt from scratch outside the page: only identifier-shaped names, small
+// integers and typeof names survive, whatever the page returned.
+export function cleanProbe(raw: unknown): Probe {
+  const r = raw as { datasets?: unknown; grids?: unknown; totals?: unknown } | null;
+  if (!r || typeof r !== "object" || !Array.isArray(r.datasets) || !Array.isArray(r.grids) || !Array.isArray(r.totals)) return fail();
+  const name = (v: unknown) => typeof v === "string" && ident.test(v) && !/\d{5}/.test(v) ? v : null;
+  const int = (v: unknown, max: number) => Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= max ? v as number : null;
+  const path = (p: unknown) => propPath(p) && p.every(k => name(k)) ? [...p] : null;
+  const kinds = ["string", "number", "boolean", "undefined", "object", "null", "bigint"];
+  return {
+    datasets: r.datasets.slice(0, 64).flatMap((d: { path: unknown; rows: unknown; columns: unknown }) => !path(d.path) ? [] : [{
+      path: path(d.path)!, rows: int(d.rows, 1e7) ?? fail(),
+      columns: (Array.isArray(d.columns) ? d.columns : fail()).slice(0, 200).map((c: { id?: unknown; type?: unknown; size?: unknown; first?: unknown } | null) => {
+        const id = name(c?.id);
+        if (!id) return { id: null };
+        const f = c!.first as { t?: unknown; len?: unknown } | null;
+        return { id, type: name(c!.type), size: int(c!.size, 1e6),
+          first: f && kinds.includes(f.t as string) ? { t: f.t as string, len: int(f.len, 1e6) } : null };
+      }),
+    }]),
+    grids: r.grids.slice(0, 200).flatMap((g: { path: unknown; binds: unknown }) => name(g.binds) && path(g.path) ? [{ path: path(g.path)!, binds: name(g.binds)! }] : []),
+    totals: r.totals.slice(0, 200).flatMap((t: { path: unknown; rows_of: unknown }) => !path(t.path) ? [] : [{ path: path(t.path)!,
+      rows_of: (Array.isArray(t.rows_of) ? t.rows_of : fail()).slice(0, 64).map(i => int(i, 63) ?? fail()) }]),
+  };
+}
+
+type CdpResult = { result?: { value?: unknown }; errorText?: string; exceptionDetails?: unknown };
+type Tab = { call(method: string, params?: object, ms?: number): Promise<CdpResult>; auth(): boolean; close(): void };
+async function attach(wsUrl: string, maxFrame: number): Promise<Tab> {
+  const ws = new WebSocket(wsUrl);
+  let n = 0, auth = false, dead: Error | undefined;
+  const waiting = new Map<number, { resolve: (v: CdpResult) => void; reject: (e: Error) => void }>();
+  const die = (e: Error) => {
+    dead ??= e;
+    for (const w of waiting.values()) w.reject(dead);
+    waiting.clear();
+  };
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("unavailable")), 3000);
+    ws.onopen = () => { clearTimeout(timer); resolve(); };
+    ws.onerror = () => { clearTimeout(timer); reject(new Error("unavailable")); };
+  });
+  ws.onclose = ws.onerror = () => die(new Error("unavailable"));
+  ws.onmessage = e => {
+    if (typeof e.data !== "string" || e.data.length > maxFrame) return die(new Error("unavailable"));
+    let m: { id?: number; method?: string; params?: { type?: string; response?: { status?: number } }; error?: unknown; result?: CdpResult };
+    try { m = JSON.parse(e.data); } catch { return die(new Error("unavailable")); }
+    // A JS dialog blocks the page and is how portals ask to sign in again or
+    // report an expired session; an HTTP 401/407 on the page itself is an
+    // auth challenge. Never answer either: stop here.
+    if (m.method === "Page.javascriptDialogOpening"
+        || (m.method === "Network.responseReceived" && m.params?.type === "Document" && [401, 407].includes(m.params?.response?.status ?? 0))) {
+      auth = true;
+      return die(new Error(AUTH));
+    }
+    const w = m.id === undefined ? undefined : waiting.get(m.id);
+    if (!w) return;
+    waiting.delete(m.id!);
+    if (m.error || m.result?.exceptionDetails) w.reject(new Error("unavailable")); else w.resolve(m.result ?? {});
+  };
+  return {
+    call: (method, params = {}, ms = 3000) => dead ? Promise.reject(dead) : new Promise((resolve, reject) => {
+      const id = ++n;
+      const timer = setTimeout(() => { waiting.delete(id); reject(new Error("unavailable")); }, ms);
+      waiting.set(id, { resolve: v => { clearTimeout(timer); resolve(v); }, reject: e => { clearTimeout(timer); reject(e); } });
+      ws.send(JSON.stringify({ id, method, params }));
+    }),
+    auth: () => auth,
+    close: () => ws.close(),
+  };
+}
+
+async function closeTab(sock: string, id: string) {
+  const res = await fetch(`http://localhost/json/close/${id}`, { unix: sock, redirect: "error", signal: AbortSignal.timeout(2000) });
+  if (!res.ok) throw new Error("unavailable");
+}
+
+// Opens a new tab of our own, uses only that target and always closes it. A
+// read whose tab cannot be closed fails rather than leave a tab behind.
+export async function ownTab<T>(sock: string, use: (tab: Tab) => Promise<T>, maxFrame = 1 << 20): Promise<T> {
+  const res = await fetch("http://localhost/json/new?about:blank", { method: "PUT", unix: sock, redirect: "error", signal: AbortSignal.timeout(2000) });
   if (!res.ok) return fail();
-  const pages = await res.json() as { id: string; type: string; url: string; webSocketDebuggerUrl: string }[];
-  const matches = pages.filter(p => p.id === s.target && p.type === "page" && p.url === s.url);
-  const p = matches[0];
-  if (!p || matches.length !== 1 || new URL(p.webSocketDebuggerUrl).pathname !== `/devtools/page/${s.target}`) return fail();
-  const ws = new WebSocket(pageSocket(p.webSocketDebuggerUrl, sock));
+  const t = await res.json() as { id?: unknown; type?: unknown; webSocketDebuggerUrl?: unknown };
+  // Known limitation: a target id we cannot validate cannot be closed safely by
+  // id, so that tab is left open (real Edge always returns a valid id).
+  if (typeof t.id !== "string" || !/^[A-Za-z0-9-]{1,80}$/.test(t.id)) return fail();
+  const id = t.id;
+  let result: T;
   try {
-    return await new Promise<Answer>((resolve, reject) => {
-      const refuse = () => reject(new Error("unavailable"));
-      const timer = setTimeout(refuse, 3500);
-      ws.onclose = ws.onerror = () => { clearTimeout(timer); refuse(); };
-      ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: {
-        expression: `(${snapshot.toString()})(${JSON.stringify(s)},${JSON.stringify(query)},${Date.now()})`,
-        returnByValue: true, silent: true, timeout: 1500,
-      } }));
-      ws.onmessage = e => {
-        try {
-          if (typeof e.data !== "string" || e.data.length > 8192) return refuse();
-          const packet = JSON.parse(e.data);
-          if (packet.id !== 1) return;
-          clearTimeout(timer);
-          if (packet.error || packet.result?.exceptionDetails) return refuse();
-          resolve(project(packet.result.result.value, q.kind));
-        } catch { refuse(); }
-      };
-    });
-  } finally { ws.close(); }
+    if (t.type !== "page" || typeof t.webSocketDebuggerUrl !== "string"
+        || new URL(t.webSocketDebuggerUrl).pathname !== `/devtools/page/${id}`) fail();
+    const tab = await attach(pageSocket(t.webSocketDebuggerUrl as string, sock), maxFrame);
+    try { result = await use(tab); } finally { tab.close(); }
+  } catch (e) {
+    await closeTab(sock, id).catch(() => undefined); // the original failure is the answer
+    throw e;
+  }
+  await closeTab(sock, id);
+  return result;
+}
+
+export async function evaluate(tab: Tab, expression: string): Promise<unknown> {
+  const r = await tab.call("Runtime.evaluate", { expression, returnByValue: true, silent: true, timeout: 1500 });
+  return r.result?.value;
+}
+
+// Navigates our tab to the list and waits until it is loaded. Never types,
+// clicks or submits anything: a sign-in screen is a fixed failure.
+export async function load(tab: Tab, url: string, check: string, o: Load) {
+  await tab.call("Page.enable");
+  await tab.call("Network.enable");
+  const nav = await tab.call("Page.navigate", { url }, 8000);
+  if (nav.errorText) fail();
+  const end = Date.now() + o.deadlineMs;
+  for (let off = 0; ;) {
+    const st = await evaluate(tab, check);
+    off = st === "off" ? off + 1 : 0;
+    if (tab.auth() || st === "auth" || off >= OFF_POLLS) throw new Error(AUTH);
+    if (st === "ready") return;
+    if (Date.now() > end) fail();
+    await o.sleep(250);
+  }
+}
+
+function validSite(site: Site) {
+  const u = new URL(site.url);
+  return u.protocol === "https:" && !u.username && !u.password && site.url.length <= 2048
+    && propPath(site.dataset) && propPath(site.total) && !!site.ownerValue
+    && [site.ownerColumn, site.idColumn, site.stateColumn, site.dateColumn].every(c => typeof c === "string" && ident.test(c))
+    && Object.values(site.mapping ?? {}).every(v => states.includes(v));
+}
+
+export async function listRead(site: Site, q: Query, sock: string, o: Load = realLoad): Promise<Answer> {
+  if (!validSite(site) || !["document", "count"].includes(q.kind) || !q.owner_text
+      || (q.kind === "document" ? !q.key : !day(q.from) || !day(q.to) || q.from > q.to || !states.includes(q.status))) return fail();
+  const { url, dataset, ownerColumn, ownerValue, idColumn, stateColumn, dateColumn, mapping, total } = site;
+  const s = { url, dataset, ownerColumn, ownerValue, idColumn, stateColumn, dateColumn, mapping, total };
+  const { kind, key, status, from, to } = q;
+  return ownTab(sock, async tab => {
+    await load(tab, url, `(${pageState.toString()})(${JSON.stringify({ url, dataset, total })})`, o);
+    const value = await evaluate(tab, `(${snapshot.toString()})(${JSON.stringify(s)},${JSON.stringify({ kind, key, status, from, to })},${Date.now()})`);
+    return project(value, q.kind);
+  });
+}
+
+export async function probeRead(url: string, sock: string, o: Load = realLoad): Promise<Probe> {
+  const u = new URL(url);
+  if (u.protocol !== "https:" || u.username || u.password || url.length > 2048) return fail();
+  return ownTab(sock, async tab => {
+    await load(tab, url, `(${pageState.toString()})(${JSON.stringify({ url })})`, o);
+    // Forms load after the application: keep looking until a list has rows.
+    for (const end = Date.now() + o.deadlineMs; ;) {
+      const p = cleanProbe(await evaluate(tab, `(${structure.toString()})()`));
+      if (p.datasets.some(d => d.rows > 0) || Date.now() > end) return p;
+      await o.sleep(250);
+    }
+  });
 }
 
 export async function guardedRead<T>(lock: string, allowed: () => boolean, vpn: () => Promise<string>, read: () => Promise<T>) {
@@ -115,16 +329,24 @@ export async function guardedRead<T>(lock: string, allowed: () => boolean, vpn: 
 
 if (import.meta.main) {
   try {
-    const [ref, basis, ...extra] = process.argv.slice(2);
-    if (process.geteuid?.() !== 994 || !ref || !basis || extra.length || !/^[a-f0-9]{32}$/.test(ref)
-        || !/^[1-9]\d{16,19}\/[1-9]\d{16,19}$/.test(basis)) fail();
-    const profile = readFileSync("/etc/dori-vault/mis-status.json");
-    const digest = createHash("sha256").update(profile).digest("hex");
-    if (spawnSync("/usr/local/libexec/dori-vault/mis-owner-read", [ref!, basis!, digest], { stdio: "ignore", timeout: 7500 }).status !== 0) fail();
+    const [first, second, ...extra] = process.argv.slice(2);
+    if (process.geteuid?.() !== 994 || !first || !second || extra.length) fail();
+    // `--probe` is reachable only by root/vault directly: the vault-request
+    // allowlist admits only a 32-hex reference in the first position.
+    const probe = first === "--probe";
+    if (!probe && (!/^[a-f0-9]{32}$/.test(first!) || !/^[1-9]\d{16,19}\/[1-9]\d{16,19}$/.test(second!))) fail();
+    let read: () => Promise<unknown>;
+    if (probe) read = () => probeRead(second!, socketPath);
+    else {
+      const profile = readFileSync("/etc/dori-vault/mis-status.json");
+      const digest = createHash("sha256").update(profile).digest("hex");
+      if (spawnSync("/usr/local/libexec/dori-vault/mis-owner-read", [first!, second!, digest], { stdio: "ignore", timeout: 7500 }).status !== 0) fail();
+      const site: Site = JSON.parse(profile.toString("utf8"));
+      const q = site.queries[first!]; if (!q) fail();
+      read = () => listRead(site, q!, socketPath);
+    }
     const c = keepConfig(JSON.parse(readFileSync("/etc/dori-vault/vpn-keep.json", "utf8")));
     if (!c.on) throw new Error("vpn_unavailable");
-    const site: Site = JSON.parse(profile.toString("utf8"));
-    const q = site.queries[ref!]; if (!q) throw new Error("unavailable");
     const tunnel: Tunnel = {};
     const d = realDeps(c.options, (args, opts) => run(args, { ...opts, timeoutMs: 3500 }), undefined, tunnel, undefined, socketPath);
     const allowed = () => {
@@ -137,12 +359,12 @@ if (import.meta.main) {
     const answer = await guardedRead(lockPath, allowed, d.state, async () => {
       try {
         await d.ensureAgents("existing-edge"); // tunnel only; never launch Edge, submit credentials or retry login
-        return await listRead(site, q, socketPath);
+        return await read();
       } finally { await stopTunnel(tunnel); }
     });
     console.log(JSON.stringify(answer));
   } catch (err) {
-    const reason = err instanceof Error && ["keeper_busy", "vpn_unavailable"].includes(err.message) ? err.message : "unavailable";
+    const reason = err instanceof Error && ["keeper_busy", "vpn_unavailable", AUTH].includes(err.message) ? err.message : "unavailable";
     console.log(JSON.stringify({ error: reason })); process.exitCode = 2;
   }
 }
