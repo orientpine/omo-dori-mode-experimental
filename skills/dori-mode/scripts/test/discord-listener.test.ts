@@ -932,13 +932,20 @@ test("every close code Discord marks do-not-reconnect stops the listener instead
   }
 });
 
-test("a tap on a release-ask card lands in the inbox with release_ask and the tapped option's meaning; a plain card's row has neither", async () => {
+test("a tap on a release-ask card lands in the inbox with release_ask and the meaning of the tapped button's index; a typed answer has release_ask and no meaning; a plain card's row has neither", async () => {
   const { listener, cards, gw, inbox } = setup((req) => (req.method === "GET" ? { name: "🔔 fix login", type: 11 } : req.method === "POST" && req.url.endsWith(`/channels/${THREAD}/messages`) ? { id: "900" } : {}));
   await cards.ask("Release?", ["Go", "Later", "Never"], { thread: THREAD, releaseAsk: true, meanings: ["go", "later", "no"] });
   await cards.ask("Plain?", ["Yes"], { thread: THREAD });
+  await cards.ask("Release too?", ["Go", "Later", "Never"], { thread: THREAD, releaseAsk: true, meanings: ["go", "later", "no"] });
+  await cards.ask("Release again?", ["Go", "Later", "Never"], { thread: THREAD, releaseAsk: true, meanings: ["go", "later", "no"] });
   listener.start();
-  gw.push({ op: 0, s: 1, t: "INTERACTION_CREATE", d: { id: "5001", token: "tok", type: 3, channel_id: THREAD, member: { user: { id: OWNER } }, data: { custom_id: "q:Q1:1" } } });
-  gw.push({ op: 0, s: 2, t: "INTERACTION_CREATE", d: { id: "5002", token: "tok", type: 3, channel_id: THREAD, member: { user: { id: OWNER } }, data: { custom_id: "q:Q2:0" } } });
+  const tapOf = (s: number, id: string, custom_id: string, type = 3, components?: unknown[]) => gw.push({ op: 0, s, t: "INTERACTION_CREATE", d: { id, token: "tok", type, channel_id: THREAD, member: { user: { id: OWNER } }, data: { custom_id, ...(components ? { components } : {}) } } });
+  tapOf(1, "5001", "q:Q1:1");
+  tapOf(2, "5002", "q:Q2:0");
+  tapOf(3, "5003", "q:Q3:2");
+  tapOf(4, "5004", "m:Q4", 5, [{ type: 1, components: [{ type: 4, custom_id: "answer", value: "Go" }] }]);
   await listener.settled();
-  expect(inbox().map((r: Record<string, unknown>) => [r["qid"], r["answer"], r["release_ask"], r["meaning"]])).toEqual([["Q1", "Later", true, "later"], ["Q2", "Yes", undefined, undefined]]);
+  expect(inbox().map((r: Record<string, unknown>) => [r["qid"], r["answer"], r["answer_kind"], r["release_ask"], r["meaning"]])).toEqual([
+    ["Q1", "Later", "button", true, "later"], ["Q2", "Yes", "button", undefined, undefined], ["Q3", "Never", "button", true, "no"], ["Q4", "Go", "text", true, undefined],
+  ]);
 });

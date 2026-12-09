@@ -108,7 +108,7 @@ export type InboxAnswer = {
 };
 
 const releaseMeaning = (q: Question): Pick<InboxAnswer, "release_ask" | "meaning"> => {
-  const meaning = q.answerKind === "button" ? q.meanings?.[q.options.indexOf(q.answer ?? "")] : undefined;
+  const meaning = q.answerKind === "button" && q.answerIndex !== undefined ? q.meanings?.[q.answerIndex] : undefined;
   return q.releaseAsk ? { release_ask: true, ...(meaning ? { meaning } : {}) } : {};
 };
 

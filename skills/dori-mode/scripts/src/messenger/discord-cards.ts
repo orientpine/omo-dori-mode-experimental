@@ -55,6 +55,7 @@ export type Question = {
   status: "open" | "answered";
   answer?: string;
   answerKind?: AnswerKind;
+  answerIndex?: number; // the tapped option's 0-based index (q:<id>:<i>), set for a button answer
   answeredAt?: string;
 };
 
@@ -173,14 +174,14 @@ export class QuestionStore {
   }
 
   // a tap's answer once Discord took its fold: recorded, however long the store stays locked
-  answerPatiently(id: string, value: string, kind: AnswerKind, at: string): Promise<Question | null> {
-    return this.lockedPatiently(() => this.answered(id, value, kind, at));
+  answerPatiently(id: string, value: string, kind: AnswerKind, at: string, index?: number): Promise<Question | null> {
+    return this.lockedPatiently(() => this.answered(id, value, kind, at, index));
   }
 
-  private answered(id: string, value: string, kind: AnswerKind, at: string): Question | null {
+  private answered(id: string, value: string, kind: AnswerKind, at: string, index?: number): Question | null {
     const current = this.get(id);
     if (!current || current.status !== "open") return null;
-    const q = this.update(id, (x) => Object.assign(x, { status: "answered", answer: value, answerKind: kind, answeredAt: at })) ?? null;
+    const q = this.update(id, (x) => Object.assign(x, { status: "answered", answer: value, answerKind: kind, ...(index === undefined ? {} : { answerIndex: index }), answeredAt: at })) ?? null;
     if (q) appendFileSync(this.answersFile, `${JSON.stringify(q)}\n`, { mode: 0o600 });
     return q;
   }
@@ -205,6 +206,7 @@ export class QuestionStore {
       q.status = "open";
       delete q.answer;
       delete q.answerKind;
+      delete q.answerIndex;
       delete q.answeredAt;
     }));
   }
@@ -426,6 +428,8 @@ export class QuestionCards {
     if (meta.releaseAsk) {
       const bad = (meta.meanings ?? []).find((m) => !(RELEASE_MEANINGS as readonly string[]).includes(m));
       if (bad !== undefined) throw new QuestionError(`a release-ask meaning is one of ${RELEASE_MEANINGS.join(", ")}, got "${bad}"`);
+      const twin = clean.findIndex((o, i) => clean.indexOf(o) !== i);
+      if (twin >= 0) throw new QuestionError(`option ${twin + 1} repeats an earlier option; a release-ask card needs distinct options`);
       if ((meta.meanings ?? []).length !== clean.length) throw new QuestionError(`a release-ask card needs one meaning per option (${clean.length} options, ${(meta.meanings ?? []).length} meanings)`);
     } else if (meta.meanings?.length) throw new QuestionError("option meanings belong to a release-ask card");
     const q = this.store.create(text.trim(), clean, meta.thread || this.settings.channel, meta, this.at());
@@ -519,6 +523,7 @@ export class QuestionCards {
     let qid: string;
     let value: string;
     let kind: AnswerKind;
+    let index: number | undefined;
     if (i.type === COMPONENT && cid.startsWith("q:")) {
       const [, id = "", opt = ""] = cid.split(":");
       const q = this.store.get(id);
@@ -530,6 +535,7 @@ export class QuestionCards {
         return { kind: "modal", qid: id };
       }
       [qid, value, kind] = [id, q?.options[Number(opt)] ?? "", "button"];
+      index = value ? Number(opt) : undefined;
     } else if (i.type === MODAL_SUBMIT && cid.startsWith("m:")) {
       [qid, value, kind] = [cid.slice(2), modalValue(i.data?.components).trim(), "text"];
     } else return { kind: "ignored" };
@@ -554,10 +560,10 @@ export class QuestionCards {
     try {
       const fresh = release ? this.store.get(qid) : current;
       const at = this.at();
-      const folded: Question | null = value && fresh?.status === "open" ? { ...fresh, status: "answered", answer: value, answerKind: kind, answeredAt: at } : null;
+      const folded: Question | null = value && fresh?.status === "open" ? { ...fresh, status: "answered", answer: value, answerKind: kind, ...(index === undefined ? {} : { answerIndex: index }), answeredAt: at } : null;
       const shown = folded ?? fresh;
       await this.respond(i, shown ? { type: UPDATE_MESSAGE, data: { components: this.card(shown) } } : { type: ACK_UPDATE });
-      const answered = folded ? await this.store.answerPatiently(qid, value, kind, at) : null;
+      const answered = folded ? await this.store.answerPatiently(qid, value, kind, at, index) : null;
       return answered ? { kind: "answered", question: answered } : { kind: "stale", qid };
     } finally {
       release?.();

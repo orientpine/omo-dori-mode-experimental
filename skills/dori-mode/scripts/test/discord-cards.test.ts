@@ -743,6 +743,7 @@ test("a release-ask card needs one known meaning per option, and meanings belong
   await expect(cards.ask("Go?", ["Yes", "No"], { releaseAsk: true, meanings: ["go"] })).rejects.toThrow(QuestionError);
   await expect(cards.ask("Go?", ["Yes", "No"], { releaseAsk: true, meanings: ["go", "maybe"] })).rejects.toThrow(QuestionError);
   await expect(cards.ask("Go?", ["Yes", "No"], { releaseAsk: true })).rejects.toThrow(QuestionError);
+  await expect(cards.ask("Go?", ["Yes", "Yes"], { releaseAsk: true, meanings: ["go", "no"] })).rejects.toThrow(QuestionError);
   await expect(cards.ask("Go?", ["Yes", "No"], { meanings: ["go", "no"] })).rejects.toThrow(QuestionError);
   expect(calls()).toEqual([]);
   expect(store.all()).toEqual([]);
@@ -753,5 +754,5 @@ test("a folded release-ask card keeps its marker in the record line and the ques
   await cards.ask("Release?", ["Yes", "No"], { releaseAsk: true, meanings: ["go", "no"] });
   await cards.handle(tap("q:Q1:1"));
   expect(json(1).data.components[0].components[0].content).toBe("[answered] **Q1** [release-ask] Release?\n→ **No**\n-# button · 1/2, 03:04");
-  expect(store.get("Q1")).toMatchObject({ status: "answered", answer: "No", releaseAsk: true });
+  expect(store.get("Q1")).toMatchObject({ status: "answered", answer: "No", answerIndex: 1, releaseAsk: true });
 });

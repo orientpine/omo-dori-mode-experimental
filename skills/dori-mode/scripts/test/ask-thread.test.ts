@@ -149,3 +149,22 @@ test("--thread posts where it says as before, even with a lane thread; two place
     state.done();
   }
 });
+
+test("dori ask --release-ask --meaning posts a marked card; meanings without --release-ask, or not one per option, are refused with nothing posted", async () => {
+  const state = withState();
+  try {
+    const ok = await askCli(state.dir, ["--channel", "release", "--release-ask", "--meaning", "go", "--meaning", "no"]);
+    expect({ code: ok.code, posted: ok.posted, q: ok.questions[0]?.["releaseAsk"], meanings: ok.questions[0]?.["meanings"] }).toEqual({ code: 0, posted: [CHANNEL], q: true, meanings: ["go", "no"] });
+  } finally {
+    state.done();
+  }
+  for (const args of [["--meaning", "go", "--meaning", "no"], ["--release-ask", "--meaning", "go"], ["--release-ask"], ["--release-ask", "--meaning", "go", "--meaning", "maybe"]]) {
+    const refused = withState();
+    try {
+      const r = await askCli(refused.dir, ["--channel", "release", ...args]);
+      expect({ args, bad: r.code !== 0, posted: r.posted, questions: r.questions.length }).toEqual({ args, bad: true, posted: [], questions: 0 });
+    } finally {
+      refused.done();
+    }
+  }
+});
