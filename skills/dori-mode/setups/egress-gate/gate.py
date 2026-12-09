@@ -90,7 +90,7 @@ GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 WS_CAP = 8 * 1024 * 1024
 TAP_KEEP_SECONDS = 900
-MAX_TAP_WAITERS = 32
+MAX_INTAKE_WAITERS = 32
 
 
 async def ws_open(url: str, timeout: float = 20):
@@ -1288,7 +1288,7 @@ class Gate:
         self.search_rest_until = 0.0
         self.taps = {}  # interaction id -> who tapped which button on which message, from the gate's own gateway session
         self.tap_waits = {}
-        self.tap_wait_count = 0
+        self.intake_wait_count = 0
         self.tap_receipts = {}  # interaction id -> the receipt its callback leaves once Discord took the fold
         self.gateway_task = None
         for name in ("pending", "batches"):
@@ -1558,6 +1558,8 @@ class Gate:
         now = time.monotonic()
         self.taps = {k: v for k, v in self.taps.items() if now - v["at"] < TAP_KEEP_SECONDS}
         self.tap_receipts = {k: v for k, v in self.tap_receipts.items() if k in self.taps}
+        if identity in self.taps:
+            return  # A repeated dispatch must not replace the snapshot or restore a consumed claim.
         self.taps[identity] = dict(
             user=str(user.get("id", "")), kind=event.get("type"), component=data.get("component_type"),
             custom_id=str(data.get("custom_id", "")), message=str(message.get("id", "")),
@@ -1584,20 +1586,16 @@ class Gate:
 
     async def observed_tap(self, interaction: str, budget=None):
         if interaction not in self.taps:
-            if self.tap_wait_count >= MAX_TAP_WAITERS:
-                raise Refused("card-pick-wait-capacity", 429)
-            # One dispatch future per ID, but charge each parked connection against the same limit.
+            # The owner and intake may share a dispatch future, but not an admission budget.
             if interaction not in self.tap_waits:
                 self.tap_waits[interaction] = [asyncio.get_running_loop().create_future(), 0]
             waiting = self.tap_waits[interaction]
             waiting[1] += 1
-            self.tap_wait_count += 1
             wait = self.config["owner_proof"].get("tap_wait_seconds", 2.5)
             try:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(asyncio.shield(waiting[0]), wait if budget is None else min(wait, budget))
             finally:
-                self.tap_wait_count -= 1
                 waiting[1] -= 1
                 if not waiting[1] and self.tap_waits.get(interaction) is waiting:
                     self.tap_waits.pop(interaction)
@@ -1614,7 +1612,16 @@ class Gate:
         if not -1 <= age < 2.5:
             raise Refused("card-pick-expired")
         deadline = time.monotonic() + 2.5 - max(age, 0)
-        tap = await self.observed_tap(interaction, deadline - time.monotonic())
+        if interaction in self.taps:
+            tap = self.taps[interaction]
+        else:
+            if self.intake_wait_count >= MAX_INTAKE_WAITERS:
+                raise Refused("card-pick-wait-capacity", 429)
+            self.intake_wait_count += 1
+            try:
+                tap = await self.observed_tap(interaction, deadline - time.monotonic())
+            finally:
+                self.intake_wait_count -= 1
         token = tap.pop("callback_token", None) if tap else None  # single claimant, before the first network await
         if time.monotonic() >= deadline:
             raise Refused("card-pick-expired")

@@ -1254,13 +1254,15 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((denial["reason"], denial["discord_status"]), ("card-callback-not-accepted", self.callback_status))
             self.assertNotIn("fixture-token", json.dumps(denial))
             self.assertFalse(self.service.records("card-receipts.jsonl"))
+            # Replaying the dispatch after a refused claim must not re-arm the callback.
+            self.service.saw_interaction({**event, "id": interaction})
             self.assertEqual(await wake(interaction), 403)
         self.callback_status = 204
         interaction = dispatch(skew_ms=1000)
         self.service.saw_interaction({**event, "id": interaction})
-        with patch.object(self.service, "observed_tap", wraps=self.service.observed_tap) as observed:
+        with patch.object(self.service, "fetch", wraps=self.service.fetch) as callback:
             self.assertEqual(sorted(await asyncio.gather(wake(interaction), wake(interaction))), [204, 403])
-            self.assertEqual(observed.await_args.args, (interaction, 2.5))
+            self.assertEqual(callback.await_args.kwargs["timeout"], 2.5)
         rows = self.service.records("card-receipts.jsonl")
         self.assertEqual([(r["channel"], r["message"], r["qid"], r["answer"]) for r in rows],
                          [("20", CARD, "Q13", "fixture choice")])
@@ -1277,7 +1279,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         dispatch = self.pick_clock()
         self.config["owner_proof"]["intake_picks"] = True
         first, other = dispatch(), dispatch()
-        with patch.object(gate, "MAX_TAP_WAITERS", 2):
+        with patch.object(gate, "MAX_INTAKE_WAITERS", 2):
             tasks = [asyncio.create_task(self.service.intake_pick(first)) for _ in range(2)]
             # FIFO loop barrier: both requests reach their first await before this callback.
             registered = asyncio.Event()
@@ -1289,13 +1291,25 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 for identity in (first, other):
                     with self.assertRaisesRegex(gate.Refused, "^card-pick-wait-capacity$"):
                         await self.service.intake_pick(identity)
+                self.open_card()
+                owner = asyncio.create_task(self.service.owner_tap(other, [self.ANSWER]))
+                tasks.append(owner)
+                registered.clear()
+                asyncio.get_running_loop().call_soon(registered.set)
+                await registered.wait()
+                self.assertIn(other, self.service.tap_waits)
+                self.press(interaction=other)
+                self.assertTrue(await owner)
+                self.assertEqual(self.service.tap_receipts[other]["message"], "3010")
+                with self.assertRaisesRegex(gate.Refused, "^card-pick-wait-capacity$"):
+                    await self.service.intake_pick(first)
                 tasks[0].cancel()
                 with self.assertRaises(asyncio.CancelledError):
                     await tasks[0]
                 self.service.saw_interaction({"id": first})
                 with self.assertRaisesRegex(gate.Refused, "^card-owner-pick-required$"):
                     await tasks[1]
-                self.assertEqual((self.service.tap_wait_count, self.service.tap_waits), (0, {}))
+                self.assertEqual((self.service.intake_wait_count, self.service.tap_waits), (0, {}))
             finally:
                 for task in tasks:
                     task.cancel()

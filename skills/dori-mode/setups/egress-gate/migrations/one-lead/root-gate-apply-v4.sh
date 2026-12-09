@@ -5,8 +5,8 @@ umask 077
 qa=/home/oriclaw/.dori/qa/dori-one-lead-migrate
 src=$qa/gate-src/skills/dori-mode/setups/egress-gate
 base=/var/backups/dori-gate-picks
-gate_sha=6521e50debc36504b2850c9f36f4cd00816b204af36b7fc36bdc81d6e95549ce
-test_sha=385ad246749510597b4ad329b808fbf8cf875a7588bc6fbf99c14f62b4d9e906
+gate_sha=546b7cf7a62f99c47ed99277017fcae109417e2b1d031ff45be4c4ecb332ebd1
+test_sha=5321d03377556d3dfe5c2d8c86b5a6012c03345d5b612448ab34141cf3ab433d
 ctl_sha=1aebac59669c4d67a648c31eb01a55c871ef30cc34d3d31f478fa0e6dcc80bd0
 undo_sha=1d7835ea83561b6b08a8328001fa9d58456cadf1def4e9a0b53ad93f4181e093
 check() { printf '%s  %s\n' "$1" "$2" | sha256sum --check --status; }
@@ -161,7 +161,8 @@ unshare --net /bin/bash -ec '
   ip link set lo up
   exec setpriv --reuid=nobody --regid="$(id -g nobody)" --clear-groups --no-new-privs \
     /usr/bin/python3 -IB "$1/test_gate.py" GateTests.test_intake_pick_basis \
-      GateTests.test_the_gateway_session_identifies_and_records_each_tap GateTests.test_calendar_insert_from_legacy_owner_card_receipt
+      GateTests.test_the_gateway_session_identifies_and_records_each_tap GateTests.test_calendar_insert_from_legacy_owner_card_receipt \
+      GateTests.test_pick_waits_share_dispatch_and_bound_parked_connections
 ' fixture "$stage/fixture" >/dev/null 2>&1
 systemctl is-active --quiet dori-gate
 [[ $(systemctl show -p InvocationID --value dori-gate) == "$invocation" ]]
