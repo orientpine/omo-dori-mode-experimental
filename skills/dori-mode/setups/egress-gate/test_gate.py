@@ -1229,91 +1229,38 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         parts = event["message"]["components"][0]["components"]
         parts[0]["content"] = "<@1> **Q13** fixture question"
         parts[1]["components"][0]["content"] = "**1.** fixture choice"
-        async def wake(identity):
-            return (await self.request("POST", "/_gate/fork-picks/" + identity, raw=b"", port="discord", proof=False))[0]
-
+        identity = dispatch(skew_ms=-5000)  # too late for an ACK, still a fresh proof
+        event["id"] = identity
+        status, body = await self.request("POST", "/_gate/fork-picks/" + identity, data=event, port="discord", proof=False)
+        self.assertEqual((status, json.loads(body)["error"]), (404, "not-found"))
         with tempfile.TemporaryDirectory() as intake:
             fake = Path(intake, "fork-answers", "Q13.json")
             fake.parent.mkdir()
             fake.write_text(json.dumps(dict(id="Q13", messageId=CARD, channel="20", answer="forged")))
             with patch.dict(os.environ, DORI_TOOLS_STATE=intake):
-                self.assertEqual((await self.request(origin=f"20/{CARD}"))[0], 403)
-                self.assertEqual(await wake(dispatch()), 403)
-        self.assertEqual((await self.request("POST", "/_gate/fork-picks/" + dispatch(), data=event, port="discord", proof=False))[0], 400)
+                status, body = await self.request(origin=f"20/{CARD}")
+                self.assertEqual((status, json.loads(body)["error"]), (403, "verified-card-pick-required"))
         for wrong in (dict(member={"user": {"id": "9"}}), dict(guild_id="11"), dict(application_id="8"),
                       dict(type=5), dict(data={"component_type": 2, "custom_id": "q:Q13:other"}),
+                      dict(message={**event["message"], "edited_timestamp": gate.utc()}),
+                      dict(message={**event["message"], "webhook_id": "7"}),
                       dict(message={**event["message"], "channel_id": "22"})):
-            interaction = dispatch()
-            self.service.saw_interaction({**event, **wrong, "id": interaction})
-            self.assertEqual(await wake(interaction), 403)
-        for self.callback_status in (200, 400):
-            interaction = dispatch()
-            self.service.saw_interaction({**event, "id": interaction})
-            self.assertEqual(await wake(interaction), 502)
-            denial = self.service.records("denials.jsonl")[-1]
-            self.assertEqual((denial["reason"], denial["discord_status"]), ("card-callback-not-accepted", self.callback_status))
-            self.assertNotIn("fixture-token", json.dumps(denial))
-            self.assertFalse(self.service.records("card-receipts.jsonl"))
-            # Replaying the dispatch after a refused claim must not re-arm the callback.
-            self.service.saw_interaction({**event, "id": interaction})
-            self.assertEqual(await wake(interaction), 403)
-        self.callback_status = 204
-        interaction = dispatch(skew_ms=1000)
-        self.service.saw_interaction({**event, "id": interaction})
-        with patch.object(self.service, "fetch", wraps=self.service.fetch) as callback:
-            self.assertEqual(sorted(await asyncio.gather(wake(interaction), wake(interaction))), [204, 403])
-            self.assertEqual(callback.await_args.kwargs["timeout"], 2.5)
-        rows = self.service.records("card-receipts.jsonl")
-        self.assertEqual([(r["channel"], r["message"], r["qid"], r["answer"]) for r in rows],
-                         [("20", CARD, "Q13", "fixture choice")])
-        self.assertNotIn("fixture-token", json.dumps(rows))
-        callbacks = [r for r in self.seen if r[1].startswith("/api/v10/interactions/")]
-        self.assertEqual(len(callbacks), 3)
-        update = json.loads(callbacks[-1][3])
-        self.assertEqual(update["type"], 7)
-        self.assertEqual(update["data"]["components"][0]["components"][0]["content"],
-                         "✅ **Q13** fixture question\n→ **1. fixture choice**")
+            self.service.saw_interaction({**event, **wrong, "id": dispatch()}, "7")
+        with patch.dict(parts[1]["components"][0], content="**1.** https://unapproved.example/test"):
+            self.service.saw_interaction({**event, "id": dispatch()}, "7")
+        self.assertFalse(self.service.records("card-receipts.jsonl"))
+        self.assertFalse(self.writes())
+        self.service.saw_interaction(event, "7")
+        # Replay after process restart; another valid choice cannot replace the first.
+        restarted = gate.Gate(self.config)
+        restarted.saw_interaction(event, "7")
+        restarted.saw_interaction({**event, "id": dispatch(), "data": {"custom_id": "q:Q13:1", "component_type": 2}}, "7")
+        [row] = restarted.records("card-receipts.jsonl")
+        self.assertEqual((row["interaction"], row["channel"], row["message"], row["custom_id"], row["user"], row["answer"]),
+                         (identity, "20", CARD, "q:Q13:0", "1", "fixture choice"))
+        self.assertNotIn("fixture-token", json.dumps(row))
         self.assertEqual((await self.request(origin=f"20/{CARD}"))[0], 200)
-
-    async def test_pick_waits_share_dispatch_and_bound_parked_connections(self):
-        dispatch = self.pick_clock()
-        self.config["owner_proof"]["intake_picks"] = True
-        first, other = dispatch(), dispatch()
-        with patch.object(gate, "MAX_INTAKE_WAITERS", 2):
-            tasks = [asyncio.create_task(self.service.intake_pick(first)) for _ in range(2)]
-            # FIFO loop barrier: both requests reach their first await before this callback.
-            registered = asyncio.Event()
-            asyncio.get_running_loop().call_soon(registered.set)
-            await registered.wait()
-            try:
-                self.assertEqual(list(self.service.tap_waits), [first])
-                self.assertEqual(self.service.tap_waits[first][1], 2)
-                for identity in (first, other):
-                    with self.assertRaisesRegex(gate.Refused, "^card-pick-wait-capacity$"):
-                        await self.service.intake_pick(identity)
-                self.open_card()
-                owner = asyncio.create_task(self.service.owner_tap(other, [self.ANSWER]))
-                tasks.append(owner)
-                registered.clear()
-                asyncio.get_running_loop().call_soon(registered.set)
-                await registered.wait()
-                self.assertIn(other, self.service.tap_waits)
-                self.press(interaction=other)
-                self.assertTrue(await owner)
-                self.assertEqual(self.service.tap_receipts[other]["message"], "3010")
-                with self.assertRaisesRegex(gate.Refused, "^card-pick-wait-capacity$"):
-                    await self.service.intake_pick(first)
-                tasks[0].cancel()
-                with self.assertRaises(asyncio.CancelledError):
-                    await tasks[0]
-                self.service.saw_interaction({"id": first})
-                with self.assertRaisesRegex(gate.Refused, "^card-owner-pick-required$"):
-                    await tasks[1]
-                self.assertEqual((self.service.intake_wait_count, self.service.tap_waits), (0, {}))
-            finally:
-                for task in tasks:
-                    task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
+        self.assertFalse(any("/interactions/" in path for _, path, *_ in self.seen))
 
     async def test_full_client_cutover_retains_reads_but_not_write_authority(self):
         self.config["clients"] = [1005, 1001]
@@ -1328,13 +1275,13 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                                  (403, "client-uid-required" if uid == 1006 else "owner-message-required"))
         self.assertFalse(self.writes())
 
-    async def test_pick_client_can_only_wake_the_discord_pick_route(self):
+    async def test_retired_pick_client_has_no_access(self):
         self.config["clients"] = []
         self.config["owner_proof"].update(intake_picks=True, pick_clients=[os.getuid()])
         # A genuine but old ID rejects immediately, without a wait or any upstream request.
         stale = "/_gate/fork-picks/" + self.pick_clock()(skew_ms=-2500)
         for port, path, reason in (
-                ("discord", stale, "card-pick-expired"),
+                ("discord", stale, "client-uid-required"),
                 ("google", stale, "client-uid-required"),
                 ("google", "/gmail.googleapis.com/gmail/v1/users/me/messages", "client-uid-required"),
                 ("discord", "/api/v10/users/@me", "client-uid-required"),
@@ -1451,7 +1398,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             identified.set_result(json.loads(payload))
             interaction = dispatch()
             sent.set_result(interaction)
-            writer.write(frame({"op": 0, "s": 1, "t": "READY", "d": {}}) + frame({"op": 0, "s": 2, "t": "INTERACTION_CREATE", "d": {
+            writer.write(frame({"op": 0, "s": 1, "t": "READY", "d": {"application": {"id": "7"}, "user": {"id": "7"}}}) + frame({"op": 0, "s": 2, "t": "INTERACTION_CREATE", "d": {
                 "id": interaction, "type": 3, "channel_id": "20", "member": {"user": {"id": "1"}},
                 "guild_id": "10", "application_id": "7", "token": "fixture-token",
                 "message": self.card_answers[CARD], "data": {"custom_id": "q:Q13:0", "component_type": 2}}}))
@@ -1467,19 +1414,19 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         service = gate.Gate(config)
         seen = asyncio.Event()
         original = service.saw_interaction
-        service.saw_interaction = lambda event: (original(event), seen.set())
+        service.saw_interaction = lambda event, app: (original(event, app), seen.set())
         await service.start()
         self.addAsyncCleanup(service.close)
         hello = await asyncio.wait_for(identified, 5)
         self.assertEqual((hello["op"], hello["d"]["token"], hello["d"]["intents"]), (2, "MTIz.fake.fake", 0))
         await asyncio.wait_for(seen.wait(), 5)
         interaction = sent.result()
-        self.assertEqual({k: v for k, v in service.taps[interaction].items() if k not in ("at", "callback_token")},
+        self.assertEqual({k: v for k, v in service.taps[interaction].items() if k != "at"},
                          {"user": "1", "kind": 3, "component": 2, "custom_id": "q:Q13:0", "message": CARD,
                           "channel": "20", "author": "7", "parts": self.card_answers[CARD]["components"][0]["components"]})
-        self.callback_status = 204
-        self.ports["discord"] = service.servers["discord"].sockets[0].getsockname()[1]
-        self.assertEqual((await self.request("POST", "/_gate/fork-picks/" + interaction, raw=b"", port="discord", proof=False))[0], 204)
+        [receipt] = service.records("card-receipts.jsonl")
+        self.assertEqual((receipt["interaction"], receipt["application"], receipt["guild"]), (interaction, "7", "10"))
+        self.assertFalse(any("/interactions/" in path for _, path, *_ in self.seen))
         # A different gate instance reading only the private durable state accepts the basis.
         self.assertEqual((await self.request(origin=f"20/{CARD}"))[0], 200)
 

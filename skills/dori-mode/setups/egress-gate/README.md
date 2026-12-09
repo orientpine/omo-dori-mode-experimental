@@ -193,17 +193,21 @@ fail (the owner sees Discord's interaction failure) and his typed messages keep 
 false` turns card answers off (no session, no card proof). `GATE_GATEWAY_READY` / `GATE_GATEWAY_DOWN <error>` log the
 session.
 
-With `owner_proof.intake_picks: true`, an allowed client may send an empty `POST /_gate/fork-picks/<interaction-id>`
-to the Discord listener. This only wakes the verifier. The gate must independently receive the owner's numbered pick
-on its own application's card in `owner_guild`; it takes the visible option, coordinates and callback token from that
-Gateway dispatch. It sends the type-7 update itself and records a receipt only on Discord HTTP 204. No token, card
-text, actor, or answer file is accepted from intake. Failure or a missed dispatch leaves no basis. Both sessions must
-use the same Discord application. Native cards, typed/modal replies and non-owner interactions do not use this route.
+With `owner_proof.intake_picks: true`, **intake owns all card callbacks**. The gate independently
+records a numbered pick from its authenticated Gateway session, not from a local API. READY's bot/app ID,
+the dispatch application, guild, owner, message author and coordinates must agree. The numbered button and
+option text come from Discord's *unedited* original card snapshot; a modal, edited card or missed event leaves
+no new basis. A first decision is fsynced before returning; dispatch replay cannot replace it. Receipt freshness
+is independent of the callback deadline. The historical wake route is retired; `pick_clients` grants no access.
 
-Both button paths write the private `card-receipts.jsonl` read by `owner_card_answer`; old rows do not need the optional
-`interaction` field. Do not import receipts from intake state.
+When the message is cited, the gate still checks the card author, guild and posting age with its own credential.
+REST readback of folded bot text alone **cannot** identify the owner and selected button. `GATE_GATEWAY_READY`
+is not evidence a click arrived: look for `GATE_PICK recorded` and a private receipt at the exact coordinates.
+If the gate misses the dispatch, intake still ACKs and records the answer; hold the write. Do not import intake
+state. Native, typed and modal answers do not become numbered-pick proof. Existing verified receipts remain valid.
+Without the intake profile, the older proxied fold policy above is unchanged.
 
-`owner_proof.pick_clients` grants access only to this Discord-listener route. Separately, under Q808 pick 1
+Separately, under Q808 pick 1
 (card message `1580043749252272211`), the combined one-lead migration also adds UID 1001 (`oriclaw`)
 to **`clients`**, retaining 1005 (`yoodori`). Every process with UID 1001 gains the gate-level reads
 (including Gmail and Calendar), allowed CONNECT and Discord proxy access previously available to lanes
