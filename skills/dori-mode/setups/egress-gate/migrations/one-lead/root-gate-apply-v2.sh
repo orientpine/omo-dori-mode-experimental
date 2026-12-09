@@ -5,8 +5,8 @@ umask 077
 qa=/home/oriclaw/.dori/qa/dori-one-lead-migrate
 src=$qa/gate-src/skills/dori-mode/setups/egress-gate
 base=/var/backups/dori-gate-picks
-gate_sha=88040f340d33b99eaefeb6c69b82c358043522c6d34900d7ff12c445bfd35a11
-test_sha=76114b6abd1dd47dd3670e3ea2c85a4f84a16a3a93d5126aa999f3ba5519b25b
+gate_sha=a558ce513289c8c693f3d7d64b1dd09c624badc68ba41e04e614d53a09dab6e3
+test_sha=53cb4505d13eabbf3934826b5b843cfd1c5673535fb39a39c1b3050650cc02a7
 undo_sha=1d7835ea83561b6b08a8328001fa9d58456cadf1def4e9a0b53ad93f4181e093
 check() { printf '%s  %s\n' "$1" "$2" | sha256sum --check --status; }
 case "${1:---dry-run}" in

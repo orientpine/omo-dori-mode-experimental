@@ -1596,9 +1596,9 @@ class Gate:
         # The id carries Discord's creation time. Convert the remaining lifetime to a monotonic
         # deadline once: waiting for our dispatch and sending its callback share a single budget.
         age = time.time() - ((int(interaction) >> 22) + DISCORD_EPOCH_MS) / 1000
-        if not 0 <= age < 2.5:
+        if not -1 <= age < 2.5:
             raise Refused("card-pick-expired")
-        deadline = time.monotonic() + 2.5 - age
+        deadline = time.monotonic() + 2.5 - max(age, 0)
         tap = await self.observed_tap(interaction, deadline - time.monotonic())
         token = tap.pop("callback_token", None) if tap else None  # single claimant, before the first network await
         if time.monotonic() >= deadline:

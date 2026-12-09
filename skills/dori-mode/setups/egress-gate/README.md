@@ -208,6 +208,7 @@ UID 1001 is **not** added to `clients`; ordinary Google reads and proxy requests
 General lane access would require a separate owner-approved change. Firewall rules are unchanged.
 The gate uses the interaction snowflake's creation time to share a 2.5-second deadline across the observer wait
 and callback. Upstream refusals log the HTTP status, not the callback token or response text.
+Once claimed, a refused or timed-out callback leaves no basis and cannot be retried for that interaction.
 
 Every other Discord write carrying a button answer (`-# <button word> ·` beside `→`: a message, an edit, a webhook, a
 callback that posts) is refused `card-answer-forged`, since the node (cytoplasm's owner_origin) reads card text, not
