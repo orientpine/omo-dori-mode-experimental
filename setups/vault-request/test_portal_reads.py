@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 KEEP_SRC = HERE.parents[1] / "skills/dori-mode/setups/moodori-vpn-keep"
 OWNER = runpy.run_path(str(HERE / "portal-owner-read"))
 V3 = runpy.run_path(str(HERE / "root-vault-portal-reads-v3.py"))
-V2 = runpy.run_path(str(HERE / "root-vault-mis-status-v2.py"))
+V2 = runpy.run_path(str(HERE / V3["V2_NAME"]))
 TABLES = {"mode": "table", "tables": [{"rows": 4, "head": 1, "cols": 4, "columns": [
     {"t": "number", "len": 1, "head": 2}, {"t": "text", "len": 20, "head": 5},
     {"t": "text", "len": 6, "head": 6}, {"t": "date", "len": 10, "head": 4}]}]}
@@ -184,6 +184,22 @@ class PortalReads(unittest.TestCase):
             now = json.loads(target.read_text())
             self.assertEqual(now["sources"]["board"], after_iris["sources"]["board"])
             self.assertEqual(now["sources"]["library"]["url"], "https://example.invalid/l")
+
+
+class PortalArgs(unittest.TestCase):
+    def test_urls_come_from_arguments_or_the_owner(self):
+        self.assertEqual(V3["parse"](["--install"]), ("--install", {}))
+        self.assertEqual(V3["parse"](["--probe", "--board", "https://x.example.invalid/b"]),
+                         ("--probe", {"board": "https://x.example.invalid/b"}))
+        for bad in ([], ["--install", "--board"], ["--rollback"], ["--probe", "--payroll", "https://x.example.invalid/"],
+                    ["--probe", "--board", "http://x.example.invalid/"]):
+            with self.assertRaises(ValueError):
+                V3["parse"](bad)
+        shown = []
+        replies = iter(["https://x.example.invalid/iris", "", "ftp://nope", " https://x.example.invalid/edu "])
+        self.assertEqual(V3["ask_urls"](lambda _: next(replies), shown.append),
+                         {"iris": "https://x.example.invalid/iris", "education": "https://x.example.invalid/edu"})
+        self.assertEqual(shown, ["library: URL not accepted, skipped"])
 
 
 if __name__ == "__main__":

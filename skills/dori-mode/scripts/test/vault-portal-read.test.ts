@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
-import { guardedRead } from "../../setups/moodori-vpn-keep/mis-status.ts";
-import { portalProbe, type Query, sourceRead } from "../../setups/moodori-vpn-keep/portal-read.ts";
+import { guardedRead, type Load } from "../../setups/moodori-vpn-keep/mis-status.ts";
+import { portalProbe, type Query, type Source, sourceRead } from "../../setups/moodori-vpn-keep/portal-read.ts";
 import { tryEdgeLock } from "../../setups/moodori-vpn-keep/vault-edge.ts";
 import { ask, board, edu, eduQ, iris, irisQ, SECRET, sources } from "./portal-fixtures.ts";
 
@@ -95,14 +95,15 @@ function fakeEdge(lock: string, sc: Scenario = {}) {
   return { sock, log, stop: () => server.stop(true) };
 }
 
-const fast = { sleep: async () => {}, deadlineMs: 60_000 };
-const short = { sleep: async () => {}, deadlineMs: 30 };
+const fast = (): Load => ({ sleep: async () => {}, end: Date.now() + 60_000 });
+// Just over the 2 s start floor: a page that never becomes ready runs out of budget.
+const short = (): Load => ({ sleep: () => Bun.sleep(5), end: Date.now() + 2_100 });
 
 test.skipIf(process.platform !== "linux")("IRIS record and company lists each open, read and close their own tab under the edge lock", async () => {
   const lock = lockFile();
   const edge = fakeEdge(lock);
   try {
-    const read = (name: string, q: Query) => guardedRead(lock, () => true, async () => "UP", () => sourceRead(name, sources[name]!, q, edge.sock, fast));
+    const read = (name: string, q: Query) => guardedRead(lock, () => true, async () => "UP", () => sourceRead(name, sources[name]!, q, edge.sock, fast()));
     const a = await read("iris", irisQ);
     expect(a).toMatchObject({ fields: { title: "Fictional robot arm", start: "2024-04-01", end: "2026-12-31", evaluation: "in_progress", budget: "accepted", report: "not_started" } });
     const b = await read("board", ask({ limit: 2 }));
@@ -127,9 +128,9 @@ test.skipIf(process.platform === "win32")("sign-in redirect, password field, dia
   for (const sc of [{ href: "https://sso.example.invalid/login" }, { password: true }, { dialog: true }, { status: 401 }, { status: 407 }]) {
     const edge = fakeEdge(lockFile(), sc);
     try {
-      await expect(sourceRead("board", sources["board"]!, ask({}), edge.sock, fast)).rejects.toThrow("owner_auth_required");
-      await expect(sourceRead("iris", sources["iris"]!, irisQ, edge.sock, fast)).rejects.toThrow("owner_auth_required");
-      await expect(portalProbe(board, edge.sock, fast)).rejects.toThrow("owner_auth_required");
+      await expect(sourceRead("board", sources["board"]!, ask({}), edge.sock, fast())).rejects.toThrow("owner_auth_required");
+      await expect(sourceRead("iris", sources["iris"]!, irisQ, edge.sock, fast())).rejects.toThrow("owner_auth_required");
+      await expect(portalProbe(board, edge.sock, fast())).rejects.toThrow("owner_auth_required");
       expect(edge.log.created).toHaveLength(3);
       expect(edge.log.closed).toEqual(edge.log.created);
       for (const c of ["Input.insertText", "Input.dispatchKeyEvent", "Input.dispatchMouseEvent"]) expect(edge.log.cmds).not.toContain(c);
@@ -140,43 +141,48 @@ test.skipIf(process.platform === "win32")("sign-in redirect, password field, dia
 test.skipIf(process.platform === "win32")("a short SSO hop on a table page is tolerated; a persisting one is a sign-in", async () => {
   let edge = fakeEdge(lockFile(), { hop: 3 });
   try {
-    expect(await sourceRead("board", sources["board"]!, ask({ limit: 1 }), edge.sock, fast)).toMatchObject({ rows: [{ title: "Winter safety notice" }], count: 3 });
+    expect(await sourceRead("board", sources["board"]!, ask({ limit: 1 }), edge.sock, fast())).toMatchObject({ rows: [{ title: "Winter safety notice" }], count: 3 });
   } finally { await edge.stop(); }
   edge = fakeEdge(lockFile(), { hop: 4 });
   try {
-    await expect(sourceRead("board", sources["board"]!, ask({}), edge.sock, fast)).rejects.toThrow("owner_auth_required");
+    await expect(sourceRead("board", sources["board"]!, ask({}), edge.sock, fast())).rejects.toThrow("owner_auth_required");
     expect(edge.log.closed).toEqual(edge.log.created);
   } finally { await edge.stop(); }
 });
 
-test.skipIf(process.platform === "win32")("a one-cell loading placeholder is waited out; one that never resolves or an unknown one-cell line is unavailable", async () => {
-  let edge = fakeEdge(lockFile(), { placeholder: 3 });
+test.skipIf(process.platform === "win32")("a one-cell loading placeholder is waited out until the data arrives", async () => {
+  const edge = fakeEdge(lockFile(), { placeholder: 3 });
   try {
-    expect(await sourceRead("board", sources["board"]!, ask({ limit: 1 }), edge.sock, fast)).toMatchObject({ rows: [{ title: "Winter safety notice" }], count: 3 });
-    expect(await sourceRead("education", sources["education"]!, eduQ, edge.sock, fast)).toMatchObject({ fields: { done_hours: 7.5 } });
-  } finally { await edge.stop(); }
-  edge = fakeEdge(lockFile(), { placeholder: Number.POSITIVE_INFINITY });
-  try {
-    await expect(sourceRead("board", sources["board"]!, ask({}), edge.sock, short)).rejects.toThrow("unavailable");
-    await expect(sourceRead("education", sources["education"]!, eduQ, edge.sock, short)).rejects.toThrow("unavailable");
-    expect(edge.log.closed).toEqual(edge.log.created);
-  } finally { await edge.stop(); }
-  edge = fakeEdge(lockFile());
-  try {
-    const { empty: _, ...noMarker } = sources["board"]!;
-    await expect(sourceRead("board", noMarker, ask({ url: `${board}?q=empty` }), edge.sock, short)).rejects.toThrow("unavailable");
-    await expect(sourceRead("board", { ...sources["board"]!, empty: "nothing here" }, ask({ url: `${board}?q=empty` }), edge.sock, short)).rejects.toThrow("unavailable");
+    expect(await sourceRead("board", sources["board"]!, ask({ limit: 1 }), edge.sock, fast())).toMatchObject({ rows: [{ title: "Winter safety notice" }], count: 3 });
+    expect(await sourceRead("education", sources["education"]!, eduQ, edge.sock, fast())).toMatchObject({ fields: { done_hours: 7.5 } });
   } finally { await edge.stop(); }
 });
+
+// One read per test: each runs out its short budget (just over the 2 s start floor).
+const { empty: _, ...noMarker } = sources["board"]!;
+const neverReady: [string, string, Source, Query, Scenario][] = [
+  ["a list placeholder that never resolves", "board", sources["board"]!, ask({}), { placeholder: Number.POSITIVE_INFINITY }],
+  ["a record placeholder that never resolves", "education", sources["education"]!, eduQ, { placeholder: Number.POSITIVE_INFINITY }],
+  ["an empty table without a no-results line", "board", noMarker, ask({ url: `${board}?q=empty` }), {}],
+  ["a one-cell line that is not the policy's no-results line", "board", { ...sources["board"]!, empty: "nothing here" }, ask({ url: `${board}?q=empty` }), {}],
+  ["a table row with the wrong cell count", "board", { ...sources["board"]!, cols: 5, columns: { title: 1, date: 3 } }, ask({}), {}],
+];
+for (const [what, name, src, q, sc] of neverReady)
+  test.skipIf(process.platform === "win32")(`${what} is unavailable, never an empty answer, and the tab is closed`, async () => {
+    const edge = fakeEdge(lockFile(), sc);
+    try {
+      await expect(sourceRead(name, src, q, edge.sock, short())).rejects.toThrow("unavailable");
+      expect(edge.log.closed).toEqual(edge.log.created);
+    } finally { await edge.stop(); }
+  });
 
 test.skipIf(process.platform === "win32")("missing record, unmapped state and a short table row all fail closed with the tab closed", async () => {
   const edge = fakeEdge(lockFile());
   try {
-    await expect(sourceRead("iris", sources["iris"]!, { ...irisQ, key: "PRJ-none" }, edge.sock, fast)).rejects.toThrow("not_found");
+    await expect(sourceRead("iris", sources["iris"]!, { ...irisQ, key: "PRJ-none" }, edge.sock, fast())).rejects.toThrow("not_found");
     // A table shows one page only: a missing row there is not proof of absence.
-    await expect(sourceRead("education", sources["education"]!, { ...eduQ, key: "Course on page 2" }, edge.sock, fast)).rejects.toThrow("unavailable");
-    await expect(sourceRead("iris", { ...sources["iris"]!, mapping: { "not-yet": "not_started" } }, irisQ, edge.sock, fast)).rejects.toThrow("unavailable");
-    await expect(sourceRead("board", { ...sources["board"]!, cols: 5, columns: { title: 1, date: 3 } }, ask({}), edge.sock, short)).rejects.toThrow("unavailable");
+    await expect(sourceRead("education", sources["education"]!, { ...eduQ, key: "Course on page 2" }, edge.sock, fast())).rejects.toThrow("unavailable");
+    await expect(sourceRead("iris", { ...sources["iris"]!, mapping: { "not-yet": "not_started" } }, irisQ, edge.sock, fast())).rejects.toThrow("unavailable");
     expect(edge.log.closed).toEqual(edge.log.created);
   } finally { await edge.stop(); }
 });
@@ -184,11 +190,11 @@ test.skipIf(process.platform === "win32")("missing record, unmapped state and a 
 test.skipIf(process.platform === "win32")("probe is masked: table shapes for HTML pages, #607's dataset probe for Nexacro", async () => {
   const edge = fakeEdge(lockFile());
   try {
-    const t = await portalProbe(edu, edge.sock, fast);
+    const t = await portalProbe(edu, edge.sock, fast());
     expect(t).toEqual({ mode: "table", tables: [{ rows: 2, head: 1, cols: 6, columns: [
       { t: "text", len: 21, head: 6 }, { t: "text", len: 4, head: 8 }, { t: "number", len: 3, head: 4 },
       { t: "text", len: 13, head: 5 }, { t: "date", len: 10, head: 3 }, { t: "text", len: 14, head: 5 }] }] });
-    const n = await portalProbe(iris, edge.sock, fast);
+    const n = await portalProbe(iris, edge.sock, fast());
     expect(n.mode).toBe("nexacro");
     const text = JSON.stringify([t, n]);
     for (const s of [...Object.values(SECRET), "Mandatory", "12시간", "2026.12.31", "Fictional robot arm"]) expect(text).not.toContain(s);

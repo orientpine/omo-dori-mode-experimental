@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""One owner root line, run after the MIS v2 line: register the read-only IRIS
+"""One owner root line, run after the MIS v2.1 line: register the read-only IRIS
 and company lookups, probe each named page with every value masked, then write
 each source's root-only policy after the owner confirms it with y. No draft, no
 submit, no keeper restart (the keeper never loads the new files)."""
@@ -15,11 +15,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-V2_NAME = "root-vault-mis-status-v2.py"
-# v2's final installer. Its PINS are the installed state this release requires.
-V2_PIN = "24c4b6f9d5ce10938dad61961c357652a5da563af9e928a6c3a11d48f54b3941"
+V2_NAME = "root-vault-mis-status-v2-1.py"
+# MIS v2.1's installer (#609). Its PINS are the installed state this release requires.
+V2_PIN = "e55f5f38069c411dd9746c895b7a43e6cf2e3ca538a423449637c6b28158759a"
 PINS = {
-    "portal-read.ts": "904a2437e5633edf7dc1d668cd163f9d46dd1483b5172c561afca8ec3ca3f517",
+    "portal-read.ts": "e984d45feab059388bc6ccb5caa6f975c680b6d7fc97ba77e8916e44b7b432b7",
     "portal-owner-read": "651a9bc88f3527dd508fab43ea8fe8791c12f38ef031e988179449307773647d",
     "portal-request.json": "b5c3bc0abc90aff771ff35f848799803f1354682fd2cf1f3ba0f5849e5fea917",
 }
@@ -208,7 +208,23 @@ def probe(url, stage, name, base):
     return out
 
 
+def ask_urls(ask, say):
+    """Without URL arguments the owner types each page's address; empty skips that source."""
+    urls = {}
+    for name in SOURCES:
+        url = ask(f"{name} page URL exactly as the address bar shows it (empty: skip): ").strip()
+        if url and URL.fullmatch(url):
+            urls[name] = url
+        elif url:
+            say(f"{name}: URL not accepted, skipped")
+    return urls
+
+
 def probe_and_policies(urls, stage, base):
+    urls = urls or ask_urls(input, print)
+    if not urls:
+        print("no source URL given; nothing probed (run the probe line later)", flush=True)
+        return
     if not base["wait_ready"](180):
         sys.exit("INSTALLED; probes deferred: keeper not ready (outside the keep window or VPN down). Later run the "
                  "same line with --probe instead of --install")
@@ -237,7 +253,7 @@ def write_sources(probes, target, ask, secret, say, group, base, hint=None):
 
 
 def parse(argv):
-    if not (len(argv) >= 3 and len(argv) % 2 == 1 and argv[0] in ("--install", "--probe")):
+    if not (len(argv) % 2 == 1 and argv[0:1] in (["--install"], ["--probe"])):
         raise ValueError("precondition")
     urls = {}
     for flag, url in zip(argv[1::2], argv[2::2]):

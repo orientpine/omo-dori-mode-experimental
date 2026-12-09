@@ -49,7 +49,11 @@ export type Query = {
 export type Answer =
   | { fields: Record<string, string | number>; as_of: string }
   | { rows: { title: string; date: string }[]; count: number; complete: boolean; as_of: string };
-const realLoad: Load = { sleep: ms => Bun.sleep(ms), deadlineMs: 12_000 };
+// The same per-read budget as mis-status.ts (its READ_MS, begin() and SCAN_RESERVE_MS,
+// not exported: that file is pinned byte-for-byte). vault-request SIGKILLs the helper
+// 30 s after start, so the read ends by 20 s and only the tab close remains after it.
+const READ_MS = 20_000, MIN_START_MS = 2000, SCAN_RESERVE_MS = 3000;
+const begin = (o: Load) => { if (o.end - Date.now() < MIN_START_MS) fail(); };
 
 const AUTH = "owner_auth_required";
 const fail = (): never => { throw new Error("unavailable"); };
@@ -260,14 +264,16 @@ export function plan(argv: readonly string[], profile?: Uint8Array): Plan {
     digest: createHash("sha256").update(profile).digest("hex") };
 }
 
-export async function sourceRead(name: string, src: Source, q: Query, sock: string, o: Load = realLoad): Promise<Answer> {
+export async function sourceRead(name: string, src: Source, q: Query, sock: string, o: Load): Promise<Answer> {
   if (!validSource(name, src) || q.source !== name || !validQuery(q, src)) return fail();
   const url = q.url ?? src.url;
   const types = Object.fromEntries(Object.keys(src.columns).map(f => [f, FIELDS[f]!]));
   const spec: PageSpec = { ...src, url, types, mapping: src.mapping ?? {} };
   const { kind, key, fields, match, from, to, limit } = q;
-  return ownTab(sock, async tab => {
+  begin(o);
+  return ownTab(sock, o.end, async tab => {
     await load(tab, url, check(url, src), o);
+    if (Date.now() > o.end) fail();
     const value = await evaluate(tab, `(${readPage.toString()})(${JSON.stringify(spec)},${JSON.stringify({ kind, key, fields, match, from, to, limit })})`);
     return project(value, q);
   });
@@ -313,12 +319,14 @@ export function cleanTables(raw: unknown): TableProbe[] {
   }));
 }
 
-export async function portalProbe(url: string, sock: string, o: Load = realLoad): Promise<PortalProbe> {
+export async function portalProbe(url: string, sock: string, o: Load): Promise<PortalProbe> {
   if (!httpsUrl(url)) return fail();
-  const first = await ownTab(sock, async tab => {
+  begin(o);
+  const first = await ownTab(sock, o.end, async tab => {
     await load(tab, url, check(url), o);
-    // Lists render after the document: keep looking until a table has data rows.
-    for (const end = Date.now() + o.deadlineMs; ;) {
+    // Lists render after the document: keep looking until a table has data rows,
+    // stopping early enough to report what was found.
+    for (const end = o.end - SCAN_RESERVE_MS; ;) {
       const raw = await evaluate(tab, `(${shape.toString()})()`) as { nexacro?: unknown } | null;
       if (raw?.nexacro === true) return "nexacro" as const;
       const tables = cleanTables(raw);
@@ -326,22 +334,23 @@ export async function portalProbe(url: string, sock: string, o: Load = realLoad)
       await o.sleep(250);
     }
   });
-  // A Nexacro application gets #607's masked dataset probe in a tab of its own.
+  // A Nexacro application gets #609's masked dataset probe in a tab of its own, on the budget left.
   return first === "nexacro" ? { mode: "nexacro", nexacro: await probeRead(url, sock, o) } : { mode: "table", tables: first };
 }
 
 if (import.meta.main) {
+  const budget: Load = { sleep: ms => Bun.sleep(ms), end: Date.now() + READ_MS };
   try {
     const argv = process.argv.slice(2);
     if (process.geteuid?.() !== 994) fail();
     const p = plan(argv, argv[0] === "--probe" ? undefined : readFileSync("/etc/dori-vault/portal-sources.json"));
     let read: () => Promise<unknown>;
-    if ("probe" in p) read = () => portalProbe(p.probe, socketPath);
+    if ("probe" in p) read = () => portalProbe(p.probe, socketPath, budget);
     else {
       // The policy entry is valid before the owner message is consumed.
       if (spawnSync("/usr/local/libexec/dori-vault/portal-owner-read", [p.request, p.ref, p.coordinate, p.digest],
         { stdio: "ignore", timeout: 7500 }).status !== 0) fail();
-      read = () => sourceRead(p.name, p.source, p.query, socketPath);
+      read = () => sourceRead(p.name, p.source, p.query, socketPath, budget);
     }
     // Same keeper gate as mis-status.ts (its v2 payload is pinned byte-for-byte).
     const c = keepConfig(JSON.parse(readFileSync("/etc/dori-vault/vpn-keep.json", "utf8")));

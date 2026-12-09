@@ -115,9 +115,9 @@ length. No cell value, header text, name, document ID or URL is printed.
 
 ## Owner root line
 
-Run after the MIS v2 line. `root-vault-portal-reads-v3.py` requires v2's final installed
-state: it loads the staged v2 installer only if its sha256 is the pinned one and then
-uses v2's own pins for the installed `keep.ts`, `vault-edge.ts`, `mis-status.ts`,
+Run after the MIS v2.1 line (#609). `root-vault-portal-reads-v3.py` requires v2.1's
+installed state: it loads the staged `root-vault-mis-status-v2-1.py` only if its sha256 is
+the pinned one and then uses v2.1's own pins for the installed `keep.ts`, `vault-edge.ts`, `mis-status.ts`,
 `mis-owner-read`, the card checker and the registered `portal.mis.status`. It refuses if
 the new requests or files already exist. It publishes `portal-read.ts` and
 `portal-owner-read`, then adds both requests to the config, keeping every existing
@@ -133,14 +133,22 @@ re-checks that every directory it writes under is root-owned and not group- or
 world-writable, as v2 does.
 
 ```sh
-sudo bash -c 'set -e; c=<merged commit>; g="git -c safe.directory=* -C /home/oriclaw/.dori/src"; d=$(mktemp -d /root/portal-v3.XXXXXX); cd "$d"; for f in setups/vault-request/{root-vault-portal-reads-v3.py,root-vault-mis-status-v2.py,mis-request.json,portal-request.json,portal-owner-read} skills/dori-mode/setups/moodori-vpn-keep/portal-read.ts; do $g show "$c:$f" > "${f##*/}"; done; $g show "$c:setups/vault-request/portal-reads-v3.sha256" | sha256sum -c; echo "<installer sha256>  root-vault-portal-reads-v3.py" | sha256sum -c; /usr/bin/python3 -I ./root-vault-portal-reads-v3.py --install --iris "<IRIS list URL>" --board "<board list URL>" --library "<library list URL>" --education "<education status URL>"'
+sudo bash -c 'set -e; c=<merged commit>; g="git -c safe.directory=* -C /home/oriclaw/.dori/src"; d=$(mktemp -d /root/portal-v3.XXXXXX); cd "$d"; for f in setups/vault-request/{root-vault-portal-reads-v3.py,root-vault-mis-status-v2-1.py,mis-request.json,portal-request.json,portal-owner-read} skills/dori-mode/setups/moodori-vpn-keep/portal-read.ts; do $g show "$c:$f" > "${f##*/}"; done; $g show "$c:setups/vault-request/portal-reads-v3.sha256" | sha256sum -c; echo "<installer sha256>  root-vault-portal-reads-v3.py" | sha256sum -c; /usr/bin/python3 -I ./root-vault-portal-reads-v3.py --install --iris "<IRIS list URL>" --board "<board list URL>" --library "<library list URL>" --education "<education status URL>"'
 ```
 
-Any subset of `--iris`, `--board`, `--library`, `--education` may be given. Re-run the
+Any subset of `--iris`, `--board`, `--library`, `--education` may be given. With none,
+the installer asks for each page's URL (empty skips that source), so a pasted line carries
+no site address. Re-run the
 probes and policy writer alone, from the same stage (pins of the installed files are
 checked): replace `--install` with `--probe`. Query references are then added by root
 to `queries` as for MIS.
 
 Rollback: restore `before-portal-reads/requests.json` over the config, remove
 `portal-read.ts` and `portal-owner-read`, and delete `/etc/dori-vault/portal-sources.json`
-if the reads should stop entirely. MIS v2 is untouched by both install and rollback.
+if the reads should stop entirely. MIS v2.1 is untouched by both install and rollback.
+
+Each read (and each probe) has one 20 s budget from the helper's start, the same as
+`mis-status.ts`: every CDP call is clipped to it, a read with under 2 s left does not open
+a tab, and a probe stops scanning 3 s before the end and reports what it found. A Nexacro
+page's dataset probe is #609's `probeRead` on the remaining budget. Menu navigation inside
+a single-page app (#609's `menu`) is not used for these sources yet.
