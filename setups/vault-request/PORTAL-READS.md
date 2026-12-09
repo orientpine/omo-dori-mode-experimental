@@ -1,0 +1,131 @@
+# Vault IRIS and company reads (read-only, phase 2)
+
+Two read requests on the `portal.mis.status` pattern (`MIS-STATUS.md`), through the usual
+`sudo -n -u dori-vault -- /usr/local/bin/vault-request` entry point:
+
+- `portal.iris.lookup <32-hex query reference> <channel/message>`: one IRIS project's
+  period (`start`, `end`), `evaluation`, `budget` and annual-report (`report`) status, and
+  `due` dates.
+- `portal.company.lookup <32-hex query reference> <channel/message>`: the company board
+  notice list (titles and dates), the regulation/document library looked up by title
+  (titles and dates), and education status (`required_hours`, `done_hours`, `state`,
+  `due`).
+
+The reference selects **one immutable, root-reviewed private query**. No URL, selector,
+search text or filter comes from the command line. Writes (draft, submit, sign, enrol,
+complete a course) are out of scope and not registered.
+
+## Owner message and ledger
+
+`portal-owner-read` applies the MIS rule unchanged (it calls `mis-owner-read`'s
+`matches`): the original, unedited, human Discord message of the owner in an allowed
+channel of the policy guild, exact per-query `owner_text`, at most 15 minutes old. The
+query must belong to the request that names it (`portal.iris.lookup` only reads source
+`iris`; `portal.company.lookup` only `board`, `library`, `education`). The message ID is
+consumed in the account's one locked, fsynced replay ledger (shared with MIS and cards)
+**before** the read. A busy keeper, DOWN link, sign-in screen or unavailable page after
+that needs a fresh owner message.
+
+## How a read touches the browser
+
+Exactly as MIS: under the keeper's Edge lock, the read opens **its own** tab
+(`PUT /json/new?about:blank` on the keeper-private socket), navigates it to the source
+`url` (or the query's same-origin `url`), reads the configured columns and closes that
+tab. It never lists, attaches to, reloads or closes another tab. It reuses #607's
+`ownTab`, `load` and `pageState`, so the sign-in refusal is the same code: a loaded
+page other than the exact URL that persists for 4 polls (a short SSO hop that returns
+is tolerated), a password field, any JavaScript dialog and an HTTP 401/407 on the page
+end the read with `owner_auth_required` and close the tab. Nothing is typed,
+clicked or submitted. IRIS pages that need the owner's certificate or simple
+authentication therefore answer `owner_auth_required` until he signs in himself in
+that Edge.
+
+Pages are either a Nexacro application (dataset plus server total, as MIS) or an HTML
+table. An HTML table page is ready once the configured table has a row past its header
+(a data row or the one-cell "no results" line). Its lists cannot be checked against a
+server total, so list answers say `"complete": false` (first page only), and Nexacro
+lists say `true`.
+
+## Answers
+
+Rebuilt outside the page from typed values only:
+
+- record: `{"fields": {...}, "as_of": "YYYY-MM-DD"}`. Dates are ISO (a "2024.04.01 ~
+  2026.12.31" cell gives `start` the first date and `end` the last); states are mapped
+  through the policy to `planned|active|closed|not_started|draft|submitted|pending|`
+  `in_progress|returned|accepted|completed|open`; hours are numbers 0..9999 with at most
+  two decimals; `title` is the row title (at most 200 characters).
+- list: `{"rows": [{"title", "date"}], "count", "complete", "as_of"}`, newest first,
+  at most the query's `limit` (1..20) rows; `count` is all matching rows read.
+
+Never a document body, attachment, person, owner value, unmapped site label, other
+column or page text. An unmapped state label, an unparseable value, a row with the wrong
+cell count or two records with the same key fail the read with `unavailable`. A record
+key with no row is `not_found`. Failures print `{"error": "keeper_busy" |
+"vpn_unavailable" | "owner_auth_required" | "not_found" | "unavailable"}` and exit
+nonzero.
+
+## Site policy (private, not part of the release)
+
+`/etc/dori-vault/portal-sources.json`, root:dori-vault 0640, no password or key:
+
+```json
+{"guild": "<owner guild id>",
+ "sources": {"<iris|board|library|education>": {
+   "url": "<exact https URL as the address bar shows it after loading>",
+   "mode": "nexacro", "dataset": ["..."], "total": ["..."],
+   "mode": "table", "table": 0, "skip": 1, "cols": 4,
+   "columns": {"<field>": "<column id | column index>"},
+   "key": "<column>", "owner": {"column": "<column>", "value": "<owner's own value>"},
+   "mapping": {"<site state label>": "<state>"}}},
+ "queries": {"<32 random hex>": {
+   "request": "portal.iris.lookup | portal.company.lookup", "source": "<source>",
+   "owner_text": "<the owner's exact instruction>",
+   "kind": "record", "key": "<exact row key>", "fields": ["start", "end", "report"],
+   "kind": "list", "limit": 10, "match": "<title text>", "from": "YYYY-MM-DD", "to": "YYYY-MM-DD",
+   "url": "<optional same-origin URL, e.g. the library's search result page>"}}}
+```
+
+(Use one `mode` block per source and one `kind` block per query.) Fields allowed per
+source: `iris` title/start/end/due/evaluation/budget/report; `board` and `library`
+title/date; `education` title/date/due/state/required_hours/done_hours. Use unique
+`owner_text` per query and never change a query's meaning in place. Do **not** put site
+data, personal identifiers or real fixtures in the fork.
+
+### Structure probe (root/vault only)
+
+`portal-read.ts --probe <url>` runs only as the vault UID (both request allowlists put a
+fixed group word first, so a lane cannot reach it). Under the same lock it opens its own
+tab and loads the URL with the same sign-in refusal. For a Nexacro page it then runs
+#607's masked dataset probe in a tab of its own. For an HTML page it prints per table
+only the row count, header row count, column count and, per column of the first data
+row, the header **length** and the value's **shape** (`empty|date|number|text`) and
+length. No cell value, header text, name, document ID or URL is printed.
+
+## Owner root line
+
+Run after the MIS v2 line. `root-vault-portal-reads-v3.py` requires v2's final installed
+state: it loads the staged v2 installer only if its sha256 is the pinned one and then
+uses v2's own pins for the installed `keep.ts`, `vault-edge.ts`, `mis-status.ts`,
+`mis-owner-read`, the card checker and the registered `portal.mis.status`. It refuses if
+the new requests or files already exist. It publishes `portal-read.ts` and
+`portal-owner-read`, then adds both requests to the config, keeping every existing
+request. No keeper drain or restart is needed: the keeper never loads these files. It
+then waits up to 3 minutes for the keeper's readiness permit and, for each source
+given, probes the page (saved root-only 0600 as `probe-<source>.json` in the stage) and
+writes that source's policy only after the owner picks the list and columns from the
+masked shapes, types his own owner-column value (not echoed) and the state labels, and
+confirms with `y`. A source whose probe fails is skipped and the others continue.
+
+```sh
+sudo bash -c 'set -e; c=<merged commit>; g="git -c safe.directory=* -C /home/oriclaw/.dori/src"; d=$(mktemp -d /root/portal-v3.XXXXXX); cd "$d"; for f in setups/vault-request/{root-vault-portal-reads-v3.py,root-vault-mis-status-v2.py,mis-request.json,portal-request.json,portal-owner-read} skills/dori-mode/setups/moodori-vpn-keep/portal-read.ts; do $g show "$c:$f" > "${f##*/}"; done; $g show "$c:setups/vault-request/portal-reads-v3.sha256" | sha256sum -c; echo "<installer sha256>  root-vault-portal-reads-v3.py" | sha256sum -c; /usr/bin/python3 -I ./root-vault-portal-reads-v3.py --install --iris "<IRIS list URL>" --board "<board list URL>" --library "<library list URL>" --education "<education status URL>"'
+```
+
+Any subset of `--iris`, `--board`, `--library`, `--education` may be given. Re-run the
+probes and policy writer alone, from the same stage (pins of the installed files are
+checked): replace `--install` with `--probe`. Query references are then added by root
+to `queries` as for MIS.
+
+Rollback: restore `before-portal-reads/requests.json` over the config, remove
+`portal-read.ts` and `portal-owner-read`, and delete `/etc/dori-vault/portal-sources.json`
+if the reads should stop entirely. MIS v2 is untouched by both install and rollback.

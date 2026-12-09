@@ -1,0 +1,165 @@
+"""Offline owner-message binding, scratch-root v3 publication and policy writer tests."""
+import datetime as dt
+import hashlib
+import json
+import os
+import runpy
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+HERE = Path(__file__).resolve().parent
+KEEP_SRC = HERE.parents[1] / "skills/dori-mode/setups/moodori-vpn-keep"
+OWNER = runpy.run_path(str(HERE / "portal-owner-read"))
+V3 = runpy.run_path(str(HERE / "root-vault-portal-reads-v3.py"))
+V2 = runpy.run_path(str(HERE / "root-vault-mis-status-v2.py"))
+TABLES = {"mode": "table", "tables": [{"rows": 4, "head": 1, "cols": 4, "columns": [
+    {"t": "number", "len": 1, "head": 2}, {"t": "text", "len": 20, "head": 5},
+    {"t": "text", "len": 6, "head": 6}, {"t": "date", "len": 10, "head": 4}]}]}
+
+
+class PortalReads(unittest.TestCase):
+    def test_message_binds_request_and_source_and_is_consumed_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            d = Path(temp)
+            ledger = d / "replay"
+            ledger.touch(mode=0o600)
+            ch, mid, ref, foreign = "1" * 18, "2" * 18, "a" * 32, "b" * 32
+            profile = d / "portal-sources.json"
+            profile.write_text(json.dumps({"guild": "g", "sources": {}, "queries": {
+                ref: {"request": "portal.company.lookup", "source": "board", "owner_text": "board titles this week"},
+                foreign: {"request": "portal.company.lookup", "source": "iris", "owner_text": "iris via company"}}}))
+            policy = SimpleNamespace(owner_id="own", channel_ids={ch}, replay_ledger=ledger, token_env=None)
+            msg = dict(id=mid, channel_id=ch, author={"id": "own"}, timestamp=dt.datetime.now(dt.timezone.utc).isoformat(),
+                       edited_timestamp=None, content="board titles this week")
+            api = runpy.run_path(str(HERE / "check-card-discord"))
+            mis = runpy.run_path(str(HERE / "mis-owner-read"))
+            client = Mock()
+            client.get.side_effect = lambda path: msg if "/messages/" in path else {"guild_id": "g"}
+            api.update(Policy=Mock(load=lambda _: policy), open_file=lambda *args: os.open(profile, os.O_RDONLY),
+                       Discord=lambda _: client, read_token=lambda _: None)
+            digest = hashlib.sha256(profile.read_bytes()).hexdigest()
+            run = lambda p: api if p.endswith("check-card-discord") else mis  # noqa: E731
+            with patch.object(runpy, "run_path", side_effect=run):
+                self.assertFalse(OWNER["main"](["portal.iris.lookup", ref, f"{ch}/{mid}", digest]))
+                msg["content"] = "iris via company"
+                self.assertFalse(OWNER["main"](["portal.company.lookup", foreign, f"{ch}/{mid}", digest]))
+                msg["content"] = "board titles this week"
+                self.assertFalse(OWNER["main"](["portal.company.lookup", ref, f"{ch}/{mid}", "0" * 64]))
+                self.assertEqual(ledger.read_bytes(), b"")
+                self.assertTrue(OWNER["main"](["portal.company.lookup", ref, f"{ch}/{mid}", digest]))
+                with self.assertRaises(api["Refused"]):
+                    OWNER["main"](["portal.company.lookup", ref, f"{ch}/{mid}", digest])
+            self.assertRegex(ledger.read_text(), "^" + mid + " [a-f0-9]{64}\n$")
+
+    def scratch(self, temp):
+        """A root as the v2 line leaves it, and a v3 stage."""
+        root, stage = Path(temp) / "root", Path(temp) / "stage"
+        stage.mkdir()
+        keep, lib, cfg = root / V2["KEEP"], root / V2["LIB"], root / V2["CFG"]
+        for d in (keep, lib, cfg.parent):
+            d.mkdir(parents=True)
+        for n, p in V2["paths"](root).items():
+            p.write_bytes(((HERE if n == "mis-owner-read" else KEEP_SRC) / n).read_bytes())
+        (lib / "check-card-discord").write_bytes((HERE / "check-card-discord").read_bytes())
+        existing = {"requests": {"old.read": {"kind": "read"}, **json.loads((HERE / "mis-request.json").read_bytes())}, "extra": 1}
+        cfg.write_text(json.dumps(existing))
+        for n in (*V3["FILES"], "portal-request.json", "mis-request.json", V3["V2_NAME"]):
+            (stage / n).write_bytes(((KEEP_SRC if n.endswith(".ts") else HERE) / n).read_bytes())
+        for f in [root, *root.rglob("*"), *stage.iterdir()]:
+            f.chmod(0o700 if f.is_dir() else 0o600)
+        return root, stage, cfg, existing
+
+    def test_scratch_install_requires_v2_state_and_keeps_every_request(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, stage, cfg, existing = self.scratch(temp)
+            uid = os.geteuid()
+            v2 = stage / V3["V2_NAME"]
+            blob = v2.read_bytes()
+            v2.write_bytes(blob + b"\n")
+            with self.assertRaises(ValueError):
+                V3["v2"](stage, uid)
+            v2.write_bytes(blob)
+            base = V3["v2"](stage, uid)
+            files = V3["paths"](root, base)
+
+            def refused_before_writes():
+                with self.assertRaises((OSError, ValueError, KeyError)):
+                    V3["apply"](root, stage, uid, base)
+                self.assertEqual(json.loads(cfg.read_text()), existing)
+                self.assertFalse((stage / "before-portal-reads").exists())
+                self.assertFalse(any(p.exists() for p in files.values()))
+
+            installed = base["paths"](root)["mis-status.ts"]
+            good = installed.read_bytes()
+            installed.write_bytes(good + b"// drift")
+            refused_before_writes()
+            installed.write_bytes(good)
+            for name in (*V3["FILES"], "portal-request.json", "mis-request.json"):
+                f = stage / name
+                b = f.read_bytes()
+                f.write_bytes(b + b" ")
+                refused_before_writes()
+                f.write_bytes(b)
+            without_mis = {**existing, "requests": {"old.read": {"kind": "read"}}}
+            cfg.write_text(json.dumps(without_mis))
+            with self.assertRaises(ValueError):
+                V3["apply"](root, stage, uid, base)
+            cfg.write_text(json.dumps(existing))
+            V3["apply"](root, stage, uid, base)
+            conf = json.loads(cfg.read_text())
+            self.assertEqual(conf["requests"].pop("portal.iris.lookup")["argv"][2], "iris")
+            self.assertEqual(conf["requests"].pop("portal.company.lookup")["argv"][2], "company")
+            self.assertEqual(conf, existing)
+            self.assertEqual(files["portal-owner-read"].stat().st_mode & 0o777, 0o755)
+            self.assertEqual(files["portal-read.ts"].stat().st_mode & 0o777, 0o644)
+            with self.assertRaises(ValueError):
+                V3["apply"](root, stage, uid, base)
+            V3["undo"](root, stage, base)
+            self.assertEqual(json.loads(cfg.read_text()), existing)
+            self.assertFalse(any(p.exists() for p in files.values()))
+            self.assertEqual(installed.read_bytes(), good)
+
+    def test_policy_is_written_only_after_y_from_masked_probe_choices(self):
+        base = V2
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "portal-sources.json"
+            target.write_text(json.dumps({"guild": "1" * 18, "sources": {"iris": {"kept": True}}, "queries": {"a" * 32: {"x": 1}}}))
+            shown = []
+
+            def run(probe, name, answers, owner="self-value"):
+                replies = iter(answers)
+                return V3["write_source"](probe, name, "https://example.invalid/board", target, lambda _: next(replies),
+                                          lambda _: owner, shown.append, os.getgid(), base)
+
+            before = target.read_bytes()
+            self.assertFalse(run(TABLES, "board", ["0", "", "1", "3", "", "", "n"]))
+            self.assertEqual(target.read_bytes(), before)
+            for bad in (["0", "", "9"], ["0", "", "1", ""], ["0", "", "x"], ["1"]):
+                with self.assertRaises((ValueError, StopIteration)):
+                    run(TABLES, "board", bad)
+            self.assertEqual(target.read_bytes(), before)
+            self.assertTrue(run(TABLES, "board", ["0", "", "1", "3", "0", "2", "y"]))
+            self.assertEqual(target.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(json.loads(target.read_text()), {"guild": "1" * 18, "queries": {"a" * 32: {"x": 1}}, "sources": {
+                "iris": {"kept": True},
+                "board": {"url": "https://example.invalid/board", "mode": "table", "table": 0, "skip": 1, "cols": 4,
+                          "columns": {"title": 1, "date": 3}, "key": 0, "owner": {"column": 2, "value": "self-value"}}}})
+            self.assertFalse(any("self-value" in line for line in shown))
+            nexacro = {"mode": "nexacro", "nexacro": {
+                "datasets": [{"path": ["mainframe", "form", "ds"], "rows": 2, "columns": [
+                    {"id": c, "type": "STRING", "size": 32, "first": {"t": "string", "len": 8}} for c in ("PJT", "PRD", "EVL")]}],
+                "grids": [], "totals": [{"path": ["mainframe", "form", "cnt"], "rows_of": [0]}]}}
+            answers = ["0", "0", "", "PRD", "PRD", "", "EVL", "", "", "PJT", "", "ongoing", "in_progress", "", "y"]
+            self.assertTrue(run(nexacro, "iris", answers))
+            iris = json.loads(target.read_text())["sources"]["iris"]
+            self.assertEqual(iris["columns"], {"start": "PRD", "end": "PRD", "evaluation": "EVL"})
+            self.assertEqual(iris["mapping"], {"ongoing": "in_progress"})
+            with self.assertRaises(ValueError):
+                run(nexacro, "iris", ["0", "0", "", "PRD", "PRD", "", "EVL", "", "", "", "", "ongoing", "approved"])
+
+
+if __name__ == "__main__":
+    unittest.main()
