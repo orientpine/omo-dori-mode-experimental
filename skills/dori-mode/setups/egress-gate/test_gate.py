@@ -1315,6 +1315,19 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def test_full_client_cutover_retains_reads_but_not_write_authority(self):
+        self.config["clients"] = [1005, 1001]
+        self.config["owner_proof"]["pick_clients"] = [1001]
+        for uid in (1001, 1005, 1006):
+            with self.subTest(uid=uid), patch.object(gate, "caller_uid", return_value=uid):
+                status, _ = await self.request("GET", "/gmail.googleapis.com/gmail/v1/users/me/messages",
+                                               raw=b"", proof=False)
+                self.assertEqual(status, 403 if uid == 1006 else 200)
+                status, body = await self.request(proof=False)
+                self.assertEqual((status, json.loads(body)["error"]),
+                                 (403, "client-uid-required" if uid == 1006 else "owner-message-required"))
+        self.assertFalse(self.writes())
+
     async def test_pick_client_can_only_wake_the_discord_pick_route(self):
         self.config["clients"] = []
         self.config["owner_proof"].update(intake_picks=True, pick_clients=[os.getuid()])
