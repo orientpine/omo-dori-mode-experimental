@@ -83,8 +83,16 @@ DISCORD_EPOCH_MS = 1420070400000
 # The owner's phone call handed over by the voice bot (owner 2026-12-04 09:06 KST, ledger call-owner-authority): its
 # post opens with the handoff head (never [시험], never 받아쓰기) and ends with the KAT call id line the bot adds.
 CALL_POST = re.compile(r"형 통화 지시(?: \(전화로 알림\))?: \S")
-CALL_MARK = re.compile(r"^\(형 번호 통화 ([A-Za-z0-9._:-]{1,128})\)$", re.M)
+CALL_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+CALL_MARK = re.compile(rf"^\(형 번호 통화 ({CALL_ID.pattern})\)$", re.M)
 KAT_API = "https://api.katcloud.kr"
+# A phone handoff the gate posts itself (design OKDORI-HANDOFF-AUTHORITY, lead hc:t7m 2026-12-09 "설계 A"): one line of
+# text between the head and the call line, the receipt binding its sha256 to the message and the KAT call.
+HANDOFF_POST = re.compile(rf"형 통화 지시(?P<mark> \(전화로 알림\))?: (?P<text>[^\n]+)\n\(형 번호 통화 (?P<call>{CALL_ID.pattern})\)")
+PHONE_HANDOFF = "dori-gate/phone-handoff"
+# The lead's own account (oriclaw, uid 1001 on ori0a83): never a handoff client, whatever the config says.
+LEAD_UIDS = (1001,)
+LEAD_USERS = ("oriclaw",)
 # Discord does not say on the card who tapped it, so the gate holds its own gateway session with the same bot token
 # (Discord sends every session of a bot the same events) and sees each INTERACTION_CREATE itself (review 1 of #370).
 GATEWAY_URL = "wss://gateway.discord.gg/?v=10&encoding=json"
@@ -1314,6 +1322,7 @@ class Gate:
         self.tap_receipts = {}  # interaction id -> the receipt its callback leaves once Discord took the fold
         self.ask_ready = False
         self.ask_busy, self.ask_tasks = set(), set()
+        self.handoff_lock = asyncio.Lock()
         self.receipt_waits = {}  # (channel, message) -> future set when a receipt for that card is written
         self.gateway_task = None
         for name in ("pending", "batches"):
@@ -1993,6 +2002,20 @@ class Gate:
 
     async def sign_receipt(self, data: bytes) -> bytes:
         """An Ed25519 signature of data with owner_proof.release_receipt_key (PEM, gate-only), by openssl."""
+        code, signature = await self.receipt_openssl(data, "-sign")
+        if code != 0 or len(signature) != 64:
+            raise Refused("release-receipt-unavailable", 503)
+        return signature
+
+    async def receipt_signed(self, data: bytes, signature: bytes) -> bool:
+        """Whether signature is the gate key's Ed25519 signature of data (a phone handoff's receipt row)."""
+        with tempfile.NamedTemporaryFile(prefix="signature-") as sigfile:
+            sigfile.write(signature)
+            sigfile.flush()
+            code, _ = await self.receipt_openssl(data, "-verify", "-sigfile", sigfile.name)
+        return code == 0
+
+    async def receipt_openssl(self, data: bytes, *action: str) -> tuple[int, bytes]:
         key = self.config["owner_proof"].get("release_receipt_key", "")
         if not key or not Path(key).is_file():
             raise Refused("release-receipt-unavailable", 503)
@@ -2002,7 +2025,7 @@ class Gate:
             source.flush()
             try:
                 process = await asyncio.create_subprocess_exec(
-                    self.config.get("openssl", "/usr/bin/openssl"), "pkeyutl", "-sign", "-rawin", "-inkey", key,
+                    self.config.get("openssl", "/usr/bin/openssl"), "pkeyutl", *action, "-rawin", "-inkey", key,
                     "-in", source.name, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.DEVNULL)
             except OSError:
@@ -2013,9 +2036,7 @@ class Gate:
                 process.kill()
                 await process.wait()
                 raise Refused("release-receipt-unavailable", 503) from None
-        if process.returncode != 0 or len(signature) != 64:
-            raise Refused("release-receipt-unavailable", 503)
-        return signature
+        return process.returncode, signature
 
     async def answer_worker(self, payload):
         async with asyncio.timeout(15):
@@ -2202,6 +2223,25 @@ class Gate:
             return None
         call = marks[0]
         posted = ((int(message) >> 22) + DISCORD_EPOCH_MS) / 1000
+        checked = await self.kat_call(settings, call)
+        if checked is None:
+            return None
+        found, earliest, latest = checked
+        try:
+            edited = data.get("edited_timestamp")
+            times = [posted] + ([dt.datetime.fromisoformat(str(edited).replace("Z", "+00:00")).timestamp()]
+                                if edited else [])
+        except ValueError:
+            return None
+        if not all(earliest <= moment <= latest for moment in times):
+            return None
+        return posted, dict(kat=call, direction="inbound" if found["isInbound"] else "outbound",
+                            call_at=str(found["createdAt"]))
+
+    async def kat_call(self, settings: dict, call: str) -> tuple[dict, float, float] | None:
+        """KAT's own record of that call id, asked by the gate with the key in settings["kat_file"]: a media stream call
+        (the bridge's) that connected, whose other party is OWNER_PHONE. Returns (record, earliest, latest), the window a
+        post of that call may carry (a minute before it began to its end plus grace_seconds), or None on any doubt."""
         try:
             kat = {}
             for line in Path(settings["kat_file"]).read_text().splitlines():
@@ -2230,15 +2270,155 @@ class Gate:
             # only the grace.
             length = (duration if type(duration) in (int, float) and duration > 0
                       else settings.get("call_seconds", 900) if found["callPhase"] != "ANSWERED" else 0)
-            edited = data.get("edited_timestamp")
-            times = [posted] + ([dt.datetime.fromisoformat(str(edited).replace("Z", "+00:00")).timestamp()]
-                                if edited else [])
-            if not all(start - 60 <= moment <= start + length + settings.get("grace_seconds", 120) for moment in times):
+            return found, start - 60, start + length + settings.get("grace_seconds", 120)
+        except (Refused, OSError, ValueError, KeyError, TypeError, AttributeError, TimeoutError):
+            return None
+
+    def handoff_settings(self) -> dict | None:
+        """owner_proof.phone_handoff when its switch `on` is true, else None (the feature is off)."""
+        settings = self.config["owner_proof"].get("phone_handoff")
+        return settings if isinstance(settings, dict) and settings.get("on") is True else None
+
+    def handoff_clients(self) -> list:
+        """owner_proof.handoff_clients, the UIDs that may ask for a gate-posted phone handoff (empty by default: off).
+
+        A handoff carries the owner's authority, so its client must be out of the lead's reach. The whole list is
+        dropped (GATE_HANDOFF_OFF overlap) when any entry is the lead's own account (LEAD_UIDS, LEAD_USERS), one in
+        owner_proof.lead_reachable_uids (the accounts the lead can sudo into), or a UID the gate already serves for
+        anything else (clients, admins, token_clients, ask_clients, receipt_clients, pick_clients). Any of these lists
+        that is present but not a list of integer UIDs (a scalar, a name, a nested value) turns it off as well
+        (GATE_HANDOFF_OFF invalid): a reach the gate cannot read must not let a client through."""
+        proof = self.config["owner_proof"]
+        wanted = proof.get("handoff_clients") or []
+        others = [proof.get("lead_reachable_uids"), self.config.get("clients"), self.config.get("admins"),
+                  self.config.get("token_clients"), proof.get("ask_clients"), proof.get("receipt_clients"),
+                  proof.get("pick_clients")]
+        if not all(isinstance(values, list) and all(type(uid) is int for uid in values)
+                   for values in [wanted] + [values for values in others if values is not None]):
+            print("GATE_HANDOFF_OFF invalid", file=sys.stderr, flush=True)
+            return []
+        reach = set(LEAD_UIDS)
+        for name in LEAD_USERS:
+            with contextlib.suppress(KeyError):
+                reach.add(pwd.getpwnam(name).pw_uid)
+        for values in others:
+            reach.update(values or [])
+        if reach & set(wanted):
+            print("GATE_HANDOFF_OFF overlap", file=sys.stderr, flush=True)
+            return []
+        return wanted
+
+    async def phone_handoff(self, raw) -> dict:
+        """POST /_gate/handoff {call_id, text, phone_mark}: the gate posts the owner's confirmed phone order itself.
+
+        The gate asks KAT for the call (the bridge's own flags prove nothing), posts `형 통화 지시: <text>` and the
+        call line with its own bot in owner_proof.phone_handoff.channel, never edits it, and keeps a signed receipt
+        (kind dori-gate/phone-handoff) binding the message, channel, call and the text's sha256. Returns {message_id}."""
+        settings = self.handoff_settings()
+        key = self.config["owner_proof"].get("release_receipt_key", "")
+        channel = str((settings or {}).get("channel", ""))
+        if settings is None or not key or not Path(key).is_file() or not re.fullmatch(r"[1-9][0-9]{0,19}", channel):
+            raise Refused("handoff-unavailable", 503)
+        try:
+            # 1500 characters of Korean escaped as \uXXXX by an ASCII JSON writer take 9000 bytes.
+            data = strict_json(raw) if len(raw) <= 16384 else None
+        except (ValueError, RecursionError):
+            data = None
+        if not isinstance(data, dict) or set(data) != {"call_id", "text", "phone_mark"}:
+            raise Refused("invalid-handoff", 400)
+        call, text, mark = data["call_id"], data["text"], data["phone_mark"]
+        if (not isinstance(call, str) or not CALL_ID.fullmatch(call) or not call.strip(".") or type(mark) is not bool
+                or not isinstance(text, str) or not 0 < len(text) <= 1500 or text != text.strip()
+                or not text.isprintable() or any(c in text for c in "<>@`\\") or URL.search(text)):
+            raise Refused("invalid-handoff", 400)
+        async with self.handoff_lock:
+            hours = self.config["owner_proof"].get("max_age_hours", 24)
+            if (sum(row.get("call") == call for row in self.records("handoff-receipts.jsonl", since=f"{hours}h"))
+                    >= settings.get("max_per_call", 10)):
+                raise Refused("handoff-call-cap", 429)
+            checked = await self.kat_call(settings, call)
+            if checked is None or not checked[1] <= time.time() <= checked[2]:
+                raise Refused("handoff-call-unverified")
+            found = checked[0]
+            authorization = "Bot " + Path(self.config["owner_proof"]["token_file"]).read_text().strip()
+            app = await self.gate_bot(authorization)
+            if not await self.channel_allowed(channel, authorization, dm=False):
+                raise Refused("handoff-unavailable", 503)
+            content = f"형 통화 지시{' (전화로 알림)' if mark else ''}: {text}\n(형 번호 통화 {call})"
+            status, _, response = await self.bot_call("POST", f"/channels/{channel}/messages", {
+                "content": content, "flags": 4, "allowed_mentions": {"parse": []}})
+            msg = json_object(response) if status == 200 else {}
+            if (not re.fullmatch(r"[1-9][0-9]{0,19}", str(msg.get("id", ""))) or msg.get("channel_id") != channel
+                    or (msg.get("author") or {}).get("id") != app or msg.get("webhook_id") or msg.get("content") != content):
+                raise Refused("handoff-not-confirmed", 502)
+            receipt = dict(v=1, kind=PHONE_HANDOFF, message=msg["id"], channel=channel, guild=str(self.config["owner_guild"]),
+                           app=app, call=call, direction="inbound" if found["isInbound"] else "outbound",
+                           call_at=str(found["createdAt"]), mark=mark,
+                           text_sha256=hashlib.sha256(text.encode()).hexdigest(), ts=utc())
+            signed = json.dumps(receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+            try:
+                signature = await self.sign_receipt(signed)
+            except Refused:
+                # The post stands without a receipt, so proof() never takes it.
+                print("GATE_HANDOFF unsigned " + msg["id"], file=sys.stderr, flush=True)
+                raise Refused("handoff-unavailable", 503) from None
+            self.append("handoff-receipts.jsonl", dict(ts=receipt["ts"], message=msg["id"], channel=channel, call=call,
+                                                       receipt=signed.decode(),
+                                                       signature=base64.b64encode(signature).decode()))
+            print("GATE_HANDOFF posted " + msg["id"], file=sys.stderr, flush=True)
+            return {"message_id": msg["id"]}
+
+    def handoff_row(self, channel: str, message: str) -> dict | None:
+        hours = self.config["owner_proof"].get("max_age_hours", 24)
+        rows = [row for row in self.records("handoff-receipts.jsonl", since=f"{hours}h")
+                if row.get("message") == message and row.get("channel") == channel]
+        return rows[0] if len(rows) == 1 else None
+
+    async def handoff_receipt(self, query) -> dict:
+        """GET /_gate/handoff-receipt?message=<id>: the signed receipt of a gate-posted phone handoff."""
+        message = query[0][1] if len(query) == 1 and query[0][0] == "message" else ""
+        settings = self.handoff_settings()
+        if not re.fullmatch(r"[1-9][0-9]{0,19}", message):
+            raise Refused("invalid-receipt-query", 400)
+        row = self.handoff_row(str((settings or {}).get("channel", "")), message) if settings else None
+        if row is None:
+            raise Refused("receipt-unknown", 404)
+        return dict(receipt=row["receipt"], signature=row["signature"])
+
+    async def owner_gate_handoff(self, data: dict, reference: tuple[str, str], authorization: str
+                                 ) -> tuple[float, dict] | None:
+        """With owner_proof.phone_handoff on, the only phone-call basis: the gate bot's own unedited handoff post in the
+        handoff channel, whose text hash, call and mark match a receipt the gate signed when it posted it. No other
+        bot's post counts (ZzangDori's included), whatever its text. Returns (post time, {kat, direction, call_at})."""
+        settings = self.handoff_settings()
+        channel, message = reference
+        author = data.get("author")
+        text = data.get("content")
+        if (settings is None or channel != str(settings.get("channel")) or str(data.get("id")) != message
+                or str(data.get("channel_id")) != channel or data.get("webhook_id") or data.get("edited_timestamp")
+                or not isinstance(author, dict) or author.get("bot") is not True or not isinstance(text, str)):
+            return None
+        shaped = HANDOFF_POST.fullmatch(text)
+        if not shaped:
+            return None
+        try:
+            if str(author.get("id")) != await self.gate_bot(authorization):
+                return None
+            row = self.handoff_row(channel, message)
+            if row is None or not await self.receipt_signed(row["receipt"].encode(),
+                                                           base64.b64decode(row["signature"], validate=True)):
+                return None
+            receipt = strict_json(row["receipt"].encode())
+            if (receipt.get("kind") != PHONE_HANDOFF or type(receipt.get("v")) is not int or receipt.get("v") != 1
+                    or receipt.get("message") != message or receipt.get("channel") != channel
+                    or receipt.get("guild") != str(self.config["owner_guild"]) or receipt.get("app") != str(author["id"])
+                    or receipt.get("call") != shaped["call"] or receipt.get("mark") is not bool(shaped["mark"])
+                    or receipt.get("text_sha256") != hashlib.sha256(shaped["text"].encode()).hexdigest()):
                 return None
         except (Refused, OSError, ValueError, KeyError, TypeError, AttributeError, TimeoutError):
             return None
-        return posted, dict(kat=call, direction="inbound" if found["isInbound"] else "outbound",
-                            call_at=str(found["createdAt"]))
+        posted = ((int(message) >> 22) + DISCORD_EPOCH_MS) / 1000
+        return posted, dict(kat=receipt["call"], direction=receipt["direction"], call_at=receipt["call_at"])
 
     @staticmethod
     def buttons(components) -> list[str]:
@@ -2318,7 +2498,9 @@ class Gate:
                                                   dt.timezone.utc).isoformat()
             elif (kakao := await self.owner_kakao_relay(data, (channel, message))) is not None:
                 stamp = dt.datetime.fromtimestamp(kakao[0], dt.timezone.utc).isoformat()
-            elif (call := await self.owner_phone_call(data, (channel, message))) is not None:
+            elif (call := await (self.owner_gate_handoff(data, (channel, message), authorization)
+                                 if self.handoff_settings() is not None
+                                 else self.owner_phone_call(data, (channel, message)))) is not None:
                 stamp = dt.datetime.fromtimestamp(call[0], dt.timezone.utc).isoformat()
             else:
                 raise Refused("owner-message-required")
@@ -4454,6 +4636,20 @@ class Gate:
                     raise Refused("not-found", 404)
                 await reply(writer, 200, json_bytes(await self.ask_card(body)))
                 return
+            if port == "discord" and path == "/_gate/handoff":
+                if uid not in self.handoff_clients():
+                    raise Refused("handoff-client-required")
+                if method != "POST" or query:
+                    raise Refused("not-found", 404)
+                await reply(writer, 200, json_bytes(await self.phone_handoff(body)))
+                return
+            if port == "discord" and path == "/_gate/handoff-receipt":
+                if uid not in self.config["owner_proof"].get("receipt_clients", []):
+                    raise Refused("receipt-client-required")
+                if method != "GET":
+                    raise Refused("not-found", 404)
+                await reply(writer, 200, json_bytes(await self.handoff_receipt(query)))
+                return
             if port == "discord" and path == "/_gate/ask-receipt":
                 if uid not in self.config["owner_proof"].get("receipt_clients", []):
                     raise Refused("receipt-client-required")
@@ -4588,6 +4784,8 @@ class Gate:
         web = f" web={self.servers['web'].sockets[0].getsockname()[1]}" if "web" in self.servers else ""
         print("GATE_READY ports=" + ports + web + (" mode=forward" if self.forwarding() else ""),
               file=sys.stderr, flush=True)
+        if self.config.get("owner_proof", {}).get("handoff_clients"):
+            self.handoff_clients()  # logs GATE_HANDOFF_OFF at start when the list overlaps the lead's reach
         # A forwarding gate parks nothing: every card is the node gate's.
         if self.config.get("approval") and not self.forwarding():
             self.approval_task = asyncio.create_task(self.approval_loop())
