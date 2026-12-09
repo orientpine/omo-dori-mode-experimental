@@ -28,6 +28,7 @@ export type KakaoOptions = {
   readonly pollMs: number;
   readonly sweepMs: number;
   readonly discoverMs: number;
+  readonly newRoomBacklogS: number;
   readonly authFails: number;
 };
 // cursors: newest log id taken into the inbox; marked: newest log id a mark-read succeeded for. They differ while a
@@ -90,6 +91,7 @@ export const kakaoOptions = (env: Record<string, string | undefined>): KakaoOpti
     pollMs: positive(env["DORI_KAKAO_POLL_MS"], 8000),
     sweepMs: positive(env["DORI_KAKAO_SWEEP_MS"], 300_000),
     discoverMs: positive(env["DORI_KAKAO_DISCOVER_MS"], 20_000),
+    newRoomBacklogS: positive(env["DORI_KAKAO_NEW_ROOM_BACKLOG_S"], 600),
     authFails: positive(env["DORI_KAKAO_AUTH_FAILS"], 3),
   };
 };
@@ -412,15 +414,16 @@ export async function kakaoTick(o: KakaoOptions, s: KakaoState, runner: Runner, 
     }
     if (msgs.length === 0) continue;
     const sorted = [...msgs].sort((a, b) => (BigInt(a.log_id) < BigInt(b.log_id) ? -1 : 1));
-    const newest = sorted[sorted.length - 1]?.log_id ?? "";
     if (!s.cursors[id]) {
-      // A room seen for the first time starts at its newest message; its backlog is neither taken in nor marked read.
-      s.cursors[id] = newest;
-      s.marked[id] = newest;
+      // A room seen for the first time starts just before its messages of the last newRoomBacklogS seconds, so the message
+      // that opened the room is taken in (owner 1580234667683094592, 2026-12-09); older backlog is neither taken in nor marked read.
+      const cut = now() / 1000 - o.newRoomBacklogS;
+      const start = sorted.filter((m) => m.sent_at < cut).at(-1)?.log_id ?? (BigInt(sorted[0]!.log_id) - 1n).toString();
+      s.cursors[id] = start;
+      s.marked[id] = start;
       save(o.cursors, s.cursors);
       save(o.marked, s.marked);
-      log(`KAKAO_CURSOR_INIT ${name} ${newest}`);
-      continue;
+      log(`KAKAO_CURSOR_INIT ${name} ${start} recent ${sorted.filter((m) => m.sent_at >= cut).length}`);
     }
     for (const m of sorted) {
       if (BigInt(m.log_id) <= BigInt(s.cursors[id] ?? "0")) continue;

@@ -15,7 +15,7 @@ const scratch = () => {
   dirs.push(dir);
   return dir;
 };
-const msg = (log_id: string, author_id: number, message: string) => ({ log_id, author_id, author_name: `u${author_id}`, message, sent_at: 0 });
+const msg = (log_id: string, author_id: number, message: string) => ({ log_id, author_id, author_name: `u${author_id}`, message, sent_at: -86_400 });
 type Msg = ReturnType<typeof msg>;
 
 const setup = (files: { rooms?: object; cursors?: object; marked?: object }, env: Record<string, string> = {}) => {
@@ -142,7 +142,7 @@ test("Kakao watcher environment sets ids, mention, paths and intervals; nothing 
     inbox: "/i",
     pollMs: 5,
     sweepMs: 6,
-    discoverMs: 7, authFails: 3,
+    discoverMs: 7, newRoomBacklogS: 600, authFails: 3,
   });
   const off = kakaoOptions({ DORI_STATE_DIR: "/st", DORI_DISCORD_INBOX: "/d/inbox.jsonl" });
   expect([off.self, off.cli, off.rooms, off.inbox, off.pollMs, off.sweepMs, off.discoverMs]).toEqual(["", "agent-messenger", "/st/kakao-rooms.json", "/d/inbox.jsonl", 8000, 300000, 20000]);
@@ -393,9 +393,19 @@ test("a room seen for the first time starts at its newest message, unmarked back
   const o = setup({ rooms: { R: { id: "100" } } });
   const k = fakeKakao({ "100": [msg("4", 2, "backlog")], "200": [msg("8", 2, "x")] }, [{ chat_id: "200", display_name: "New room" }]);
   const w = ticker(o, k.runner);
-  await w.at(0);
+  await w.at(3_600_000);
   expect([k.marks(), inbox(o), json(o.cursors), json(o.marked), json(o.rooms)]).toEqual([[], [], { "100": "4", "200": "8" }, { "100": "4", "200": "8" }, { R: { id: "100" }, "New room": { id: "200" } }]);
-  expect(w.lines).toEqual(["KAKAO_NEW_ROOM New room 200", "KAKAO_CURSOR_INIT R 4", "KAKAO_CURSOR_INIT New room 8"]);
+  expect(w.lines).toEqual(["KAKAO_NEW_ROOM New room 200", "KAKAO_CURSOR_INIT R 4 recent 0", "KAKAO_CURSOR_INIT New room 8 recent 0"]);
+});
+
+test("a room seen for the first time takes in its messages of the last 10 minutes, not older backlog", async () => {
+  const o = setup({ rooms: { R: { id: "100" } } });
+  const k = fakeKakao({ "100": [msg("4", 2, "backlog"), { ...msg("5", 2, "hello"), sent_at: 3_500 }] }, []);
+  const w = ticker(o, k.runner);
+  await w.at(3_600_000);
+  expect([inbox(o).map((r) => r.id), json(o.cursors)]).toEqual([["5"], { "100": "5" }]);
+  expect(w.lines).toContain("KAKAO_CURSOR_INIT R 4 recent 1");
+  expect(w.lines.some((l) => l.startsWith("KAKAO_MSG R 5 "))).toBe(true);
 });
 
 test("a room only the sync state knows is added once, by its unsigned id, when chat list comes back empty; a broken sync state is logged and polling goes on", async () => {
