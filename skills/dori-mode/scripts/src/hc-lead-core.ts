@@ -47,7 +47,8 @@ if (import.meta.main) {
       const raw: unknown = JSON.parse(ls.out);
       if (!raw || typeof raw !== "object" || !("terminals" in raw) || !Array.isArray(raw.terminals)) throw new Error("dori: invalid hc terminal list");
       const live = new Set(raw.terminals.flatMap((t: unknown) => t && typeof t === "object" && "address" in t && typeof t.address === "string" && "state" in t && t.state === "live" ? [t.address] : []));
-      const lanes = scanned.lanes.flatMap((lane) => {
+      // by key: the registry lists lanes in directory order, which differs between filesystems (ext4 on GitHub's runner)
+      const lanes = [...scanned.lanes].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).flatMap((lane) => {
         const terminal = lane.pane?.startsWith("hc:") ? lane.pane.slice(3) : "";
         return statusOf(lane) !== "closed" && HC_ADDRESS.test(terminal) && live.has(terminal) ? [{ key: lane.key, terminal, core: core || "default" }] : [];
       });

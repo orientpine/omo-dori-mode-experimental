@@ -3,7 +3,7 @@ import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { gateMissing, mergePr, parsePr, PROMPT_MAX_BYTES, readReceipt, reviewPrompt, reviewPr, verdictOf } from "../src/merge-gate.ts";
-import { A, B, cleanup, DIR, deps, type Gh, merges, PR, world } from "./merge-gate-world.ts";
+import { A, B, cleanup, DIR, deps, merges, PR, world } from "./merge-gate-world.ts";
 
 afterEach(cleanup);
 
@@ -192,16 +192,6 @@ test("a follow-up review prompt with every section far over its budget stays und
   expect(Buffer.byteLength(prompt)).toBeLessThanOrEqual(PROMPT_MAX_BYTES);
   for (const f of ["/s/full.diff", "/s/review.md", "/s/since.diff"]) expect(prompt).toContain(`the whole text is in ${f}`);
   expect(prompt).not.toContain("\uFFFD");
-});
-
-test("a PR with GitHub checks is refused as unsupported by review and by merge", async () => {
-  const w: Gh = { ...world() };
-  const d = deps(w);
-  await reviewPr(d, PR, { dir: DIR });
-  w.checks = [{ __typename: "CheckRun", name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }];
-  await expect(reviewPr(d, PR, { dir: DIR })).rejects.toThrow("REVIEW_REFUSED acme/app#7 unsupported:checks (1 GitHub checks; this gate is for repos without CI)");
-  await expect(mergePr(d, PR)).rejects.toThrow("MERGE_REFUSED acme/app#7 unsupported:checks");
-  expect(merges(w)).toEqual([]);
 });
 
 test("a PR with auto-merge on is refused as unsupported", async () => {

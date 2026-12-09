@@ -41,6 +41,13 @@ test("a heavy command over its MemoryMax is killed alone in its own scope and th
   expect(ownCgroup()).toBe(before);
 });
 
+test("a scoped command gets its words as written: systemd-run expands no $VAR or $$ in them", async () => {
+  // 2026-12-09: systemd 259 (GitHub's ubuntu runner) expanded them in a scope's argv, so `echo pid=$$` printed pid=$
+  const out = join(state.dir, "words");
+  expect(await spawnScoped({ label: "words", cmd: ["sh", "-c", `printf '%s' "$1" > ${out}`, "sh", "$HOME $$"], free: 10 }, { stdin: "ignore", stdout: "ignore", stderr: "inherit" })).toBe(0);
+  expect(readFileSync(out, "utf8")).toBe("$HOME $$");
+});
+
 test("two jobs with one label in one process each get their own scope, while the first still runs", async () => {
   // 2026-11-02: the scope was named <label>-<pid>, so a second job of one label in one process (a job sent back from a
   // helper, two jobs of a queue host's test) met the first one's scope still loaded and systemd-run refused it (exit 1)
