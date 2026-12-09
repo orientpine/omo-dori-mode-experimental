@@ -16,10 +16,12 @@ It works only where agy is installed and logged in on this account. Elsewhere `d
 
 ```bash
 f=$(mktemp); printf '%s' "<the whole task, self-contained>" > "$f"
-dori-agy -f "$f" --data public [--model gemini-4-neon-high] [--timeout 1200]; echo "exit=$?"
+dori-agy -f "$f" --data public --task polish|review|summarize|translate|research [--timeout 1200]; echo "exit=$?"
 ```
 
-- The answer is on stdout; one status line (`DORI_AGY_OK conversation=... seconds=... tokens=...`) is on stderr.
+- The answer is on stdout; one status line (`DORI_AGY_OK conversation=... seconds=... tokens=... model=...`) is on stderr.
+- `--task` picks the model for the job (table: setups/agy/README.md, "Models by job"), and the second choice when the
+  first one's quota is used up. Give it on every call; `--model <slug>` only to override the table.
 - `--data` is required and states whose material the prompt carries:
   - `public`: public documents, our own code, diffs, reports and test text.
   - `personal`: the owner's, his family's, or another person's personal material.

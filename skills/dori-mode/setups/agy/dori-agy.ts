@@ -48,16 +48,30 @@ const fail = (code: number, line: string): never => {
   process.exit(code);
 };
 
-const USAGE = "usage: dori-agy -f <prompt file> --data public|personal|company [--conversation <id>] [--model <slug>] [--timeout <s>] [--raw]";
+// --task picks the model for a kind of job from this table (README.md beside this file, "Models by job"; compared on
+// 2026-12-09, lane agy-model-routing): the first choice, or the second when the first one's quota group is stopped and
+// agy usage still shows it used up. The second is from the other quota group, so a used-up Gemini quota does not stop
+// the job. --model always wins; with neither, agy uses its saved model as before
+const TASKS = {
+  polish: ["gemini-4-neon-high", "claude-sonnet-5-5-high"],
+  review: ["gemini-4-neon-high", "claude-sonnet-5-5-high"],
+  summarize: ["gemini-4-neon-high", "claude-sonnet-5-5-high"],
+  translate: ["gemini-4-neon-high", "claude-sonnet-5-5-high"],
+  research: ["gemini-4-neon-high", "claude-sonnet-5-5-high"],
+} as const satisfies Record<string, readonly [string, string]>;
+type Task = keyof typeof TASKS;
+
+const USAGE = `usage: dori-agy -f <prompt file> --data public|personal|company [--task ${Object.keys(TASKS).join("|")}] [--model <slug>] [--conversation <id>] [--timeout <s>] [--raw]`;
 const opts = (() => {
   try {
-    return parseArgs({ options: { file: { type: "string", short: "f" }, data: { type: "string" }, conversation: { type: "string" }, model: { type: "string" }, timeout: { type: "string" }, raw: { type: "boolean" } }, strict: true }).values;
+    return parseArgs({ options: { file: { type: "string", short: "f" }, data: { type: "string" }, task: { type: "string" }, conversation: { type: "string" }, model: { type: "string" }, timeout: { type: "string" }, raw: { type: "boolean" } }, strict: true }).values;
   } catch (e) {
     return fail(EXIT.usage, `DORI_AGY_USAGE ${(e as Error).message}\n${USAGE}`);
   }
 })();
 if (!opts.file) fail(EXIT.usage, `DORI_AGY_USAGE -f <prompt file> is required\n${USAGE}`);
 if (!DATA.includes(opts.data as (typeof DATA)[number])) fail(EXIT.usage, `DORI_AGY_USAGE --data must be one of ${DATA.join("|")}: public = public documents, our own code and test text; personal = the owner's, his wife's or anyone else's personal material; company = company material\n${USAGE}`);
+if (opts.task !== undefined && !Object.hasOwn(TASKS, opts.task)) fail(EXIT.usage, `DORI_AGY_USAGE --task must be one of ${Object.keys(TASKS).join("|")}\n${USAGE}`);
 const BIN = findAgy() ?? fail(EXIT.missing, `DORI_AGY_NOT_INSTALLED no agy here (${env["DORI_AGY_BIN"] ? `DORI_AGY_BIN=${env["DORI_AGY_BIN"]} does not exist` : "not in ~/.local/bin nor on PATH"}): nothing was sent. To connect Antigravity, install it (curl -fsSL https://antigravity.google/cli | bash), log in once with AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy, as skills/dori-mode/setups/agy/README.md says; otherwise go on without agy`);
 mkdirSync(STATE, { recursive: true, mode: 0o700 });
 mkdirSync(ACCOUNT, { recursive: true, mode: 0o700 });
@@ -160,9 +174,12 @@ if (rules.length) fail(EXIT.context, `DORI_AGY_CONTEXT ${rules.join(" ")}: agy w
 // --model, since agy then uses its saved model preference. A group whose quota is back leaves the stop; the others stay
 const GROUPS = ["Gemini Models", "Claude and GPT models"];
 const groupsOf = (model: string | undefined): string[] => (model ? [/claude|gpt/i.test(model) ? GROUPS[1]! : GROUPS[0]!] : GROUPS);
-const stopped = existsSync(QUOTA_STOP) ? (/^groups=(.*)$/m.exec(readFileSync(QUOTA_STOP, "utf8"))?.[1]?.split("|").filter(Boolean) ?? GROUPS) : [];
-const asked = groupsOf(opts.model).filter((g) => stopped.includes(g));
-if (asked.length) {
+const readStopped = (): string[] => (existsSync(QUOTA_STOP) ? (/^groups=(.*)$/m.exec(readFileSync(QUOTA_STOP, "utf8"))?.[1]?.split("|").filter(Boolean) ?? GROUPS) : []);
+// the reason a call to this model may not go out, or undefined when it may (lifting the stops of groups whose quota is back)
+const quotaBlock = (model: string | undefined): string | undefined => {
+  const stopped = readStopped();
+  const asked = groupsOf(model).filter((g) => stopped.includes(g));
+  if (!asked.length) return undefined;
   const group = asked.join(" / ");
   const u = Bun.spawnSync([BIN, "usage", "--json"], { cwd, env: childEnv, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
   let rows: string[][] = [];
@@ -178,15 +195,25 @@ if (asked.length) {
   const unread = !answered || asked.some((g) => !rows.some((r) => r[0] === g)) || rows.some((r) => !Number.isFinite(left(r)));
   if (unread || empty.length) {
     const reset = empty.map((r) => r[3]).sort().at(-1) ?? "unknown";
-    fail(EXIT.quota, `DORI_AGY_QUOTA stopped since a quota answer (${readFileSync(QUOTA_STOP, "utf8").split("\n")[0]?.trim()}); ${group} quota ${empty.length ? `is used up until ${reset}` : "could not be read"}; nothing was sent, do not retry`);
+    return `DORI_AGY_QUOTA stopped since a quota answer (${readFileSync(QUOTA_STOP, "utf8").split("\n")[0]?.trim()}); ${group} quota ${empty.length ? `is used up until ${reset}` : "could not be read"}; nothing was sent, do not retry`;
   }
   const still = stopped.filter((g) => !asked.includes(g));
   if (still.length) writeFileSync(QUOTA_STOP, `${readFileSync(QUOTA_STOP, "utf8").split("\n")[0]}\ngroups=${still.join("|")}\n`, { mode: 0o600 });
   else rmSync(QUOTA_STOP);
-}
+  return undefined;
+};
+const candidates: readonly (string | undefined)[] = opts.model ? [opts.model] : opts.task ? TASKS[opts.task as Task] : [undefined];
+// the first candidate whose quota is not stopped; when every one is, the refusal names each of them
+const blocks: string[] = [];
+const model = candidates.find((c) => {
+  const block = quotaBlock(c);
+  if (block) blocks.push(block);
+  return !block;
+});
+if (blocks.length === candidates.length) fail(EXIT.quota, blocks.join("\n"));
 
 const argv = [BIN, "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan", "--sandbox",
-  ...(opts.conversation ? ["--conversation", opts.conversation] : []), ...(opts.model ? ["--model", opts.model] : [])];
+  ...(opts.conversation ? ["--conversation", opts.conversation] : []), ...(model ? ["--model", model] : [])];
 const started = Date.now();
 // setsid makes agy the leader of its own process group, so a timeout kills everything it started
 // agy also gets the account lock (fd 9, which the wrapper took): a supervisor killed outright leaves the lock with agy
@@ -228,7 +255,7 @@ const status = timedOut ? "TIMEOUT" : result?.status ?? "NO_RESULT";
 const banned = !timedOut && status !== "SUCCESS" && BANNED.test(`${result?.error ?? ""}\n${err}`);
 const quota = !timedOut && !banned && status !== "SUCCESS" && QUOTA.test(`${result?.error ?? ""}\n${err}`);
 // metadata only: never the prompt, the answer, or agy's error text (it may quote the prompt)
-const record = { at: new Date().toISOString(), day, conversation_id: result?.conversation_id ?? "", status, banned, quota, agy_exit: code, seconds, data: opts.data,
+const record = { at: new Date().toISOString(), day, conversation_id: result?.conversation_id ?? "", status, banned, quota, agy_exit: code, seconds, data: opts.data, task: opts.task ?? null, model: model ?? null,
   prompt_bytes: Buffer.byteLength(prompt), raw: !!opts.raw, response_bytes: Buffer.byteLength(result?.response ?? ""), total_tokens: result?.usage?.total_tokens ?? null };
 // the stops first, then the login, then the record: a full disk or a failed rename never loses a stop or the answer
 const written = (path: string, text: string): string => {
@@ -239,14 +266,14 @@ const written = (path: string, text: string): string => {
     return ` (the stop could not be written at ${path}: ${(e as NodeJS.ErrnoException).code ?? "error"}; stop using agy until a person checks)`;
   }
 };
-const stopNote = banned ? written(HALTED, `${record.at} status=${status} agy_exit=${code}\n`) : quota ? written(QUOTA_STOP, `${record.at} status=${status} agy_exit=${code}\ngroups=${[...new Set([...stopped, ...groupsOf(opts.model)])].join("|")}\n`) : "";
+const stopNote = banned ? written(HALTED, `${record.at} status=${status} agy_exit=${code}\n`) : quota ? written(QUOTA_STOP, `${record.at} status=${status} agy_exit=${code}\ngroups=${[...new Set([...readStopped(), ...groupsOf(model)])].join("|")}\n`) : "";
 linkToken();
 try {
   appendFileSync(join(STATE, "calls.jsonl"), JSON.stringify(record) + "\n", { mode: 0o600 });
 } catch (e) {
   console.error(`DORI_AGY_RECORD_FAILED ${join(STATE, "calls.jsonl")}: ${(e as NodeJS.ErrnoException).code ?? "error"}`);
 }
-const tail = `conversation=${record.conversation_id || "-"} seconds=${seconds} tokens=${record.total_tokens ?? "-"}`;
+const tail = `conversation=${record.conversation_id || "-"} seconds=${seconds} tokens=${record.total_tokens ?? "-"} model=${model ?? "default"}`;
 
 if (timedOut) fail(EXIT.timeout, `DORI_AGY_TIMEOUT killed after ${timeoutS}s; ${tail}`);
 if (banned) fail(EXIT.halted, `DORI_AGY_HALTED agy answered with a suspension-style refusal; every later call is refused until a person removes ${HALTED}${stopNote}; ${tail}`);
