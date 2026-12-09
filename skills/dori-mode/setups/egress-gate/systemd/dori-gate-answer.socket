@@ -1,7 +1,7 @@
 [Unit]
 Description=Private gate-to-intake answer handoff
 [Socket]
-ListenStream=/run/dori-gate-answer.sock
+ListenStream=@ASK_SOCKET@
 Accept=yes
 SocketUser=dori-gate
 SocketMode=0600

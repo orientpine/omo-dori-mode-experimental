@@ -203,14 +203,20 @@ option text come from Discord's *unedited* original card snapshot; a modal, edit
 no new basis. A first decision is fsynced before returning; dispatch replay cannot replace it. Receipt freshness
 is independent of the callback deadline. The historical wake route is retired; `pick_clients` grants no access.
 
-For **gate-owned basis cards**, set `owner_proof.ask_clients` to `[1001]` and install the private answer socket/service.
+For **gate-owned basis cards**, set `owner_proof.ask_clients` to the caller UIDs, `ask_app_id` to the gate-only
+application ID, `ask_channels` to its allowed channel IDs and `ask_socket` to the absolute private socket path.
+Render the two system unit templates before installation: `@ASK_SOCKET@` must equal `ask_socket`;
+`@INTAKE_USER@`, `@INTAKE_HOME@`, `@BUN_DIR@`, `@TOOLS_DIR@`, `@DORI_HOME@`, `@DORI_UPSTREAM_CLI@` and
+`@DORI_TOOLS_STATE@` must name the intake account and its own install. Use `config.example.json` as a starting point.
 POST JSON to the Discord loopback listener `/_gate/ask` with exactly `channel_id`, `qid` (`Q` plus 1–9 digits),
-`text` (1–300 plain characters) and `options` (1–5 plain strings, 100 characters each). The only permitted channels
-are `1579785562330632303` and `1555211347338199112`. Use a fresh QID, distinct from all intake cards. Five asks/minute;
+`text` (1–300 plain characters) and `options` (1–5 plain strings, 100 characters each). Use a fresh QID:
+the gate checks its ask files, all retained receipts and the intake worker's fork-answer store before posting. Five asks/minute;
 no client token or Discord body accepted. Response: `{"message_id":"…"}`. Cite that message, not the question number.
-The gate-only bot `1561048071851213013` posts the card, handles its authenticated numbered click and records only a
-successful owner fold. A non-owner gets a private refusal. The local socket worker runs as oriclaw, uses intake's
-`saveCard` and `handoffFromEnv`, and cannot issue proof. A failed or uncertain handoff is not automatically resent;
+The configured gate-only bot posts the card, handles its authenticated numbered click and records only a
+confirmed owner fold. A lost callback response leaves an `uncertain` entry in `ask-<qid>.json` and a
+`GATE_ASK callback-uncertain <qid>` log line, not proof. Check the actual card before manual recovery.
+A non-owner gets a private refusal. The socket worker runs as the intake UID, exclusively creates its fork-answer
+file and invokes intake's `handoffFromEnv`; it cannot issue proof. A failed handoff is not automatically resent;
 inspect the private answered card/receipt and the lead queue before manual recovery. Ordinary intake cards stay direct.
 
 When the message is cited, the gate still checks the card author, guild and posting age with its own credential.
