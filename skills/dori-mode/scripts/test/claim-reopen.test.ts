@@ -115,6 +115,18 @@ test("a closed lane's pane number that another session runs in now takes the tex
   expect((await typeIntoPane(at(T0), PANE, "[LEAD] hi")).status).toBe("SUBMITTED");
 });
 
+test("dori type text with a backtick or $( is NOT_SUBMITTED UNSAFE_TEXT: one watch-log line each, nothing typed; plain text still goes", async () => {
+  for (const [i, text] of ["[LEAD] run `rm -rf`", "[LEAD] run $(rm -rf)"].entries()) {
+    const r = await typeIntoPane(at(T0), PANE, text);
+    expect(r).toMatchObject({ status: "NOT_SUBMITTED", pane: PANE, reason: "UNSAFE_TEXT the text contains a backtick or $(; nothing was typed; rewrite it without them" });
+    const lines = (await watchLog()).trim().split("\n");
+    expect(lines).toHaveLength(i + 1);
+    expect(lines.at(-1)).toContain(`submit NOT_SUBMITTED ${PANE} UNSAFE_TEXT`);
+  }
+  expect(typed()).toEqual([]);
+  expect((await typeIntoPane(at(T0), PANE, "[LEAD] plain text")).status).toBe("SUBMITTED");
+});
+
 test("dori type into a pane whose tmux session is gone is PANE_GONE, and a dead pane PANE_DEAD; nothing is typed", async () => {
   const base = at(T0).run;
   const gone: Runner = async (argv, opts) => (argv[0] === "tmux" && argv[1] === "has-session" ? { code: 1, out: "", err: "can't find session" } : base(argv, opts));

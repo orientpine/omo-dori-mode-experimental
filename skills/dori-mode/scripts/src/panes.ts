@@ -23,8 +23,6 @@ export type Pane = {
   readonly cwd?: string;
 };
 
-export class UnsafeTextError extends Error {}
-
 // The sessions of the configured runtime and of the stored ones (as sessions.ts listSessions, upstream #154) as the pane rows the sweeps read; an aoe
 // Dori lists its tmux sessions.
 export const listPanes = async (run: Runner, config: Pick<DoriConfig, "backend" | "runtime"> & { readonly workspaces?: readonly string[] }): Promise<Pane[]> => {
@@ -231,7 +229,11 @@ export const typeLine = async (run: Runner, clock: Clock, config: DoriConfig, pa
 // handover froze reads nothing, so the text goes to the session that replaced it (pane: where it went; FORWARDED in the
 // watch log).
 export const submitToPane = async (run: Runner, clock: Clock, config: DoriConfig, pane: string, text: string): Promise<Submitted & { readonly pane: string }> => {
-  if (/`|\$\(/.test(text)) throw new UnsafeTextError("refusing to send text containing a backtick or $(");
+  if (/`|\$\(/.test(text)) {
+    const reason = "UNSAFE_TEXT the text contains a backtick or $(; nothing was typed; rewrite it without them";
+    watchLog(config.watchLog, clock, { source: "submit", line: `NOT_SUBMITTED ${pane} ${reason}` });
+    return { status: "NOT_SUBMITTED", reason, pane };
+  }
   const to = replacementOf(config.stateDir, pane) ?? pane;
   if (to !== pane) watchLog(config.watchLog, clock, { source: "submit", line: `FORWARDED ${pane} -> ${to}: ${pane} was frozen by a handover; the text goes to the session that replaced it` });
   const result = await submitText(paneKeys(run, clock, config, to, text), clock, text);
