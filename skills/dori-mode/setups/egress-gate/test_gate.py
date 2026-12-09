@@ -195,7 +195,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
             "clients": [os.getuid()], "admins": [], "owner_id": "1", "owner_guild": "10",
             "owner_emails": ["owner@example.com"],
             "owner_proof": {"token_file": str(self.state / "bot"), "max_age_hours": 24, "gateway_url": "",
-                            "tap_wait_seconds": 0.2, "card_wait_seconds": 0.2},
+                            "tap_wait_seconds": 0.2, "card_wait_seconds": 0.2, "card_wait_read_seconds": 0.2},
             "owner_order": {"api_base": self.base, "token_file": str(self.state / "dashboard"),
                             "owner_logins": ["owner@example.com"], "max_age_hours": 24},
             "owner_todo": {"api_base": self.base, "token_file": str(self.state / "dashboard"), "max_age_hours": 24},
@@ -1354,6 +1354,7 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                 self.service.cache.clear()
                 setup()
                 self.card_answers[answer] = {**base, **change}
+                self.thread_history["20"] = [self.card_answers[answer]]
                 self.assertEqual(await self.basis(origin=f"20/{answer}"),
                                  (200, f"https://discord.com/channels/10/20/{answer}".encode()))
         todo = {"content": "할 일 42", "flags": 0, "components": [{"type": 1, "components": [{"type": 2, "custom_id": "todo:42"}]}]}
@@ -1368,12 +1369,17 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                    ("no pressed message named", lambda: card(**folded),
                     {"interaction_metadata": {k: v for k, v in press.items() if k != "interacted_message_id"}}),
                    ("the pressed card is gone", lambda: self.card_answers.pop(CARD, None), {}),
+                   ("a follow-up the bot edited later", lambda: card(**folded), {"edited_timestamp": gate.utc()}),
+                   ("a second follow-up of the same press", lambda: card(**folded), {"earlier": True}),
                    ("card answers off", lambda: card(**folded), {}))
         for name, setup, change in refused:
             with self.subTest(name):
                 self.service.cache.clear()
                 setup()
+                earlier = change.pop("earlier", False)
                 self.card_answers[answer] = {**base, **change}
+                first = {**base, "id": str(int(answer) - 1), "content": "형 답: Yes"}
+                self.thread_history["20"] = [self.card_answers[answer], *([first] if earlier else [])]
                 self.config["owner_proof"]["card_answers"] = name != "card answers off"
                 self.assertEqual(await self.basis(origin=f"20/{answer}"),
                                  (403, gate.json_bytes({"error": "owner-message-required"})))
@@ -1415,6 +1421,64 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("GATE_PICK recorded", log.getvalue().splitlines())
         self.assertEqual(await asyncio.wait_for(asking, 5), (200, f"https://discord.com/channels/10/20/{CARD}".encode()))
         self.assertEqual(self.service.receipt_waits, {})
+
+    async def test_reads_wait_shorter_than_writes_and_waits_are_capped(self):
+        # Review of #612 @23e2c91f: a read holds its connection card_wait_read_seconds, a write card_wait_seconds;
+        # past CARD_WAITS_PER_CARD (or CARD_WAITS_TOTAL) held requests, more are refused at once.
+        self.config["owner_proof"].update(intake_picks=True, card_wait_seconds=30, card_wait_read_seconds=0.2)
+        self.open_card(CARD)
+        status, body = await asyncio.wait_for(self.basis(origin=f"20/{CARD}"), 5)
+        self.assertEqual((status, json.loads(body)["error"]), (403, "owner-message-required"))
+        writing = asyncio.create_task(self.request(origin=f"20/{CARD}"))
+
+        async def held(count):
+            while self.service.receipt_waits.get(("20", CARD), [None, 0])[1] < count:
+                await asyncio.sleep(0.01)
+        await asyncio.wait_for(held(1), 5)
+        self.config["owner_proof"]["card_wait_read_seconds"] = 30
+        with patch.object(gate, "CARD_WAITS_PER_CARD", 3):
+            readers = [asyncio.create_task(self.basis(origin=f"20/{CARD}")) for _ in range(2)]
+            await asyncio.wait_for(held(3), 5)
+            status, body = await asyncio.wait_for(self.basis(origin=f"20/{CARD}"), 5)
+            self.assertEqual((status, json.loads(body)["error"]), (429, "card-wait-busy"))
+        other = snowflake(dt.timedelta(minutes=20))
+        self.open_card(other)
+        with patch.object(gate, "CARD_WAITS_TOTAL", 3):
+            status, body = await asyncio.wait_for(self.basis(origin=f"20/{other}"), 5)
+            self.assertEqual((status, json.loads(body)["error"]), (429, "card-wait-busy"))
+        self.assertNotIn(("20", other), self.service.receipt_waits)
+        self.service.card_receipt(dict(channel="20", message=CARD, qid="Q13", answer="fixture choice", user="1"))
+        link = f"https://discord.com/channels/10/20/{CARD}".encode()
+        self.assertEqual(await asyncio.wait_for(asyncio.gather(*readers), 5), [(200, link)] * 2)
+        self.assertEqual((await asyncio.wait_for(writing, 5))[0], 200)
+        self.assertEqual(self.changes()[-1]["owner_message"], link.decode())
+        self.assertEqual(self.service.receipt_waits, {})
+
+    async def test_unrelated_outbound_writes_without_a_basis_get_their_own_threads(self):
+        # Review of #612 @23e2c91f: the no-basis sentinel is no owner message; its cards neither share a thread nor
+        # supersede each other (owner Q474 groups the cards of one owner message only).
+        self.approval()
+        for guest in ("one@example.net", "two@example.net"):
+            status, body = await self.request(data={"summary": "Sync", "attendees": [{"email": guest}]}, proof=False)
+            self.assertEqual((status, json.loads(body)["status"]), (202, "pending_approval"))
+        cards = self.service.pending()
+        self.assertEqual([c["status"] for c in cards], ["pending", "pending"])
+        self.assertEqual(len({c["thread"] for c in cards}), 2)
+        self.assertFalse(any("새 판으로 대체됨" in text for text in self.cards.values()))
+
+    async def test_a_batch_without_a_basis_merges_no_waiting_card(self):
+        # The batch side of the same review finding: only cards of one owner message merge into its batch.
+        self.approval()
+        self.config["limits"] = {"writes_per_owner_message": 1}
+        self.assertEqual((await self.request(path="/tasks.googleapis.com/tasks/v1/lists/l/tasks"))[0], 200)
+        self.assertEqual(await self.legacy_limit_card({"name": "짱돌", "mimeType": self.FOLDER, "parents": ["root1"]}), 202)
+        [entry] = self.service.pending()
+        entry["owner_message"] = gate.WRITE_WITHOUT_COMMAND
+        (self.state / "pending" / (entry["id"] + ".json")).write_text(json.dumps(entry))
+        status, answer = await self.submit_batch(origin="20/999")
+        self.assertEqual((status, answer["merged"]), (202, 0))
+        self.assertNotEqual(self.service.batch(answer["batch"]).get("thread"), entry["thread"])
+        self.assertEqual(self.service.pending()[0]["status"], "pending")
 
     async def test_a_held_citation_that_gets_no_answer_leaves_nothing_waiting(self):
         self.config["owner_proof"].update(intake_picks=True, card_wait_seconds=0.2)
@@ -1721,6 +1785,23 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
                                  [f"/api/v10/channels/20/messages/{CARD}"] if fold else [])
                 self.assertEqual("GATE_ASK fold-failed QG13" in log.getvalue(), not fold)
                 self.assertFalse(any("/interactions/" in p for _, p, *_ in self.seen))
+
+    async def test_a_press_after_the_cards_proof_window_is_not_delivered(self):
+        # Review of #612 @23e2c91f: a late press counts while the card can be cited, max_age_hours from its posting.
+        self.config["owner_proof"].update(ask_app_id="7", ask_channels=["20"])
+        old = snowflake(dt.timedelta(hours=25))
+        self.open_card(old)
+        path = self.state / "ask-QG14.json"
+        path.write_text(json.dumps(dict(id="QG14", question="Proceed?", options=["Yes"], channel="20", messageId=old)))
+        event = {"id": snowflake(dt.timedelta(seconds=1)), "type": 3, "application_id": "7", "guild_id": "10",
+                 "channel_id": "20", "message": self.card_answers[old], "member": {"user": {"id": "1"}},
+                 "token": "fixture", "data": {"component_type": 2, "custom_id": "q:QG14:0"}}
+        with patch.object(self.service, "answer_worker", new_callable=AsyncMock) as delivered:
+            await self.service.ask_click(event, "7")
+            delivered.assert_not_awaited()
+        self.assertNotIn("answer", json.loads(path.read_bytes()))
+        self.assertFalse(self.service.records("card-receipts.jsonl"))
+        self.assertEqual([json.loads(b)["type"] for m, p, _, b in self.seen if "/interactions/" in p], [4])
 
     async def test_failed_worker_leaves_answer_and_receipt_without_redelivery(self):
         self.config["owner_proof"].update(ask_app_id="7", ask_channels=["20"])

@@ -216,12 +216,16 @@ bot (or the gate bot) posted as the response or follow-up to an interaction carr
 pressed message (`interacted_message_id`, for a form the triggering press's) is that bot's question card, open with
 its pick buttons or folded into its answer, citing that message is the owner's basis. The bot cannot choose that
 user. A dashboard todo button is no answer. dori-tools intake posts one such `형 답: <label>` follow-up per owner
-answer.
+answer. Only the press's first follow-up counts (the interaction token can post more for 15 minutes), and not once
+the bot has edited it (`edited_timestamp`): its text is the bot's, only Discord's metadata is the owner's.
 
-A cited open question card of the gate bot is held until its gateway session records the owner's answer, up to
-`owner_proof.card_wait_seconds` (600), instead of being refused at Discord's 3 s ACK. An open card of another card
-bot never gets a receipt in the gate, so citing it is refused at once with `cite-answer-followup`: cite the owner's
-answer follow-up instead.
+A cited open question card of the gate bot is held until its gateway session records the owner's answer, instead of
+being refused at Discord's 3 s ACK: a write up to `owner_proof.card_wait_seconds` (600), a read (the web window) up
+to `card_wait_read_seconds` (120). At most 8 requests wait on one card and 64 in all; more are refused at once with
+`429 card-wait-busy`. An open card of another card bot never gets a receipt in the gate, so citing it is refused at
+once with `cite-answer-followup`: cite the owner's answer follow-up instead. A write that cites nothing, or a basis
+that does not hold, carries no owner message, so its outbound cards neither share a thread nor merge into a batch
+with other such cards.
 
 For **gate-owned basis cards**, set `owner_proof.ask_clients` to the caller UIDs, `ask_app_id` to the gate-only
 application ID, `ask_channels` to its allowed channel IDs and `ask_socket` to the absolute private socket path.
@@ -266,7 +270,9 @@ No client token or Discord body is accepted. Response: `{"message_id":"…"}`. C
 The configured gate-only bot posts the card and handles its authenticated numbered click. The owner's press is the
 answer whenever it arrives: inside Discord's 3 s window the card folds by interaction callback; a late press or a
 lost callback (`GATE_ASK callback-lost <qid>`) folds by editing the card (`GATE_ASK fold-failed <qid>` if that fails
-too), and the receipt and answer are recorded either way.
+too), and the receipt and answer are recorded either way. A press counts while the card can still be cited,
+`owner_proof.max_age_hours` (24) from its posting; a later one gets the private "card already closed" note when
+Discord's window allows it and is neither recorded nor delivered.
 A non-owner gets a private refusal. The socket worker runs as the intake UID, exclusively creates its fork-answer
 file and invokes intake's `handoffFromEnv`; it cannot issue proof. The answered `ask-<qid>.json` records
 `delivery: "ok"` on worker confirmation or `"failed"` when confirmation fails. A receipt proves the pick,

@@ -7,8 +7,8 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 077
 base=/var/backups/dori-gate-unlimit-v6
 live_sha=786cd1310f1ccb1b64c413112d436281cde82a912c96bfbcfb35164872e7f71f
-gate_sha=d19dd59a9dbb9138c8745b1aa07cd70901b25c346173768a03c520570f58a078
-test_sha=172ce16ffdb6def4cefa029cd62048948ce2087cdd0f68604aae8aea187e3154
+gate_sha=9ab125e3191373d87e663acf36144d618f7e2d11c4e7c4ada5391f41f21d1b1e
+test_sha=370a01fbbac67106a8da2fc87eed17fcfe2e8527fb10a24b1f5727dfd6aa93c4
 undo_sha=2baa4993baf1185c83873468992741eff5b63ffd109afa5831dad8a04f19760c
 card_bot=1555209184281100320
 check() { printf '%s  %s\n' "$1" "$2" | sha256sum --check --status; }
@@ -38,7 +38,7 @@ PY
 case "${1:---dry-run}" in
   --dry-run)
     check "$gate_sha" "$src/gate.py"; check "$test_sha" "$src/test_gate.py"; check "$undo_sha" "$undo"
-    echo 'APPLY: pins OK. One backup and restart: new gate.py; owner_proof.card_bots += ZzangDori, card_wait_seconds 600.'
+    echo 'APPLY: pins OK. One backup and restart: new gate.py; owner_proof.card_bots += ZzangDori, card_wait_seconds 600, card_wait_read_seconds 120.'
     echo 'No firewall, client, admin, token or limits edits. Verify, then rollback on any failure.'
     exit 0;;
   --shape) [[ $EUID == 0 ]]; shape; exit 0;;
@@ -92,11 +92,12 @@ if not (isinstance(c["clients"], list) and c["admins"] and isinstance(proof, dic
 bots = [str(b) for b in proof.get("card_bots", [])]
 proof["card_bots"] = bots + [bot] * (bot not in bots)
 proof["card_wait_seconds"] = 600
+proof["card_wait_read_seconds"] = 120
 p.write_text(json.dumps(c, indent=2, ensure_ascii=False) + "\n")
 admin = 0 if 0 in c["admins"] else c["admins"][0]
 status.write_text(f'{int(admin)} {getpwuid(admin).pw_gid} {int(c["listen"]["google"])}\n')
 deletes = (c.get("limits") or {}).get("deletes_per_hour")
-print(f"CONFIG owner_proof.card_bots={len(proof['card_bots'])} card_wait_seconds=600 limits.deletes_per_hour kept={deletes}")
+print(f"CONFIG owner_proof.card_bots={len(proof['card_bots'])} card_wait_seconds=600 card_wait_read_seconds=120 limits.deletes_per_hour kept={deletes}")
 PY
 read -r admin gid port <"$stage/status"
 mkdir -m 700 "$base"
@@ -148,6 +149,10 @@ unshare --net /bin/bash -ec '
       GateTests.test_a_cited_open_card_is_held_until_the_owners_answer_arrives \
       GateTests.test_another_card_bots_open_card_is_refused_at_once_asking_for_its_follow_up \
       GateTests.test_a_held_citation_that_gets_no_answer_leaves_nothing_waiting \
+      GateTests.test_reads_wait_shorter_than_writes_and_waits_are_capped \
+      GateTests.test_unrelated_outbound_writes_without_a_basis_get_their_own_threads \
+      GateTests.test_a_batch_without_a_basis_merges_no_waiting_card \
+      GateTests.test_a_press_after_the_cards_proof_window_is_not_delivered \
       GateTests.test_a_late_or_lost_owner_press_on_a_gate_card_is_still_the_answer \
       GateTests.test_gate_owned_ask_end_to_end GateTests.test_intake_pick_basis
 ' fixture "$stage/fixture" >"$stage/fixture.log" 2>&1 || {
