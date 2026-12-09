@@ -7,10 +7,14 @@ import io
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
+import threading
 import unittest
+import unittest.mock
 
 import test_check_card_discord
 import test_vault_request
@@ -70,9 +74,28 @@ class InstallerTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         uid, gid = os.getuid(), os.getgid()
         self.ids = installer.Ids(uid, gid, uid, gid, uid, gid)
-        for path in ("etc/dori-kakao", "etc/sudoers.d", "etc/dori-vault", "opt/dori-kakao/bin",
-                     "var/lib/dori-kakao/state", "var/log/dori-vault"):
+        for path in ("etc/dori-kakao", "etc/sudoers.d", "etc/dori-vault", "opt/dori-kakao/bin", "usr/local/bin",
+                     "var/lib/dori-kakao/state", "var/log/dori-vault", "var/lib/dori-kakao-out",
+                     "opt/dori-kakao/src/setups/discord-aoe"):
             (self.root / path).mkdir(parents=True)
+        (self.root / installer.WATCH_SRC / "setups/discord-aoe/kakao-proof.ts").write_text("// old watcher\n")
+        (self.root / installer.WATCH_LOG).write_text("KAKAO_PROOF_READY dori-kakao-proof\n")
+        (self.root / installer.WRAPPER).write_bytes(b"old wrapper")
+        (self.root / installer.WRAPPER).chmod(0o755)
+        self.stage = self.root / "stage"
+        self.stage.mkdir()
+        (self.stage / "vault-request.before").write_bytes(b"old wrapper")
+        (self.stage / "vault-request.before").chmod(0o644)
+        new_tree = self.root / "new-tree"
+        (new_tree / "setups/discord-aoe").mkdir(parents=True)
+        (new_tree / "setups/discord-aoe/kakao-proof.ts").write_text("// new watcher\n")
+        with tarfile.open(self.stage / "dori-mode-src.tar", "w") as archive:
+            archive.add(new_tree / "setups", arcname="setups")
+        self.enterContext(unittest.mock.patch.dict(installer.PINS, {
+            "vault-request.before": hashlib.sha256(b"old wrapper").hexdigest(),
+            "vault-request": hashlib.sha256(b"new wrapper").hexdigest()}))
+        self.enterContext(unittest.mock.patch.object(installer, "SRC_TREE", installer.tree(new_tree)))
+        self.reports = True
         (self.root / "etc/dori-kakao/dori.env").write_text("DORI_KAKAO_SELF_ID=secret-self-4242\nDORI_KAKAO_MENTION=짱도리\n")
         (self.root / "etc/dori-kakao/config.json").write_text(json.dumps({"rooms": {"a": "secret-room-9191"}}))
         (self.root / installer.OKDORI_SUDO).write_text("okdori ALL=(dori-kakao) NOPASSWD: /opt/dori-kakao/bin/kakao\n")
@@ -81,9 +104,39 @@ class InstallerTests(unittest.TestCase):
         self.lines: list[str] = []
 
     def run_fake(self, argv: list[str], as_kakao: bool = False) -> subprocess.CompletedProcess:
-        self.assertFalse(as_kakao)
+        """visudo, systemctl and the watcher's bun, as root runs them; a restart logs the proof socket coming up."""
         self.visudo.append(argv)
+        if argv[:2] == ["/usr/bin/systemctl", "restart"]:
+            with open(self.root / installer.WATCH_LOG, "a") as log:
+                log.write("KAKAO_PROOF_READY dori-kakao-proof\n")
+        if argv[0] == installer.BUN:
+            self.assertTrue(as_kakao)
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"found": True, "mentions_self": self.reports}).encode(), b"")
         return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    def proof_socket(self) -> None:
+        """A stand-in for the watcher's socket under a test-only name (never the live dori-kakao-proof)."""
+        name = f"kakao-installer-test-{os.getpid()}"
+        self.enterContext(unittest.mock.patch.object(installer, "PROOF_SOCKET", name))
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind("\0" + name)
+        server.listen(4)
+
+        def serve() -> None:
+            while True:
+                try:
+                    conn, _ = server.accept()
+                except OSError:
+                    return
+                with conn:
+                    conn.recv(4096)
+                    conn.sendall(b'{"found": false}\n')
+
+        thread = threading.Thread(target=serve)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.close)
+        self.addCleanup(server.shutdown, socket.SHUT_RDWR)
 
     def test_shape_shows_names_owner_mode_and_commands_never_values(self) -> None:
         installer.shape(self.root, self.lines.append)
@@ -118,8 +171,9 @@ class InstallerTests(unittest.TestCase):
     def install(self, rooms: dict | None = None) -> None:
         card = {"owner_id": "111111111111111111", "card_bot_id": "222222222222222222",
                 "allowed_channel_ids": ["333333333333333333"]}
-        installer.apply(self.root, self.ids, b"helper", rooms or {"rooms": {}, "confirm_authors": [], "ask_rooms": []},
-                        card, "", self.run_fake)
+        installer.apply(self.root, self.ids, b"helper", b"new wrapper",
+                        rooms or {"rooms": {}, "confirm_authors": [], "ask_rooms": []}, card,
+                        {"channel_id": installer.CONFIRM_CHANNEL, "bot_id": "222222222222222222"}, "", self.run_fake)
 
     def test_apply_writes_every_piece_with_its_mode_and_no_token_value(self) -> None:
         self.install()
@@ -135,6 +189,10 @@ class InstallerTests(unittest.TestCase):
         config = json.loads((self.root / installer.VAULT_CFG).read_text())
         self.assertEqual(config["requests"], installer.REQUESTS)
         self.assertEqual(config["card_checker"], [installer.VAULT_BIN, "--check"])
+        self.assertEqual(config["owner_reply"], {"channel_id": "1555211347338199112", "bot_id": "222222222222222222"})
+        self.assertEqual({n: e.get("timeout") for n, e in config["requests"].items() if "timeout" in e},
+                         {"kakao.rooms": 120, "kakao.read": 120, "kakao.read-asked": 120, "kakao.send-file": 600})
+        self.assertEqual((self.root / installer.WRAPPER).read_bytes(), b"new wrapper")
         self.assertNotIn("DISCORD_BOT_TOKEN=", (self.root / installer.VAULT / "discord.env").read_text())
         self.assertEqual([argv[1] for argv in self.visudo], ["-cqf", "-cq"])
         self.assertFalse(list((self.root / "etc/sudoers.d").glob(".*")))
@@ -143,19 +201,53 @@ class InstallerTests(unittest.TestCase):
         def refuse(argv: list[str], as_kakao: bool = False) -> subprocess.CompletedProcess:
             return subprocess.CompletedProcess(argv, 1, b"", b"")
         with self.assertRaises(installer.Stop):
-            installer.apply(self.root, self.ids, b"helper", {"rooms": {}, "confirm_authors": [], "ask_rooms": []},
-                            {"owner_id": "1", "card_bot_id": "2", "allowed_channel_ids": []}, "", refuse)
+            installer.apply(self.root, self.ids, b"helper", b"new wrapper", {"rooms": {}, "confirm_authors": [], "ask_rooms": []},
+                            {"owner_id": "1", "card_bot_id": "2", "allowed_channel_ids": []}, {}, "", refuse)
         for path in (installer.HELPER, installer.ROOMS, installer.VAULT_CFG, installer.SUDO):
             self.assertFalse((self.root / path).exists(), path)
+        self.assertEqual((self.root / installer.WRAPPER).read_bytes(), b"old wrapper")
         self.assertFalse(list((self.root / "etc/sudoers.d").glob(".*")))
 
-    def test_rollback_removes_the_four_pieces_and_keeps_ledgers(self) -> None:
+    def test_an_unknown_wrapper_is_never_replaced(self) -> None:
+        (self.root / installer.WRAPPER).write_bytes(b"someone else's wrapper")
+        with self.assertRaisesRegex(installer.Stop, "neither the pinned release"):
+            self.install()
+        self.assertEqual((self.root / installer.WRAPPER).read_bytes(), b"someone else's wrapper")
+
+    def test_watcher_redeploy_swaps_the_tree_restarts_only_the_watcher_and_keeps_a_backup(self) -> None:
+        self.proof_socket()
+        installer.redeploy_watcher(self.root, self.ids, self.stage, self.run_fake, self.lines.append)
+        self.assertEqual((self.root / installer.WATCH_SRC / "setups/discord-aoe/kakao-proof.ts").read_text(), "// new watcher\n")
+        self.assertEqual((self.root / installer.WATCH_BACKUP / "setups/discord-aoe/kakao-proof.ts").read_text(), "// old watcher\n")
+        systemctl = [argv for argv in self.visudo if argv[0] == "/usr/bin/systemctl"]
+        self.assertEqual({argv[-1] for argv in systemctl}, {"dori-kakao-watch.service"})
+        self.assertIn(["/usr/bin/systemctl", "restart", "dori-kakao-watch.service"], systemctl)
+        self.assertTrue(self.lines[-1].startswith("PASS watcher on this tree"), self.lines)
+        with self.assertRaisesRegex(installer.Stop, "not rolled back"):
+            installer.redeploy_watcher(self.root, self.ids, self.stage, self.run_fake, self.lines.append)
+
+    def test_a_watcher_that_does_not_report_name_calls_is_replaced_by_the_old_tree(self) -> None:
+        self.proof_socket()
+        self.reports = False
+        with self.assertRaisesRegex(installer.Stop, "old tree restored and running"):
+            installer.redeploy_watcher(self.root, self.ids, self.stage, self.run_fake, self.lines.append)
+        self.assertEqual((self.root / installer.WATCH_SRC / "setups/discord-aoe/kakao-proof.ts").read_text(), "// old watcher\n")
+        self.assertFalse((self.root / installer.WATCH_BACKUP).exists())
+        restarts = [argv for argv in self.visudo if argv[:2] == ["/usr/bin/systemctl", "restart"]]
+        self.assertEqual(len(restarts), 2)
+
+    def test_rollback_removes_the_pieces_and_puts_back_wrapper_and_watcher(self) -> None:
+        self.proof_socket()
         self.install()
-        installer.rollback(self.root, self.run_fake, self.lines.append)
-        for path in (installer.HELPER, installer.ROOMS, installer.VAULT_CFG, installer.SUDO):
+        installer.redeploy_watcher(self.root, self.ids, self.stage, self.run_fake, self.lines.append)
+        installer.rollback(self.root, self.ids, self.stage, self.run_fake, self.lines.append)
+        for path in (installer.HELPER, installer.ROOMS, installer.VAULT_CFG, installer.SUDO, installer.WATCH_BACKUP):
             self.assertFalse((self.root / path).exists(), path)
         for kept in (installer.VAULT / "discord-replay.log", installer.LOGS / "reply.jsonl", installer.OKDORI_SUDO):
             self.assertTrue((self.root / kept).exists(), kept)
+        self.assertEqual((self.root / installer.WRAPPER).read_bytes(), b"old wrapper")
+        self.assertEqual((self.root / installer.WATCH_SRC / "setups/discord-aoe/kakao-proof.ts").read_text(), "// old watcher\n")
+        self.assertIn("PASS watcher back on the earlier tree", "\n".join(self.lines))
 
     def test_rooms_are_picked_by_number_and_shown_without_ids(self) -> None:
         (self.root / installer.WATCH_ROOMS).write_text(json.dumps({"나와의 채팅": {"id": "4401"}, "가족방": {"id": "4402"},

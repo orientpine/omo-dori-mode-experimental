@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 WRAPPER = Path(__file__).with_name("vault-request").resolve()
 SECRET = "synthetic-credential.with-dots"
@@ -26,6 +27,8 @@ root = Path(root)
 wrapper = runpy.run_path(script)["main"]
 wrapper.__globals__.update(CONFIG_DIR=root / "config", AUDIT_DIR=root / "audit")
 wrapper.__globals__["CHECKER_TIMEOUT"] = 2
+if "TEST_CAPTURE_TIMEOUT" in os.environ:
+    wrapper.__globals__["CAPTURE_TIMEOUT"] = int(os.environ["TEST_CAPTURE_TIMEOUT"])
 config_inodes = {(p.stat().st_dev, p.stat().st_ino)
                  for p in (root / "config", root / "config" / (account + ".json"))}
 real_fstat = os.fstat
@@ -204,6 +207,22 @@ class VaultRequestTests(unittest.TestCase):
                 record = json.loads(self.audit.read_text())
                 self.assertEqual((record["name"], record["rc"], record["outcome"]),
                                  ("mail.publish", 128 + sig, "interrupted"))
+
+    def test_per_request_bound_outlasts_the_default_capture_bound(self) -> None:
+        # Time is the behaviour under test: a helper slower than the default bound, faster than its own.
+        self.helper.write_text(f"import time\nfrom pathlib import Path\ntime.sleep(2.5)\nPath({str(self.marker)!r}).touch()\nprint('slow done')\n")
+        with unittest.mock.patch.dict(os.environ, {"TEST_CAPTURE_TIMEOUT": "1"}):
+            self.assert_refused(self.invoke("mail.search", "status"), "execution")
+            self.config["requests"]["mail.search"]["timeout"] = 10
+            result = self.invoke("mail.search", "status")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"slow done\n", b""))
+        self.assertTrue(self.marker.is_file())
+
+    def test_bad_per_request_bound_is_a_config_refusal(self) -> None:
+        for bound in (0, -1, 3601, "60", True, 1.5):
+            with self.subTest(bound=bound):
+                self.config["requests"]["mail.search"]["timeout"] = bound
+                self.assert_refused(self.invoke("mail.search", "status"), "config")
 
     def test_checker_timeout_and_interrupt_leave_no_worker_running(self) -> None:
         ready, notify = self.ready_socket()

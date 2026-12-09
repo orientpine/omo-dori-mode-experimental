@@ -64,7 +64,10 @@ do not truncate, replace or restore it from a stale copy while proofs could
 still be valid.
 
 The wrapper captures combined stdout/stderr (at most 1 MiB and 30 seconds)
-and filters it before writing to stdout. `redact_from` lists absolute paths
+and filters it before writing to stdout. A request may set its own `timeout`
+(whole seconds, 1 to 3600) for helpers that legitimately run longer, such as
+an upload; any other value is a `config` refusal, and requests without it keep
+the 30-second bound. `redact_from` lists absolute paths
 to regular, non-symlink env files. Use one `KEY=value` per line (optional
 `export`, whole-line comments, and literal single/double quotes supported;
 no variable expansion, escapes, inline comments, or multiline values).
@@ -151,26 +154,33 @@ with exactly the commands OkDori's `sudo -u dori-kakao /opt/dori-kakao/bin/kakao
 
 | kakao (OkDori) | request | basis |
 |---|---|---|
-| `chat list --all` | `kakao.rooms` | none |
-| `message list <chat> -n N` | `kakao.read` / `kakao.read-asked` | none / owner card for a room in `ask_rooms` |
+| `chat list --all` | `kakao.rooms` (120 s) | none |
+| `message list <chat> -n N` | `kakao.read` / `kakao.read-asked` (120 s) | none / owner card for a room in `ask_rooms` |
 | `member list <chat>` | `kakao.members` | none |
 | `message mark-read <chat> <log>` | `kakao.mark-read` | none |
 | `whoami` | `kakao.whoami` | none |
-| `message send` | `kakao.reply <alias> <sha256>` | owner card, or `kakao:<chat>/<log>` name-call |
-| `message upload-tar` | `kakao.send-file <alias> <sha256>.<ext>` | owner card, or `kakao:<chat>/<log>` name-call |
+| `message send` | `kakao.reply <alias> <sha256>` | owner card, owner reply, or `kakao:<chat>/<log>` name-call |
+| `message upload-tar` | `kakao.send-file <alias> <sha256>.<ext>` (600 s) | owner card, owner reply, or name-call |
 | `chat leave` | `kakao.leave <alias>` | owner card |
 
 Sends and leaves name a room by alias from the root-owned allow-list `/etc/dori-kakao/reply-rooms.json`
 (`rooms` alias -> chat id and class `standing|confirm`, `confirm_authors`, `ask_rooms`); empty, every send is
 refused. A name-call is a message in that same room at most 30 minutes old that the watcher's proof socket
-(`SO_PEERCRED` = `dori-kakao`) reports with `mentions_self`; each one is spent once. A `confirm` room or a
-name-call by a `confirm_authors` id takes the owner card only. The body goes to
+(`SO_PEERCRED` = `dori-kakao`) reports with `mentions_self`; each one is spent once. An owner reply
+(`reply:<message id>`) is the owner's ok-type Discord reply, at most 30 minutes old, to the lead bot's
+`<alias> 에 이렇게 보낼게: <summary> (<first 8 hex of the sha256>)` in the confirm channel (`owner_reply` in
+`dori-kakao.json`); it is read with the card reader bot and spent once in the card ledger, and ⛔ on either
+message or any other answer refuses it. A `confirm` room or a name-call by a `confirm_authors` id (the spouse
+rule) takes the owner card or the owner reply, never a name-call. The body goes to
 `/var/lib/dori-kakao-drafts/<sha256>.txt` and a file to `/var/lib/dori-kakao-outbox/<sha256>.<ext>` (both
 `dori-kakao:<lead group> 1730`, written mode 0644), never in argv; `kakao-vault` checks the hash, sends, and
 removes it. `kakao-vault` logs alias, sha256 prefix, size, evidence kind and result to
 `/var/log/dori-vault/dori-kakao/reply.jsonl`, never a body, chat id or link. `root-vault-kakao-reply.py` installs
-it all (shape and parity check first) and rolls it back; okdori's own line is left for a later step.
-The 30-second wrapper bound covers an upload and `chat list --all` too.
+it all (shape and parity check first), including this `vault-request` (per-request bounds, in parentheses
+above) and, last, the watcher on the same tree so it reports `mentions_self`: it restarts only
+`dori-kakao-watch`, checks the installed proof code on a fake name-call and the live socket, and puts the old
+tree back on any failure. Its rollback restores the earlier wrapper and watcher tree too; okdori's own line is
+left for a later step.
 
 ## Tests
 

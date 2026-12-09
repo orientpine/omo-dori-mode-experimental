@@ -4,13 +4,16 @@
   --install          1 shape: /etc/dori-kakao (names, owner, mode, key names) and /etc/sudoers.d/dori-kakao
                        (subject, runas, command paths, the subcommands that kakao allows); refuses unless that
                        command set is exactly PARITY
-                     2 install: kakao-vault, the room allow-list (asked of root), dori-kakao.json, state, the
-                       oriclaw drop-in
+                     2 install: vault-request with per-request bounds (from the pinned release only),
+                       kakao-vault, the room allow-list (asked of root), dori-kakao.json, state, the oriclaw drop-in
                      3 verify: owner, mode and sha256 of each file, visudo, and a refused probe through the wrapper
+                     4 the KakaoTalk watcher on this tree (it reports name-calls): backup, swap, restart only
+                       dori-kakao-watch, verify; the old tree is put back on any failure
   --rooms            ask the room allow-list again and replace it
   --token            replace the card reader bot token
   --test-send ID     one fixed text to owner-self, on the owner's answer message ID (one use)
-  --rollback         remove the drop-in, both JSON files and kakao-vault; ledgers, logs, token and spools stay
+  --rollback         remove the drop-in, both JSON files and kakao-vault, put back the earlier vault-request and
+                     watcher tree; ledgers, logs, token and spools stay
 okdori's /etc/sudoers.d/dori-kakao line is only read here; a later step narrows it.
 Every value root types stays off the screen except aliases, classes and counts; no chat id, token or body."""
 from __future__ import annotations
@@ -24,10 +27,15 @@ import json
 import os
 import pwd
 import re
+import shutil
+import socket
 import stat
+import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -51,9 +59,23 @@ SPOOLS = (Path("var/lib/dori-kakao-drafts"), Path("var/lib/dori-kakao-outbox"))
 LOGS = Path("var/log/dori-vault/dori-kakao")
 RULE = f"{LEAD} ALL=({ACCOUNT}) NOPASSWD: NOSETENV: /usr/local/bin/vault-request\n"
 TEST_TEXT = "짱돌 카톡 답장 시험 1회"
-PINS = {"kakao-vault": "76a4111a6b00ae7733d043571460520602ccba65b375d5537d02a4eca172c883"}
+PINS = {
+    "kakao-vault": "2aca569064b487786d537125221b0fe68a04305598dece5dd75a5c508ab764c2",
+    "vault-request": "5692d3364c1565cee677b6cef1654edbfd67eaa44f08048d78478bffc40171e3",
+    # The wrapper the host runs now; the rollback puts exactly these bytes back.
+    "vault-request.before": "2400a2c398905902d1dfcab1fb4e96ab68c1c3423594c0cf5d6d1c620fb7bd91",
+}
+# Digest of the watcher tree (skills/dori-mode of this release) as tree() computes it.
+SRC_TREE = "fbc229001336cca0c6e7656ae1a39ece8adc6efb5a40881ffca53d48ef29e3af"
+WATCH_SRC = Path("opt/dori-kakao/src")
+WATCH_NEW = Path("opt/dori-kakao/src.new")
+WATCH_BACKUP = Path("opt/dori-kakao/src.before-kakao-vault")
+WATCH_UNIT = "dori-kakao-watch.service"
+WATCH_LOG = Path("var/lib/dori-kakao-out/watch.log")
+BUN = "/opt/dori-kakao/bin/bun"
+PROOF_SOCKET = "dori-kakao-proof"
+CONFIRM_CHANNEL = "1555211347338199112"
 LIVE_PINS = {
-    WRAPPER: "2400a2c398905902d1dfcab1fb4e96ab68c1c3423594c0cf5d6d1c620fb7bd91",
     CARD_CHECKER: "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a",
     KAKAO: "42502ae7002c39551df37ef9820c28a46ba720905e4e101b4f1915cbd5c375c0",
 }
@@ -73,22 +95,25 @@ CHAT = {"pattern": "[0-9]{1,20}", "max_length": 20}
 ALIAS = {"pattern": "[a-z0-9][a-z0-9-]{0,31}", "max_length": 32}
 
 
-def request(kind: str, argv: list[str], *args: dict) -> dict:
-    return {"kind": kind, "argv": argv, "args": list(args)}
+def request(kind: str, argv: list[str], *args: dict, timeout: int | None = None) -> dict:
+    entry = {"kind": kind, "argv": argv, "args": list(args)}
+    return entry if timeout is None else {**entry, "timeout": timeout}
 
 
+# Large chats and uploads outlast the wrapper's 30-second default (owner: OkDori's level, no needless limits).
 REQUESTS = {
-    "kakao.rooms": request("read", [KAKAO_BIN, "chat", "list", "--all"]),
-    "kakao.read": request("read", [VAULT_BIN, "--read", "{0}", "{1}"], CHAT, {"pattern": "[1-9][0-9]{0,2}", "max_length": 3}),
+    "kakao.rooms": request("read", [KAKAO_BIN, "chat", "list", "--all"], timeout=120),
+    "kakao.read": request("read", [VAULT_BIN, "--read", "{0}", "{1}"], CHAT, {"pattern": "[1-9][0-9]{0,2}", "max_length": 3},
+                          timeout=120),
     "kakao.read-asked": request("write-outside", [VAULT_BIN, "--read-asked", "{0}", "{1}"], CHAT,
-                                {"pattern": "[1-9][0-9]{0,2}", "max_length": 3}),
+                                {"pattern": "[1-9][0-9]{0,2}", "max_length": 3}, timeout=120),
     "kakao.members": request("read", [KAKAO_BIN, "member", "list", "{0}"], CHAT),
     "kakao.mark-read": request("read", [KAKAO_BIN, "message", "mark-read", "{0}", "{1}"], CHAT, CHAT),
     "kakao.whoami": request("read", [KAKAO_BIN, "whoami"]),
     "kakao.reply": request("write-outside", [VAULT_BIN, "--send", "{0}", "{1}"], ALIAS,
                            {"pattern": "[0-9a-f]{64}", "max_length": 64}),
     "kakao.send-file": request("write-outside", [VAULT_BIN, "--send-file", "{0}", "{1}"], ALIAS,
-                               {"pattern": "[0-9a-f]{64}\\.[a-z0-9]{1,8}", "max_length": 73}),
+                               {"pattern": "[0-9a-f]{64}\\.[a-z0-9]{1,8}", "max_length": 73}, timeout=600),
     "kakao.leave": request("write-outside", [VAULT_BIN, "--leave", "{0}"], ALIAS),
 }
 SNOWFLAKE = re.compile(r"[1-9][0-9]{16,19}")
@@ -116,6 +141,18 @@ def need(ok: bool, why: str) -> None:
 
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def tree(path: Path) -> str:
+    """sha256 of '<file sha256>  ./<relative path>' lines in byte order of the path (the MIS lines' tree())."""
+    digest = hashlib.sha256()
+    for p in sorted(path.rglob("*"), key=lambda p: os.fsencode(str(p))):
+        st = p.lstat()
+        if stat.S_ISDIR(st.st_mode):
+            continue
+        need(stat.S_ISREG(st.st_mode), f"/{p} is not a plain file")
+        digest.update(f"{sha(p.read_bytes())}  ./{p.relative_to(path)}\n".encode())
+    return digest.hexdigest()
 
 
 def name_of(uid: int, gid: int) -> str:
@@ -327,6 +364,14 @@ def card_policy(root: Path, ask: Callable[[str], str], say: Callable[[str], None
     return card
 
 
+def reply_policy(card: dict, ask: Callable[[str], str]) -> dict:
+    """Who may post the confirm message an owner reply answers (the spouse rule's second basis)."""
+    bot = ask(f"ZzangDori bot id that posts confirm messages in #zzangdori [Enter = card bot {card['card_bot_id']}]: ").strip()
+    bot = bot or card["card_bot_id"]
+    need(SNOWFLAKE.fullmatch(bot) is not None, "Discord ids are 17-20 digits")
+    return {"channel_id": CONFIRM_CHANNEL, "bot_id": bot}
+
+
 def token_env(token: str) -> bytes:
     if not token:
         return b"# empty: every Discord card is refused until root sets DISCORD_BOT_TOKEN here (--token)\n"
@@ -334,17 +379,25 @@ def token_env(token: str) -> bytes:
     return f"DISCORD_BOT_TOKEN={token}\n".encode()
 
 
-def vault_config(card: dict) -> dict:
+def vault_config(card: dict, reply: dict) -> dict:
     home = "/" + str(VAULT)
     return {"redact_from": [f"{home}/discord.env"], "card_checker": [VAULT_BIN, "--check"],
             "discord_card": {**card, "token_env": f"{home}/discord.env", "replay_ledger": f"{home}/discord-replay.log"},
-            "requests": REQUESTS}
+            "owner_reply": reply, "requests": REQUESTS}
 
 
-def apply(root: Path, ids: Ids, helper: bytes, rooms: dict, card: dict, token: str,
+def apply(root: Path, ids: Ids, helper: bytes, wrapper: bytes, rooms: dict, card: dict, reply: dict, token: str,
           run: Callable[..., subprocess.CompletedProcess]) -> None:
     created: list[Path] = []
+    wrapper_before = None
     try:
+        current = sha(regular(root / WRAPPER, ids.root_uid))
+        need(current in (PINS["vault-request.before"], PINS["vault-request"]),
+             "/usr/local/bin/vault-request is neither the pinned release nor this one")
+        if current != PINS["vault-request"]:
+            # Optional per-request bounds only; every existing account config runs unchanged on it.
+            wrapper_before = (root / WRAPPER).read_bytes()
+            put(root / WRAPPER, wrapper, 0o755, ids.root_uid, ids.root_gid)
         directory(root / VAULT, 0o700, ids.kakao_uid, ids.kakao_gid)
         env = root / VAULT / "discord.env"
         if token or not os.path.lexists(env):
@@ -360,7 +413,7 @@ def apply(root: Path, ids: Ids, helper: bytes, rooms: dict, card: dict, token: s
         for path, data, mode, gid in (
                 (HELPER, helper, 0o755, ids.root_gid),
                 (ROOMS, json.dumps(rooms, indent=2, ensure_ascii=False).encode() + b"\n", 0o640, ids.kakao_gid),
-                (VAULT_CFG, json.dumps(vault_config(card), indent=2).encode() + b"\n", 0o644, ids.root_gid)):
+                (VAULT_CFG, json.dumps(vault_config(card, reply), indent=2).encode() + b"\n", 0o644, ids.root_gid)):
             put(root / path, data, mode, ids.root_uid, gid)
             created.append(root / path)
         staged = root / SUDO.parent / ".dori-kakao-oriclaw.new"
@@ -373,6 +426,8 @@ def apply(root: Path, ids: Ids, helper: bytes, rooms: dict, card: dict, token: s
     except BaseException:
         for path in reversed(created):
             path.unlink(missing_ok=True)
+        if wrapper_before is not None:
+            put(root / WRAPPER, wrapper_before, 0o755, ids.root_uid, ids.root_gid)
         raise
 
 
@@ -396,6 +451,8 @@ def verify(root: Path, ids: Ids, helper_sha: str, run: Callable[..., subprocess.
         need(ok, f"/{path} has the wrong owner or mode")
     need(sha((root / HELPER).read_bytes()) == helper_sha, "installed kakao-vault is not the pinned file")
     say(f"PASS kakao-vault sha256 {helper_sha}")
+    need(sha(regular(root / WRAPPER, ids.root_uid)) == PINS["vault-request"], "installed vault-request is not the pinned file")
+    say(f"PASS /{WRAPPER} sha256 {PINS['vault-request']} (per-request bounds)")
     probe = run(["/" + str(WRAPPER), "kakao.reply", "zz-probe-unlisted", "0" * 64, "--card", "kakao:1/1"],
                 as_kakao=True)
     last = json.loads((root / LOGS / "reply.jsonl").read_text().splitlines()[-1])
@@ -433,12 +490,91 @@ def test_send(root: Path, ids: Ids, basis: str, run: Callable[..., subprocess.Co
     need(result.returncode == 0, "the test send did not succeed; the basis stays used, confirm on the phone first")
 
 
-def rollback(root: Path, run: Callable[..., subprocess.CompletedProcess], say: Callable[[str], None]) -> None:
+def watcher_up(root: Path, ids: Ids, run: Callable[..., subprocess.CompletedProcess], since: int) -> bool:
+    """Restart only dori-kakao-watch; up = active and a KAKAO_PROOF_READY written after `since` bytes of its log."""
+    if run(["/usr/bin/systemctl", "restart", WATCH_UNIT]).returncode != 0:
+        return False
+    end = time.monotonic() + 60
+    while time.monotonic() < end:
+        with open(root / WATCH_LOG, "rb") as log:
+            log.seek(since)
+            ready = b"KAKAO_PROOF_READY" in log.read()
+        if ready and run(["/usr/bin/systemctl", "is-active", "--quiet", WATCH_UNIT]).returncode == 0:
+            return True
+        time.sleep(1)
+    return False
+
+
+def reports_name_calls(ids: Ids, run: Callable[..., subprocess.CompletedProcess]) -> bool:
+    """The installed proof code on a fake event (a row the watcher marked as a name-call), then the live socket."""
+    script = ('import { handleKakaoProofRequest } from "/opt/dori-kakao/src/setups/discord-aoe/kakao-proof.ts";'
+              'const row = { channel_id: "1", id: "2", author_id: "3", author_kind: "member",'
+              ' sent_at: Date.now() / 1000, content: "x", mentions_self: true };'
+              'console.log(JSON.stringify(handleKakaoProofRequest(\'{"chat":"1","log":"2","text":""}\', new Map([["1/2", row]]))));')
+    fake = run([BUN, "-e", script], as_kakao=True)
+    try:
+        if fake.returncode != 0 or json.loads(fake.stdout).get("mentions_self") is not True:
+            return False
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+            peer.settimeout(5)
+            peer.connect("\0" + PROOF_SOCKET)
+            _, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            peer.sendall(b'{"chat":"0","log":"0","text":""}\n')
+            answer = json.loads(peer.recv(16384))
+        return uid == ids.kakao_uid and answer.get("found") is False
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def redeploy_watcher(root: Path, ids: Ids, stage: Path, run: Callable[..., subprocess.CompletedProcess],
+                     say: Callable[[str], None]) -> None:
+    src, new, backup = root / WATCH_SRC, root / WATCH_NEW, root / WATCH_BACKUP
+    need(not os.path.lexists(backup), f"/{WATCH_BACKUP} exists: an earlier redeploy was not rolled back")
+    st = src.lstat()
+    need(stat.S_ISDIR(st.st_mode) and st.st_uid == ids.root_uid, f"/{WATCH_SRC} is not root's directory")
+    old = tree(src)
+    shutil.rmtree(new, ignore_errors=True)
+    new.mkdir(mode=0o755)
+    with tarfile.open(stage / "dori-mode-src.tar") as archive:
+        archive.extractall(new, filter="data")
+    for path in [new, *new.rglob("*")]:
+        os.lchown(path, ids.root_uid, ids.root_gid)
+        path.chmod(0o755 if path.is_dir() or path.stat().st_mode & 0o111 else 0o644)
+    need(tree(new) == SRC_TREE, "the staged watcher tree is not the pinned one")
+    since = (root / WATCH_LOG).stat().st_size
+    os.rename(src, backup)
+    os.rename(new, src)
+    if watcher_up(root, ids, run, since) and reports_name_calls(ids, run):
+        say(f"PASS watcher on this tree (tree sha256 {SRC_TREE[:12]}, was {old[:12]}): only {WATCH_UNIT} restarted, "
+            f"active, proof socket answers, mentions_self on a fake name-call; old tree kept at /{WATCH_BACKUP}")
+        return
+    shutil.rmtree(src)
+    os.rename(backup, src)
+    back = "restored and running" if watcher_up(root, ids, run, (root / WATCH_LOG).stat().st_size) else (
+        f"restored but NOT running: systemctl restart {WATCH_UNIT}")
+    raise Stop(f"the new watcher did not come up or report name-calls; old tree {back}")
+
+
+def rollback(root: Path, ids: Ids, stage: Path, run: Callable[..., subprocess.CompletedProcess],
+             say: Callable[[str], None]) -> None:
     for path in (SUDO, VAULT_CFG, ROOMS, HELPER):
         existed = os.path.lexists(root / path)
         (root / path).unlink(missing_ok=True)
         say(f"PASS /{path} {'removed' if existed else 'already absent'}")
     need(run(["/usr/sbin/visudo", "-cq"]).returncode == 0, "visudo refused the sudoers after removal")
+    if sha((root / WRAPPER).read_bytes()) == PINS["vault-request"]:
+        before = regular(stage / "vault-request.before", ids.root_uid)
+        need(sha(before) == PINS["vault-request.before"], "staged earlier vault-request is not the pinned file")
+        put(root / WRAPPER, before, 0o755, ids.root_uid, ids.root_gid)
+    say(f"PASS /{WRAPPER} sha256 {sha((root / WRAPPER).read_bytes())[:12]}")
+    if os.path.lexists(root / WATCH_BACKUP):
+        shutil.rmtree(root / WATCH_SRC)
+        os.rename(root / WATCH_BACKUP, root / WATCH_SRC)
+        need(watcher_up(root, ids, run, (root / WATCH_LOG).stat().st_size),
+             f"earlier watcher tree is back but not running: systemctl restart {WATCH_UNIT}")
+        say(f"PASS watcher back on the earlier tree (sha256 {tree(root / WATCH_SRC)[:12]}), running")
+    else:
+        say("PASS watcher: no redeploy to undo")
     say(f"PASS kept: /{VAULT} (token, ledgers), /{LOGS}, {', '.join('/' + str(s) for s in SPOOLS)}; "
         f"/{OKDORI_SUDO} untouched")
 
@@ -448,7 +584,8 @@ def runner(ids: Ids) -> Callable[..., subprocess.CompletedProcess]:
         if not as_kakao:
             return subprocess.run(argv, capture_output=True, timeout=60, check=False)
         return subprocess.run(argv, user=ids.kakao_uid, group=ids.kakao_gid, extra_groups=[], cwd="/",
-                              env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "SUDO_UID": str(ids.lead_uid)},
+                              env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": "/var/lib/dori-kakao",
+                                   "SUDO_UID": str(ids.lead_uid)},
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False)
     return run
 
@@ -469,16 +606,21 @@ def main(argv: list[str]) -> None:
             parity(root, print)
             for path, pin in LIVE_PINS.items():
                 need(sha(regular(root / path, 0)) == pin, f"/{path} is not the pinned release")
-            helper = regular(stage / "kakao-vault", 0)
+            helper, wrapper = regular(stage / "kakao-vault", 0), regular(stage / "vault-request", 0)
             need(sha(helper) == PINS["kakao-vault"], "staged kakao-vault is not the pinned file")
+            need(sha(wrapper) == PINS["vault-request"], "staged vault-request is not the pinned file")
+            need(sha(regular(stage / "vault-request.before", 0)) == PINS["vault-request.before"],
+                 "staged earlier vault-request (for rollback) is not the pinned file")
             for path in (HELPER, VAULT_CFG, ROOMS, SUDO):
                 need(not os.path.lexists(root / path), f"/{path} exists: already installed (rollback line first)")
             card = card_policy(root, input, print)
+            reply = reply_policy(card, input)
             token = getpass.getpass("new read-only Discord bot token for dori-kakao cards (not shown; Enter = later): ")
             rooms = ask_rooms(root, input, print)
-            apply(root, ids, helper, rooms, card, token.strip(), run)
+            apply(root, ids, helper, wrapper, rooms, card, reply, token.strip(), run)
             print("PASS installed", flush=True)
             verify(root, ids, PINS["kakao-vault"], run, print)
+            redeploy_watcher(root, ids, stage, run, print)
         case ["--rooms"]:
             regular(root / ROOMS, 0)
             put(root / ROOMS, json.dumps(ask_rooms(root, input, print), indent=2, ensure_ascii=False).encode() + b"\n",
@@ -492,7 +634,7 @@ def main(argv: list[str]) -> None:
         case ["--test-send", basis]:
             test_send(root, ids, basis, run, print)
         case ["--rollback"]:
-            rollback(root, run, print)
+            rollback(root, ids, stage, run, print)
         case _:
             raise Stop("usage: --install | --rooms | --token | --test-send ID | --rollback")
 

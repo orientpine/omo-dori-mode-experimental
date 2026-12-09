@@ -1,7 +1,9 @@
 """kakao-vault with fakes only: a recording kakao, a stand-in Discord checker and an abstract proof socket."""
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
@@ -12,7 +14,10 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, quote, urlsplit
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("kakao_vault", HERE / "kakao-vault.py")
@@ -75,7 +80,7 @@ class Watcher:
         self.thread.join(timeout=5)
 
 
-class KakaoVaultTests(unittest.TestCase):
+class VaultFixture(unittest.TestCase):
     def setUp(self) -> None:
         self.root = root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for name in ("drafts", "outbox", "state"):
@@ -151,6 +156,8 @@ class KakaoVaultTests(unittest.TestCase):
     def sends(self) -> list[dict]:
         return [json.loads(line) for line in self.sent.read_text().splitlines()] if self.sent.exists() else []
 
+
+class KakaoVaultTests(VaultFixture):
     def test_empty_allow_list_refuses_every_send(self) -> None:
         self.allow({})
         self.approve_cards()
@@ -325,6 +332,117 @@ class KakaoVaultTests(unittest.TestCase):
         self.patch(CONFIG_OWNER=os.getuid() + 1)
         self.assertEqual(self.call("--send", "family", self.draft("y")), (2, "KAKAO_VAULT_REFUSED config"))
         self.assertEqual(self.sends(), [])
+
+
+CARD_LIB = HERE.parents[4] / "setups/vault-request/check-card-discord"
+OWNER, BOT, CONFIRM_CHANNEL, TOKEN = "205", "204", "1555211347338199112", "synthetic.reader.token"
+
+
+class OwnerReplyTests(VaultFixture):
+    """The spouse rule's second basis: the owner's Discord reply to the lead bot's confirm message (loopback Discord)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        token = self.root / "discord.env"
+        token.write_text(f"DISCORD_BOT_TOKEN={TOKEN}\n")
+        token.chmod(0o600)
+        self.ledger = self.root / "discord-replay.log"
+        self.ledger.touch(mode=0o600)
+        config = self.root / "dori-kakao.json"
+        config.write_text(json.dumps({
+            "discord_card": {"owner_id": OWNER, "card_bot_id": "999", "allowed_channel_ids": ["1"],
+                             "token_env": str(token), "replay_ledger": str(self.ledger)},
+            "owner_reply": {"channel_id": CONFIRM_CHANNEL, "bot_id": BOT}}))
+        config.chmod(0o644)
+        self.patch(CARD_LIB=CARD_LIB, VAULT_CONFIG=config)
+        self.messages: dict[str, dict] = {}
+        self.cancels: set[str] = set()
+        fixture = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                path, query = urlsplit(self.path).path, parse_qs(urlsplit(self.path).query)
+                prefix = f"/api/v10/channels/{CONFIRM_CHANNEL}/messages/"
+                status, body = 404, {}
+                if self.headers.get("Authorization") == f"Bot {TOKEN}" and path.startswith(prefix):
+                    message, _, rest = path.removeprefix(prefix).partition("/")
+                    if not rest and message in fixture.messages:
+                        status, body = 200, fixture.messages[message]
+                    elif rest == f"reactions/{quote('⛔')}" and query.get("type") in (["0"], ["1"]):
+                        status, body = 200, [{"id": OWNER}] if message in fixture.cancels and query["type"] == ["0"] else []
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *_args: object) -> None:
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        port = server.server_port
+        self.enterContext(unittest.mock.patch("http.client.HTTPSConnection",
+                                              lambda host, timeout: http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)))
+
+    def confirm(self, alias: str, sha: str, *, reply: str = "ㅇㅋ", age: float = 60, author: str = OWNER,
+                reply_to: bool = True, poster: str = BOT, ids: tuple[str, str] = ("301", "302"), kind: int = 19) -> str:
+        confirm_id, reply_id = ids
+        stamp = dt.datetime.fromtimestamp(NOW - age, dt.timezone.utc).isoformat()
+        self.messages[confirm_id] = {"id": confirm_id, "channel_id": CONFIRM_CHANNEL, "author": {"id": poster, "bot": True},
+                                     "content": f"{alias} 에 이렇게 보낼게: 형수님께 저녁 (7시) 답 ({sha[:8]})"}
+        message = {"id": reply_id, "channel_id": CONFIRM_CHANNEL, "type": kind if reply_to else 0, "author": {"id": author},
+                   "content": reply, "timestamp": stamp, "edited_timestamp": None}
+        if reply_to:
+            message["message_reference"] = {"message_id": confirm_id, "channel_id": CONFIRM_CHANNEL}
+        self.messages[reply_id] = message
+        return f"reply:{reply_id}"
+
+    def test_owner_reply_lets_a_spouse_room_send_once(self) -> None:
+        sha = self.draft("형수님 저녁 7시 괜찮대요")
+        proof = self.confirm("spouse", sha)
+        self.assertEqual(self.check("kakao.reply", ["spouse", sha], proof), (0, ""))
+        self.assertEqual(self.call("--send", "spouse", sha)[0], 0)
+        self.assertEqual(self.sends(), [{"argv": ["message", "send", "--", SPOUSE, "형수님 저녁 7시 괜찮대요"]}])
+        again = self.draft("형수님 저녁 7시 괜찮대요")
+        self.assertEqual(self.check("kakao.reply", ["spouse", again], proof), (2, "KAKAO_VAULT_REFUSED owner-reply-used"))
+        self.assertEqual(len(self.ledger.read_text().splitlines()), 1)
+        self.assertEqual(json.loads(self.log.read_text().splitlines()[0])["evidence"], "owner-reply")
+
+    def test_owner_reply_is_a_basis_in_a_standing_room_too(self) -> None:
+        sha = self.draft("네")
+        self.assertEqual(self.check("kakao.reply", ["family", sha], self.confirm("family", sha)), (0, ""))
+
+    def test_owner_reply_must_match_owner_reply_room_hash_time_and_be_ok(self) -> None:
+        sha = self.draft("형수님께 답")
+        other = hashlib.sha256(b"another body").hexdigest()
+        cases = [
+            ("wrong alias", dict(alias="family"), "owner-reply-mismatch"),
+            ("wrong hash", dict(sha=other), "owner-reply-mismatch"),
+            ("not the owner", dict(author="206"), "owner-reply"),
+            ("not a reply", dict(reply_to=False), "owner-reply"),
+            ("a forward of the confirm, not a reply", dict(kind=0), "owner-reply"),
+            ("stale", dict(age=vault.REPLY_AGE + 1), "owner-reply-stale"),
+            ("negative words", dict(reply="아니 보내지 마"), "owner-reply-negative"),
+            ("confirm by another poster", dict(poster="207"), "owner-reply-mismatch"),
+        ]
+        for label, change, code in cases:
+            with self.subTest(label):
+                args = {"alias": "spouse", "sha": sha, **change}
+                proof = self.confirm(args.pop("alias"), args.pop("sha"), **args)
+                self.assertEqual(self.check("kakao.reply", ["spouse", sha], proof), (2, f"KAKAO_VAULT_REFUSED {code}"))
+        self.cancels.add("301")
+        self.assertEqual(self.check("kakao.reply", ["spouse", sha], self.confirm("spouse", sha)),
+                         (2, "KAKAO_VAULT_REFUSED owner-reply-negative"))
+        self.assertEqual((self.ledger.read_text(), self.sends()), ("", []))
+
+    def test_owner_reply_is_not_a_basis_for_leave_or_reads(self) -> None:
+        self.assertEqual(self.check("kakao.leave", ["spouse"], self.confirm("spouse", "0" * 64)),
+                         (2, "KAKAO_VAULT_REFUSED owner-card-required"))
 
 
 if __name__ == "__main__":

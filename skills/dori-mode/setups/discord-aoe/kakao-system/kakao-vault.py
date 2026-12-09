@@ -16,11 +16,14 @@ travel in argv up to here: the lead writes them under their own sha256, which th
 
 Basis (--card), OkDori's rule for every room (owner D-K1, Q847): the owner named the room, or someone called this
 Dori by name there.
-  owner card  a one-use owner Discord card (check-card-discord: owner ✅, ⛔ wins, 24 h, unedited)
-  name-call   kakao:<chat>/<log>: a message in that same room, at most 30 minutes old, that the watcher's proof
-              socket says called this Dori by name; one send per message
+  owner card   a one-use owner Discord card (check-card-discord: owner ✅, ⛔ wins, 24 h, unedited)
+  owner reply  reply:<message id>: the owner's ok-type Discord reply, at most 30 minutes old, to the lead bot's
+               "<alias> 에 이렇게 보낼게: <summary> (<first 8 hex of the sha256>)" in the confirm channel; one use,
+               ⛔ on either message or any other reply refuses
+  name-call    kakao:<chat>/<log>: a message in that same room, at most 30 minutes old, that the watcher's proof
+               socket says called this Dori by name; one send per message
 kakao.leave and kakao.read-asked take the owner card only. The spouse-confirm rule: a `confirm` room, or a name-call
-by an author in confirm_authors, takes the owner card only.
+by an author in confirm_authors, takes the owner card or the owner reply.
 
 Refusals exit 2 with `KAKAO_VAULT_REFUSED <code>`. The wrapper reports any checker refusal as `card`; the exact code
 is in reply.jsonl, which holds alias, sha256 prefix, size, evidence kind and result only: never a body, file, chat id
@@ -31,10 +34,12 @@ import datetime as dt
 import errno
 import fcntl
 import hashlib
+import http.client
 import json
 import os
 import pwd
 import re
+import runpy
 import signal
 import socket
 import stat
@@ -56,6 +61,8 @@ TRIGGERS = Path("/var/lib/dori-kakao/vault/kakao-replay.log")
 LOG = Path("/var/log/dori-vault/dori-kakao/reply.jsonl")
 KAKAO = ["/opt/dori-kakao/bin/kakao"]
 DISCORD_CHECKER = ["/usr/local/libexec/dori-vault/check-card-discord"]
+CARD_LIB = Path("/usr/local/libexec/dori-vault/check-card-discord")
+VAULT_CONFIG = Path("/etc/dori-vault/dori-kakao.json")
 PROOF_SOCKET = "dori-kakao-proof"
 # The allow-list is root's; the watcher (proof socket server) is this same account. Tests substitute both.
 CONFIG_OWNER = 0
@@ -68,6 +75,10 @@ CHAT = re.compile(r"[0-9]{1,20}")
 COUNT = re.compile(r"[1-9][0-9]{0,2}")
 TRIGGER = re.compile(r"kakao:([0-9]{1,20})/([0-9]{1,20})")
 TRIGGER_ROW = re.compile(rb"[0-9]{1,20}/[0-9]{1,20}\n")
+REPLY = re.compile(r"reply:([1-9][0-9]{0,19})")
+CONFIRM = re.compile(r"\s*([a-z0-9][a-z0-9-]{0,31}) 에 이렇게 보낼게: .+ \(([0-9a-f]{8})\)\s*", re.S)
+YES = frozenset({"ok", "okay", "ㅇㅋ", "오케이", "ㅇㅇ", "응", "어", "네", "예", "좋아", "그래", "보내", "보내줘",
+                 "ㄱㄱ", "고", "yes", "y", "✅", "👍"})
 MAX_CHARS = 2000
 MAX_BYTES = 4 * MAX_CHARS
 MAX_UPLOAD = 300 * 1024 * 1024
@@ -75,8 +86,12 @@ MAX_FILE = 64 * 1024
 MAX_REPLY = 16384
 MAX_OUTPUT = 1024 * 1024
 TRIGGER_AGE = 30 * 60
+REPLY_AGE = 30 * 60
 CHECK_TIMEOUT = 9
+# Each stays under its request's wrapper bound (dori-kakao.json: 30 s default, 120 s reads, 600 s send-file).
 KAKAO_TIMEOUT = 25
+READ_TIMEOUT = 110
+UPLOAD_TIMEOUT = 590
 
 
 class Refused(Exception):
@@ -253,12 +268,72 @@ def owner_card(payload: bytes) -> None:
         raise Refused("card")
 
 
-def basis(target: Room | None, proof: str, payload: bytes, now: float, record: dict) -> None:
+def owner_reply(name: str, alias: str, digest: str, proof: str, now: float) -> None:
+    match = REPLY.fullmatch(proof)
+    if not match:
+        raise Refused("owner-reply")
+    try:
+        # check-card-discord's own Discord reader and one-use ledger: one client, one ledger for every owner basis.
+        lib = runpy.run_path(str(CARD_LIB))
+        fd = owned(os.open(VAULT_CONFIG, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), CONFIG_OWNER, 0o022)
+        with os.fdopen(fd, "rb") as file:
+            config = json.loads(file.read(MAX_FILE + 1))
+        card, confirm = config["discord_card"], config["owner_reply"]
+        owner, channel, bot = card["owner_id"], confirm["channel_id"], confirm["bot_id"]
+        discord = lib["Discord"](lib["read_token"](Path(card["token_env"])))
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        raise Refused("owner-reply") from None
+    errors = (lib["Refused"], OSError, ValueError, KeyError, TypeError, http.client.HTTPException)
+    reply_path = f"/channels/{channel}/messages/{match[1]}"
+    try:
+        reply = discord.get(reply_path)
+        match reply:
+            case {"id": str(rid), "channel_id": str(cid), "type": 19, "author": {"id": str(author)} as who,
+                  "content": str(text), "timestamp": str(stamp), "edited_timestamp": None,
+                  "message_reference": {"message_id": str(ref)} as reference} if (
+                    (rid, cid, author) == (match[1], channel, owner) and who.get("bot") is not True
+                    and reply.get("webhook_id") is None and reference.get("channel_id", channel) == channel):
+                pass
+            case _:
+                raise Refused("owner-reply")
+        age = now - dt.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+        if not 0 <= age <= REPLY_AGE:
+            raise Refused("owner-reply-stale")
+        if text.strip().lower().rstrip(".!~ ") not in YES:
+            raise Refused("owner-reply-negative")
+        confirm_path = f"/channels/{channel}/messages/{ref}"
+        match discord.get(confirm_path):
+            case {"id": str(cid), "channel_id": str(where), "author": {"id": str(poster), "bot": True},
+                  "content": str(content)} as posted if (cid, where, poster) == (ref, channel, bot) and posted.get(
+                    "webhook_id") is None:
+                said = CONFIRM.fullmatch(content)
+            case _:
+                raise Refused("owner-reply-mismatch")
+        if not said or said[1] != alias or said[2] != digest[:8]:
+            raise Refused("owner-reply-mismatch")
+        for path in (reply_path, confirm_path):
+            if discord.owner_reacted(path, "⛔", owner, 0) or discord.owner_reacted(path, "⛔", owner, 1):
+                raise Refused("owner-reply-negative")
+    except errors:
+        raise Refused("owner-reply") from None
+    try:
+        lib["consume"](Path(card["replay_ledger"]), match[1], f"reply: {name} {alias} {digest}")
+    except errors:
+        raise Refused("owner-reply-used") from None
+
+
+def basis(target: Room | None, proof: str, payload: bytes, now: float, record: dict,
+          name: str = "", alias: str = "", digest: str = "") -> None:
     if proof.startswith("kakao:"):
         record["evidence"] = "kakao"
         if target is None:
             raise Refused("owner-card-required")
         name_call(target, proof, now)
+    elif proof.startswith("reply:"):
+        record["evidence"] = "owner-reply"
+        if target is None:
+            raise Refused("owner-card-required")
+        owner_reply(name, alias, digest, proof, now)
     else:
         record["evidence"] = "card"
         owner_card(payload)
@@ -284,13 +359,13 @@ def check(stdin: BinaryIO, now: float, record: dict) -> None:
             record.update(alias=alias, sha=sha[:12])
             target = room(alias)
             record["chars"] = len(draft(sha))
-            basis(target, proof, raw, now, record)
+            basis(target, proof, raw, now, record, name, alias, sha)
         case "kakao.send-file", [alias, file]:
             record.update(alias=alias, sha=file[:12])
             target = room(alias)
             fd, record["bytes"] = outbox(file)
             os.close(fd)
-            basis(target, proof, raw, now, record)
+            basis(target, proof, raw, now, record, name, alias, file[:64])
         case "kakao.leave", [alias]:
             record["alias"] = alias
             room(alias)
@@ -301,12 +376,12 @@ def check(stdin: BinaryIO, now: float, record: dict) -> None:
             raise Refused("config")
 
 
-def kakao(args: list[str], stdin: BinaryIO | None = None) -> tuple[int, bytes]:
+def kakao(args: list[str], stdin: BinaryIO | None = None, timeout: int = KAKAO_TIMEOUT) -> tuple[int, bytes]:
     with subprocess.Popen([*KAKAO, *args], stdin=stdin if stdin is not None else subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd="/",
                           start_new_session=True) as child:
         try:
-            out, _ = child.communicate(timeout=KAKAO_TIMEOUT)
+            out, _ = child.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             os.killpg(child.pid, signal.SIGKILL)
             child.communicate()
@@ -357,7 +432,7 @@ def send_file(alias: str, name: str, record: dict) -> int:
             if hashing.digest.hexdigest() != name[:64] or source.read(1):
                 raise Refused("file-hash")
             tar.seek(0)
-            return kakao(["message", "upload-tar", target.chat], tar)[0]
+            return kakao(["message", "upload-tar", target.chat], tar, UPLOAD_TIMEOUT)[0]
     finally:
         if FILE.fullmatch(name):
             (OUTBOX / name).unlink(missing_ok=True)
@@ -368,7 +443,7 @@ def read(chat: str, count: str, asked: bool, out: BinaryIO) -> int:
         raise Refused("config")
     if not asked and chat in allow_list().ask_rooms:
         raise Refused("owner-ask-required")
-    rc, output = kakao(["message", "list", chat, "-n", count])
+    rc, output = kakao(["message", "list", chat, "-n", count], timeout=READ_TIMEOUT)
     out.write(output)
     return rc
 
