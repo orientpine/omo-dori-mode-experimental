@@ -90,8 +90,13 @@ What it checks and does, in order:
 
 1. Root, a fresh 0700 stage under `/root`, vault UID 994 with home 0700, and the
    staged payloads against the SHA-256 pins embedded in the installer (all before any
-   change). The installed keeper must be a known pin (#597 or #605), the card checker
-   pinned, `portal.mis.status` not yet registered and none of the new helpers present.
+   change). Order: the combined owner line of 2026-12-09 runs **first** and re-pins the
+   keeper to #605 (merge d0be5c89); this installer never does that jump itself. It
+   requires exactly that keeper (`keep.ts` sha256 `1c9f0184863b...`, whole
+   `/opt/dori-vault-keeper/src` tree digest `2e1bca2c...` as computed by the combined
+   line's `release.py`) and refuses the old #597 keeper with "run the combined owner
+   line first". It also requires the card checker pinned, `portal.mis.status` not yet
+   registered and none of the new helpers present.
 2. Drain: refuses if the keeper's `pauseFile` exists (a STOP is never cleared). Writes
    its own marker there, waits two intervals, and requires the running keeper's last
    journal event to be idle (`VPN_KEEP_ON`, `RELOGIN OK`, `UP after`, `GIVEUP after`).

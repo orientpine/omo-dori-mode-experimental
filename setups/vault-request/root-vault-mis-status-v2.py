@@ -15,7 +15,8 @@ import tempfile
 import time
 from pathlib import Path
 
-KEEP = Path("opt/dori-vault-keeper/src/skills/dori-mode/setups/moodori-vpn-keep")
+SRC = Path("opt/dori-vault-keeper/src")
+KEEP = SRC / "skills/dori-mode/setups/moodori-vpn-keep"
 LIB = Path("usr/local/libexec/dori-vault")
 CFG = Path("etc/dori-vault/dori-vault.json")
 POLICY = Path("etc/dori-vault/mis-status.json")
@@ -23,11 +24,12 @@ STATE = Path("var/lib/dori-vault/state/vpn-keep")
 UNIT = "dori-vault-vpn-keep.service"
 BUN = "/opt/dori-vault-keeper/bin/bun"
 VAULT_UID = 994
-# Keepers this release may replace: #597 (installed pin on the vault host) and #605.
-OLD_KEEPS = {
-    "80a58c885cf3eb22975b4c44f98e389873cd4bf3f8a77c4801dc348dde4558a1",
-    "1c9f0184863b5399d7bf7fcf5acf70d6fa33dc55eaa84257d409b3fc82d13044",
-}
+# This release starts only from the #605 keeper (merge d0be5c89) that the combined
+# owner line of 2026-12-09 publishes: its keep.ts and its whole source tree. It never
+# performs the #597 -> #605 keeper jump itself.
+OLD_KEEP = "1c9f0184863b5399d7bf7fcf5acf70d6fa33dc55eaa84257d409b3fc82d13044"
+OLD_TREE = "2e1bca2cbc58989e80664b6647241cc083c4bce9f46daef1f397210a3936925c"
+PRE_COMBINED_KEEP = "80a58c885cf3eb22975b4c44f98e389873cd4bf3f8a77c4801dc348dde4558a1"
 BASE_CHECKER = "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a"
 FILES = ("vault-edge.ts", "mis-status.ts", "mis-owner-read", "keep.ts")
 PINS = {
@@ -73,6 +75,28 @@ def replace(p, data, mode, group=None):
         Path(temp).unlink(missing_ok=True)
 
 
+def tree(path, uid):
+    """Same digest as the combined line's release.py tree(): sha256 of
+    '<file sha256>  ./<relative path>' lines in byte order of the path."""
+    h = hashlib.sha256()
+    for p in sorted(path.rglob("*"), key=lambda p: os.fsencode(str(p))):
+        st = p.lstat()
+        need(st.st_uid == uid and not st.st_mode & 0o022)
+        if stat.S_ISDIR(st.st_mode):
+            continue
+        need(stat.S_ISREG(st.st_mode))
+        h.update(f"{digest(p.read_bytes())}  ./{p.relative_to(path)}\n".encode())
+    return h.hexdigest()
+
+
+def keeper_pinned(root, uid):
+    keep = digest(regular(root / KEEP / "keep.ts", uid))
+    if keep == PRE_COMBINED_KEEP:
+        raise RuntimeError("keeper is still #597: run the combined owner line (keeper re-pin to #605) first")
+    if keep != OLD_KEEP or tree(root / SRC, uid) != OLD_TREE:
+        raise RuntimeError("keeper is not the #605 tree the combined owner line installs")
+
+
 def paths(root):
     return {n: root / (LIB if n == "mis-owner-read" else KEEP) / n for n in FILES}
 
@@ -101,7 +125,7 @@ def apply(root, stage, uid, vault_uid=VAULT_UID):
             st = d.lstat()
             need(stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o022)
             d = d.parent
-    need(digest(regular(files["keep.ts"], uid)) in OLD_KEEPS)
+    keeper_pinned(root, uid)
     need(digest(regular(root / LIB / "check-card-discord", uid)) == BASE_CHECKER)
     original = regular(cfg, uid)
     conf = json.loads(original)
@@ -297,6 +321,7 @@ def main(argv):
             need(digest(regular(p, 0)) == PINS[n])
         return probe_and_policy(url, stage)
     staged(stage, 0)
+    keeper_pinned(Path("/"), 0)
     for prop, wanted in [("LoadState", "loaded"), ("ActiveState", "active"), ("User", "dori-vault")]:
         need(cmd("/usr/bin/systemctl", "show", "-p", prop, "--value", UNIT) == wanted)
     keep = json.loads(regular(Path("/etc/dori-vault/vpn-keep.json"), 0))

@@ -91,15 +91,26 @@ class MisStatus(unittest.TestCase):
             for f in [root, *root.rglob("*"), *stage.iterdir()]:
                 f.chmod(0o700 if f.is_dir() else 0o600)
             apply = INSTALL["apply"]
-            with self.assertRaises(ValueError):
-                apply(root, stage, os.geteuid(), os.geteuid())
+            uid = os.geteuid()
+            with self.assertRaisesRegex(RuntimeError, "not the #605 tree"):
+                apply(root, stage, uid, uid)
+            with patch.dict(apply.__globals__, PRE_COMBINED_KEEP=hashlib.sha256(old).hexdigest()), \
+                    self.assertRaisesRegex(RuntimeError, "run the combined owner line"):
+                apply(root, stage, uid, uid)
+            pinned = dict(OLD_KEEP=hashlib.sha256(old).hexdigest(), OLD_TREE=INSTALL["tree"](root / INSTALL["SRC"], uid))
+            (keep / "stray.ts").write_bytes(b"not in the #605 tree")
+            (keep / "stray.ts").chmod(0o600)
+            with patch.dict(apply.__globals__, pinned), self.assertRaisesRegex(RuntimeError, "not the #605 tree"):
+                apply(root, stage, uid, uid)
+            (keep / "stray.ts").unlink()
             self.assertEqual(json.loads(cfg.read_text()), existing)
-            with patch.dict(apply.__globals__, OLD_KEEPS={hashlib.sha256(old).hexdigest()}):
+            self.assertFalse((stage / "before-mis-status").exists())
+            with patch.dict(apply.__globals__, pinned):
                 def install():
                     apply(root, stage, os.geteuid(), os.geteuid())
 
                 def refused_before_writes():
-                    with self.assertRaises((OSError, ValueError)):
+                    with self.assertRaises((OSError, ValueError, RuntimeError)):
                         install()
                     self.assertFalse((stage / "before-mis-status").exists())
                     self.assertEqual(json.loads(cfg.read_text()), existing)
@@ -119,7 +130,7 @@ class MisStatus(unittest.TestCase):
                     refused_before_writes()
                     f.write_bytes(blob)
                 install()
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(RuntimeError, "not the #605 tree"):
                     install()
             conf = json.loads(cfg.read_text())
             self.assertEqual(conf["requests"].pop("portal.mis.status")["kind"], "read")
