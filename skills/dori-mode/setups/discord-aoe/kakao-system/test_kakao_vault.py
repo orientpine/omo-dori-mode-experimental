@@ -36,6 +36,8 @@ with open(log, "a") as f:
     f.write(json.dumps(entry) + "\\n")
 if args[:2] == ["message", "list"]:
     print("fake list of", args[2])
+if args[:2] == ["chat", "list"] and Path(log + ".rooms").exists():
+    print(Path(log + ".rooms").read_text())
 sys.exit(1 if Path(log + ".fail").exists() else 0)
 """
 # kakao-card-check as kakao-vault sees it: argv in, ok (exit 0) or one refusal code out.
@@ -86,6 +88,11 @@ class Watcher:
         self.thread.join(timeout=5)
 
 
+def shown(name: str) -> str:
+    """The name a sent file arrives under: any valid name with the outbox file's extension."""
+    return f"저녁 사진 (1).{name.rsplit('.', 1)[1]}"
+
+
 class VaultFixture(unittest.TestCase):
     def setUp(self) -> None:
         self.root = root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -120,6 +127,13 @@ class VaultFixture(unittest.TestCase):
         path = self.root / "reply-rooms.json"
         path.write_text(json.dumps({"rooms": rooms, "confirm_authors": authors or [], "ask_rooms": asked or []}))
         path.chmod(0o640)
+
+    def checker_words(self) -> list[str]:
+        """kakao-card-check's words after the caller's absolute deadline, which is kakao-vault's start + 7.5 s at most."""
+        words = json.loads(self.card.read_bytes())
+        self.assertEqual(words[0], "--until")
+        self.assertLessEqual(float(words[1]), vault.START + vault.CHECK_TIMEOUT - vault.SPEND_MARGIN + 0.001)
+        return words[2:]
 
     def approve_cards(self, answer: str = "ok") -> None:
         Path(str(self.card) + ".answer").write_text(answer)
@@ -168,11 +182,11 @@ class KakaoVaultTests(VaultFixture):
         self.allow({})
         self.approve_cards()
         sha, name = self.draft("hi"), self.file(b"photo")
-        for request, args in (("kakao.reply", ["family", sha]), ("kakao.send-file", ["family", name]),
+        for request, args in (("kakao.reply", ["family", sha]), ("kakao.send-file", ["family", name, shown(name)]),
                               ("kakao.leave", ["family"])):
             with self.subTest(request=request):
                 self.assertEqual(self.check(request, args, LINK), (2, "KAKAO_VAULT_REFUSED room-not-allowed"))
-        for words in (("--send", "family", sha), ("--send-file", "family", name), ("--leave", "family")):
+        for words in (("--send", "family", sha), ("--send-file", "family", name, shown(name)), ("--leave", "family")):
             self.assertEqual(self.call(*words), (2, "KAKAO_VAULT_REFUSED room-not-allowed"))
         self.assertEqual((self.sends(), self.card.exists()), ([], False))
 
@@ -208,7 +222,7 @@ class KakaoVaultTests(VaultFixture):
     def test_owner_card_gets_the_exact_request_and_its_refusal_stops_the_send(self) -> None:
         sha = self.draft("카드 답")
         self.assertEqual(self.check("kakao.reply", ["other", sha], LINK), (2, "KAKAO_VAULT_REFUSED card"))
-        self.assertEqual(json.loads(self.card.read_bytes()), ["card", "kakao.reply", LINK, "other", sha])
+        self.assertEqual(self.checker_words(), ["card", "kakao.reply", LINK, "other", sha])
         self.assertFalse((self.root / "drafts" / f"{sha}.txt").exists())  # a refused check removes the draft
         self.approve_cards()
         sha = self.draft("카드 답")
@@ -263,27 +277,27 @@ class KakaoVaultTests(VaultFixture):
         data = b"\x89PNG fake photo bytes"
         name = self.file(data, "png")
         proof = self.name_call(FAMILY, "62")
-        self.assertEqual(self.check("kakao.send-file", ["family", name], proof), (0, ""))
-        self.assertEqual(self.call("--send-file", "family", name), (0, "KAKAO_VAULT_DONE send-file family"))
+        self.assertEqual(self.check("kakao.send-file", ["family", name, shown(name)], proof), (0, ""))
+        self.assertEqual(self.call("--send-file", "family", name, shown(name)), (0, "KAKAO_VAULT_DONE send-file family"))
         self.assertEqual(self.sends(), [{"argv": ["message", "upload-tar", FAMILY],
-                                         "files": [[name, hashlib.sha256(data).hexdigest()]]}])
+                                         "files": [[shown(name), hashlib.sha256(data).hexdigest()]]}])
         self.assertEqual(list((self.root / "outbox").iterdir()), [])
         self.assertEqual(list((self.root / "state").iterdir()), [])
         again = self.file(b"another photo")
-        self.assertEqual(self.check("kakao.send-file", ["family", again], proof), (2, "KAKAO_VAULT_REFUSED trigger-used"))
+        self.assertEqual(self.check("kakao.send-file", ["family", again, shown(again)], proof), (2, "KAKAO_VAULT_REFUSED trigger-used"))
         self.assertEqual(list((self.root / "outbox").iterdir()), [])  # a refused upload does not stay in the outbox
 
     def test_send_file_refuses_a_swapped_missing_or_linked_file(self) -> None:
         name = self.file(b"approved bytes")
         (self.root / "outbox" / name).write_bytes(b"swapped after approval")
-        self.assertEqual(self.call("--send-file", "family", name), (2, "KAKAO_VAULT_REFUSED file-hash"))
-        self.assertEqual(self.call("--send-file", "family", "0" * 64 + ".jpg"), (2, "KAKAO_VAULT_REFUSED file-missing"))
+        self.assertEqual(self.call("--send-file", "family", name, shown(name)), (2, "KAKAO_VAULT_REFUSED file-hash"))
+        self.assertEqual(self.call("--send-file", "family", "0" * 64 + ".jpg", "사진.jpg"), (2, "KAKAO_VAULT_REFUSED file-missing"))
         target = self.root / "secret.jpg"
         target.write_bytes(b"not in the outbox")
         linked = hashlib.sha256(target.read_bytes()).hexdigest() + ".jpg"
         (self.root / "outbox" / linked).symlink_to(target)
-        self.assertEqual(self.call("--send-file", "family", linked), (2, "KAKAO_VAULT_REFUSED file-hash"))
-        self.assertEqual(self.call("--send-file", "family", self.file(b"")), (2, "KAKAO_VAULT_REFUSED file-size"))
+        self.assertEqual(self.call("--send-file", "family", linked, shown(linked)), (2, "KAKAO_VAULT_REFUSED file-hash"))
+        self.assertEqual(self.call("--send-file", "family", self.file(b""), "빈 사진.jpg"), (2, "KAKAO_VAULT_REFUSED file-size"))
         self.assertEqual(self.sends(), [])
 
     def test_leave_takes_only_an_owner_card(self) -> None:
@@ -333,8 +347,8 @@ class KakaoVaultTests(VaultFixture):
         self.reply("spouse", MARKER + " 2", LINK)
         self.reply("spouse", MARKER + " 3", self.name_call(SPOUSE, "82"))
         name = self.file(MARKER.encode())
-        self.check("kakao.send-file", ["other", name], LINK)
-        self.call("--send-file", "other", name)
+        self.check("kakao.send-file", ["other", name, shown(name)], LINK)
+        self.call("--send-file", "other", name, shown(name))
         self.call("--read", FAMILY, "5")
         text = self.log.read_text()
         self.assertEqual(len(self.sends()), 4)
@@ -363,6 +377,38 @@ class KakaoVaultTests(VaultFixture):
         self.assertEqual(self.sends(), [])
 
 
+class FileNameAndRoomsTests(VaultFixture):
+    def test_a_sent_file_needs_a_plain_name_with_its_own_extension(self) -> None:
+        self.approve_cards()
+        name = self.file(b"\x89PNG photo", "png")
+        for display in ("../x.png", "-x.png", ".x.png", "x.jpg", "x", "a/b.png", "x" * 90 + ".png", "탭\t.png"):
+            with self.subTest(display=display):
+                self.file(b"\x89PNG photo", "png")
+                self.assertEqual(self.check("kakao.send-file", ["family", name, display], LINK),
+                                 (2, "KAKAO_VAULT_REFUSED file-name"))
+                self.assertFalse((self.root / "outbox" / name).exists())  # a refused check removes the file
+        self.file(b"\x89PNG photo", "png")
+        self.assertEqual(self.call("--send-file", "family", name, "x.jpg"), (2, "KAKAO_VAULT_REFUSED file-name"))
+        self.assertEqual(self.sends(), [])
+        self.assertFalse(self.card.exists())
+
+    def test_rooms_blank_the_last_message_of_an_ask_room(self) -> None:
+        listed = [{"chat_id": FAMILY, "display_name": "가족", "last_message": {"message": "저녁 7시"}},
+                  {"chat_id": int(ASKED), "display_name": "1:1", "last_message": {"message": MARKER}}]
+        Path(str(self.sent) + ".rooms").write_text(json.dumps(listed, ensure_ascii=False))
+        rc, out = self.call("--rooms")
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out), [listed[0], {**listed[1], "last_message": None}])
+        self.assertNotIn(MARKER, out)
+        self.assertEqual(self.sends(), [{"argv": ["chat", "list", "--all"]}])
+
+    def test_rooms_output_that_is_not_a_chat_list_is_refused(self) -> None:
+        for text in ("not json", json.dumps({"chats": []}), json.dumps([1, 2])):
+            with self.subTest(text=text):
+                Path(str(self.sent) + ".rooms").write_text(text)
+                self.assertEqual(self.call("--rooms"), (2, "KAKAO_VAULT_REFUSED rooms-format"))
+
+
 class OwnerReplyBasisTests(VaultFixture):
     """The owner reply as kakao-vault hands it to kakao-card-check: ids, alias and hash in, a code out."""
 
@@ -370,11 +416,11 @@ class OwnerReplyBasisTests(VaultFixture):
         self.approve_cards()
         sha = self.draft("형수님 저녁 7시 괜찮대요")
         self.assertEqual(self.check("kakao.reply", ["spouse", sha], "reply:302"), (0, ""))
-        self.assertEqual(json.loads(self.card.read_bytes()), ["reply", "302", "spouse", sha])
+        self.assertEqual(self.checker_words(), ["reply", "302", "spouse", sha])
         self.assertEqual(self.call("--send", "spouse", sha)[0], 0)
         name = self.file(b"\x89PNG photo")
-        self.assertEqual(self.check("kakao.send-file", ["family", name], "reply:303"), (0, ""))
-        self.assertEqual(json.loads(self.card.read_bytes()), ["reply", "303", "family", name[:64]])
+        self.assertEqual(self.check("kakao.send-file", ["family", name, shown(name)], "reply:303"), (0, ""))
+        self.assertEqual(self.checker_words(), ["reply", "303", "family", name[:64], shown(name)])
         self.assertEqual(json.loads(self.log.read_text().splitlines()[0])["evidence"], "owner-reply")
 
     def test_the_helpers_code_is_kept_and_anything_else_is_owner_reply(self) -> None:

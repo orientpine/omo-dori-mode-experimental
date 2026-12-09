@@ -117,7 +117,7 @@ class OwnerCardTests(DiscordCheckFixture):
         return f"https://discord.com/channels/{GUILD}/{CARD_CHANNEL}/{message}"
 
     def line(self, name: str, args: list[str]) -> str:
-        canonical = json.dumps(args, separators=(",", ":")).encode()
+        canonical = json.dumps(args, ensure_ascii=False, separators=(",", ":")).encode()
         return f"vault: dori-kakao {name} {hashlib.sha256(canonical).hexdigest()}"
 
     def test_an_approved_card_for_this_exact_request_is_spent_once(self) -> None:
@@ -143,6 +143,14 @@ class OwnerCardTests(DiscordCheckFixture):
                 self.assertEqual(self.run_check("card", "kakao.reply", link, *args), (2, "card"))
         self.assertEqual(self.run_check("card", "kakao.other", cases[0][1], *args), (2, "card"))
         self.assertEqual(self.spent(), [])
+
+    def test_a_send_file_card_binds_its_display_name(self) -> None:
+        args = ["family", "a" * 64 + ".png", "저녁 사진.png"]
+        link = self.card_message("61", self.line("kakao.send-file", args))
+        self.assertEqual(self.run_check("card", "kakao.send-file", link, "family", "a" * 64 + ".png", "다른 이름.png"), (2, "card"))
+        self.assertEqual(self.run_check("card", "kakao.send-file", link, "family", "a" * 64 + ".png", "../x.png"), (2, "card"))
+        self.assertEqual(self.run_check("card", "kakao.send-file", link, *args), (0, ""))
+        self.assertEqual(self.spent(), ["61"])
 
     def test_no_card_channel_refuses_every_card_and_still_reads_owner_replies(self) -> None:
         args = ["family", "a" * 64]
@@ -230,6 +238,21 @@ class OwnerReplyTests(DiscordCheckFixture):
         # Ended by the deadline, not by Discord answering (the stalled answer comes after 5 s).
         self.assertLess(time.monotonic() - started, 3)
         self.assertEqual(self.spent(), [])
+
+    def test_a_sent_files_confirm_names_the_file(self) -> None:
+        sha = "f" * 64
+        reply = self.confirm("spouse", sha, content=f"spouse 에 이렇게 보낼게: 사진\n파일: 다른 이름.png\n`{sha}`")
+        self.assertEqual(self.run_check("reply", reply, "spouse", sha, "저녁 사진.png"), (2, "owner-reply-mismatch"))
+        reply = self.confirm("spouse", sha, ids=("311", "312"), content=f"spouse 에 이렇게 보낼게: 사진\n파일: 저녁 사진.png\n`{sha}`")
+        self.assertEqual(self.run_check("reply", reply, "spouse", sha, "저녁 사진.png"), (0, ""))
+
+    def test_nothing_is_spent_at_or_after_the_callers_deadline(self) -> None:
+        sha = "9" * 64
+        reply = self.confirm("spouse", sha)
+        self.assertEqual(self.run_check("--until", f"{time.time() - 1:.3f}", "reply", reply, "spouse", sha), (2, "late"))
+        self.assertEqual(self.run_check("--until", "soon", "reply", reply, "spouse", sha), (2, "config"))
+        self.assertEqual(self.spent(), [])
+        self.assertEqual(self.run_check("--until", f"{time.time() + 30:.3f}", "reply", reply, "spouse", sha), (0, ""))
 
     def test_bad_words_are_refused_before_any_read(self) -> None:
         for words in (("reply", "x", "spouse", "e" * 64), ("reply", "302", "Bad", "e" * 64), ("reply", "302", "spouse", "e"),

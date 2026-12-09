@@ -154,13 +154,13 @@ with exactly the commands OkDori's `sudo -u dori-kakao /opt/dori-kakao/bin/kakao
 
 | kakao (OkDori) | request | basis |
 |---|---|---|
-| `chat list --all` | `kakao.rooms` (120 s) | none |
+| `chat list --all` | `kakao.rooms` (120 s; an `ask_rooms` chat's last message is blanked) | none |
 | `message list <chat> -n N` | `kakao.read` / `kakao.read-asked` (120 s) | none / owner card for a room in `ask_rooms` |
 | `member list <chat>` | `kakao.members` / `kakao.members-asked` | none / owner card for a room in `ask_rooms` |
 | `message mark-read <chat> <log>` | `kakao.mark-read` / `kakao.mark-read-asked` | none / owner card for a room in `ask_rooms` |
 | `whoami` | `kakao.whoami` | none |
 | `message send` | `kakao.reply <alias> <sha256>` | owner card, owner reply, or `kakao:<chat>/<log>` name-call |
-| `message upload-tar` | `kakao.send-file <alias> <sha256>.<ext>` (600 s) | owner card, owner reply, or name-call |
+| `message upload-tar` | `kakao.send-file <alias> <sha256>.<ext> <name>` (600 s; sent as `<name>`, same extension) | owner card, owner reply, or name-call |
 | `chat leave` | `kakao.leave <alias>` | owner card |
 
 Sends and leaves name a room by alias from the root-owned allow-list `/etc/dori-kakao/reply-rooms.json`
@@ -170,20 +170,23 @@ refused. A name-call is a message in that same room at most 30 minutes old that 
 (`reply:<message id>`) is the owner's ok-type Discord reply, at most 30 minutes old, to the lead bot's unedited
 confirm posted before it in the confirm channel (`owner_reply` in `dori-kakao.json`), itself at most 30 minutes
 old. The confirm's first line is `<alias> 에 이렇게 보낼게: <summary>` and its last line is the body's full
-sha256 as inline code; the lead writes that text, so the owner approves the lead's summary while the hash binds
+sha256 as inline code (a sent file's confirm also has a `파일: <name>` line); the lead writes that text, so the owner approves the lead's summary while the hash binds
 the exact body. The reply is read under one 8-second deadline; the reply and the confirm it answers are spent
 together in the vault's card ledger, only when every read finished in time, so one confirm authorizes one send.
 ⛔ on either message or any other answer refuses it. Cards and owner replies are read by
 `kakao-card-check`, which `kakao-vault` runs as `dori-vault` through one fixed sudo rule
 (`dori-kakao ALL=(dori-vault) NOPASSWD: NOSETENV: /usr/local/libexec/dori-vault/kakao-card-check`): it uses the
 vault's own card bot (`discord_card` of `dori-vault.json`), its token never leaves `/var/lib/dori-vault`, and
-`dori-kakao` gets back only ok or a refusal code. With no card bot in `dori-vault.json`, the install makes the
-gate's own bot (`owner_proof` of `/etc/dori-gate/config.json`, 1561048071851213013) the vault's: root copies its
+`dori-kakao` gets back only ok or a refusal code, and the check never spends anything after kakao-vault's own
+deadline. With no card bot in `dori-vault.json` and `--install --gate-bot-approval <the owner's message id>`, the
+install makes the gate's own bot (`owner_proof` of `/etc/dori-gate/config.json`, 1561048071851213013) the vault's: root copies its
 token to `/var/lib/dori-vault/keys/card/discord.env` (`dori-vault` 0600) and writes `discord_card` with no card
 channel. Owner replies are read with it; owner cards stay refused until a card channel, one the gate never posts
 in, and something that posts vault cards exist. A gate card cannot count as a vault card (no allowed channel, and
 gate card titles carry no line breaks), and a vault card is never a gate basis (the gate acts only on cards it
-recorded itself). Rollback removes that `discord_card`, if unchanged, and the token copy. A `confirm` room or a name-call by a `confirm_authors` id (the spouse
+recorded itself). Rollback removes that `discord_card`, if unchanged, and the token copy. Without that approval, cards and owner
+replies stay refused. A vault card bot whose owner is not `DORI_DISCORD_OWNER` stops the install. `--test-send`
+spends its basis in the same card ledger. A `confirm` room or a name-call by a `confirm_authors` id (the spouse
 rule) takes the owner card or the owner reply, never a name-call. A refused `kakao.reply` or `kakao.send-file`
 check removes the named draft or file. Every request naming a chat passes the
 `ask_rooms` gate; its `-asked` form takes an owner card. The body goes to

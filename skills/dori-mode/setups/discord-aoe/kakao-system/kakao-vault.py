@@ -3,12 +3,14 @@
 
     kakao-vault --check                 card_checker: one JSON request on stdin, exit 0 approves
     kakao-vault --send ALIAS SHA256     kakao.reply: the draft <SHA256>.txt from the drafts directory
-    kakao-vault --send-file ALIAS FILE  kakao.send-file: FILE = <sha256>.<ext> from the outbox
+    kakao-vault --send-file ALIAS FILE NAME  kakao.send-file: FILE = <sha256>.<ext> from the outbox, sent as NAME
+                                        (same extension; bound into the card, and a "파일: NAME" line of the confirm)
+    kakao-vault --rooms                 kakao.rooms: chat list --all, with the last message of an ask_rooms chat blanked
     kakao-vault --leave ALIAS           kakao.leave
     kakao-vault --read CHAT COUNT       kakao.read: refuses a room the owner keeps for his ask (ask_rooms)
     kakao-vault --read-asked CHAT COUNT kakao.read-asked: that read, after an owner card
     kakao-vault --members[-asked] CHAT  kakao.members[-asked]; --mark-read[-asked] CHAT LOG  kakao.mark-read[-asked]
-kakao.rooms and kakao.whoami run /opt/dori-kakao/bin/kakao directly. Together they
+kakao.whoami runs /opt/dori-kakao/bin/kakao directly. Together they
 are OkDori's kakao command set and no more, with no count limits (owner 1580208472912568363: OkDori's level).
 
 Rooms to send to or leave are aliases in the root-owned allow-list (reply-rooms.json: rooms alias -> chat id and
@@ -73,6 +75,8 @@ WATCHER_UID: int | None = None
 ALIAS = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 SHA = re.compile(r"[0-9a-f]{64}")
 FILE = re.compile(r"([0-9a-f]{64})\.[a-z0-9]{1,8}")
+# The name a sent file arrives under: plain, no path, no leading '-' or '.', the outbox file's own extension.
+DISPLAY = re.compile(r"[0-9A-Za-z가-힣ㄱ-ㅎㅏ-ㅣ_()][0-9A-Za-z가-힣ㄱ-ㅎㅏ-ㅣ._() -]{0,78}\.([a-z0-9]{1,8})")
 CHAT = re.compile(r"[0-9]{1,20}")
 COUNT = re.compile(r"[1-9][0-9]{0,2}")
 TRIGGER = re.compile(r"kakao:([0-9]{1,20})/([0-9]{1,20})")
@@ -86,8 +90,11 @@ MAX_FILE = 64 * 1024
 MAX_REPLY = 16384
 MAX_OUTPUT = 1024 * 1024
 TRIGGER_AGE = 30 * 60
-# Over kakao-card-check's own 8 s, under the wrapper's 10-second checker bound.
+# From this process's start, under the wrapper's 10-second checker bound. kakao-card-check gets an absolute
+# deadline 1.5 s before this one and never spends a reply, confirm or card after it.
+START = time.time()
 CHECK_TIMEOUT = 9
+SPEND_MARGIN = 1.5
 # Each stays under its request's wrapper bound (dori-kakao.json: 30 s default, 120 s reads, 600 s send-file).
 KAKAO_TIMEOUT = 25
 READ_TIMEOUT = 110
@@ -260,9 +267,11 @@ def name_call(target: Room, proof: str, now: float) -> None:
 
 def discord_check(words: list[str], fallback: str) -> None:
     """kakao-card-check as dori-vault: only ok, or one refusal code, comes back to this account."""
+    until = START + CHECK_TIMEOUT - SPEND_MARGIN
     try:
-        result = subprocess.run([*DISCORD_CHECK, *words], stdin=subprocess.DEVNULL, capture_output=True, cwd="/",
-                                timeout=CHECK_TIMEOUT, check=False)
+        result = subprocess.run([*DISCORD_CHECK, "--until", f"{until:.3f}", *words], stdin=subprocess.DEVNULL,
+                                capture_output=True, cwd="/", timeout=max(START + CHECK_TIMEOUT - time.time(), 0.1),
+                                check=False)
     except (OSError, subprocess.TimeoutExpired):
         raise Refused(fallback) from None
     if result.returncode != 0:
@@ -271,7 +280,7 @@ def discord_check(words: list[str], fallback: str) -> None:
 
 
 def basis(target: Room | None, proof: str, now: float, record: dict, name: str, args: list[str],
-          alias: str = "", digest: str = "") -> None:
+          alias: str = "", digest: str = "", display: str | None = None) -> None:
     if proof.startswith("kakao:"):
         record["evidence"] = "kakao"
         if target is None:
@@ -284,7 +293,7 @@ def basis(target: Room | None, proof: str, now: float, record: dict, name: str, 
         match = REPLY.fullmatch(proof)
         if not match:
             raise Refused("owner-reply")
-        discord_check(["reply", match[1], alias, digest], "owner-reply")
+        discord_check(["reply", match[1], alias, digest, *([display] if display else [])], "owner-reply")
     else:
         record["evidence"] = "card"
         discord_check(["card", name, proof, *args], "card")
@@ -316,13 +325,14 @@ def check(stdin: BinaryIO, now: float, record: dict) -> None:
                 if SHA.fullmatch(sha):
                     (DRAFTS / f"{sha}.txt").unlink(missing_ok=True)
                 raise
-        case "kakao.send-file", [alias, file]:
+        case "kakao.send-file", [alias, file, display]:
             record.update(alias=alias, sha=file[:12])
             try:
+                shown(display, file)
                 target = room(alias)
                 fd, record["bytes"] = outbox(file)
                 os.close(fd)
-                basis(target, proof, now, record, name, args, alias, file[:64])
+                basis(target, proof, now, record, name, args, alias, file[:64], display)
             except Refused:
                 if FILE.fullmatch(file):
                     (OUTBOX / file).unlink(missing_ok=True)
@@ -376,16 +386,23 @@ class Hashing:
         return data
 
 
-def send_file(alias: str, name: str, record: dict) -> int:
+def shown(display: str, file: str) -> None:
+    match = DISPLAY.fullmatch(display)
+    if not match or not FILE.fullmatch(file) or match[1] != file.rsplit(".", 1)[1]:
+        raise Refused("file-name")
+
+
+def send_file(alias: str, name: str, display: str, record: dict) -> int:
     record.update(alias=alias, sha=name[:12])
     try:
+        shown(display, name)
         target = room(alias)
         fd, size = outbox(name)
         record["bytes"] = size
         # One private copy, hashed as it is taken: the lead's file cannot change between the check and the upload.
         with os.fdopen(fd, "rb") as source, tempfile.TemporaryFile(dir=SCRATCH) as tar:
             hashing = Hashing(source)
-            member = tarfile.TarInfo(name)
+            member = tarfile.TarInfo(display)
             member.size, member.mode = size, 0o600
             try:
                 with tarfile.open(fileobj=tar, mode="w") as archive:
@@ -420,6 +437,25 @@ def in_room(how: str, args: list[str], out: BinaryIO) -> int:
     return rc
 
 
+def rooms(out: BinaryIO) -> int:
+    """chat list --all as OkDori gets it, except that a room kept for the owner's ask shows no last message (D-K5)."""
+    asked = allow_list().ask_rooms
+    rc, output = kakao(["chat", "list", "--all"], timeout=READ_TIMEOUT)
+    if rc == 0:
+        try:
+            chats = json.loads(output)
+        except (ValueError, RecursionError):
+            raise Refused("rooms-format") from None
+        if not isinstance(chats, list) or not all(isinstance(c, dict) for c in chats):
+            raise Refused("rooms-format")
+        for chat in chats:
+            if str(chat.get("chat_id")) in asked:
+                chat["last_message"] = None
+        output = json.dumps(chats, ensure_ascii=False).encode() + b"\n"
+    out.write(output)
+    return rc
+
+
 def main(words: list[str], stdin: BinaryIO, out: BinaryIO, err: BinaryIO,
          clock: Callable[[], float] = time.time) -> int:
     now = clock()
@@ -438,8 +474,10 @@ def main(words: list[str], stdin: BinaryIO, out: BinaryIO, err: BinaryIO,
                     rc = 0
                 case ["--send", alias, sha]:
                     rc = send(alias, sha, record)
-                case ["--send-file", alias, name]:
-                    rc = send_file(alias, name, record)
+                case ["--send-file", alias, name, display]:
+                    rc = send_file(alias, name, display, record)
+                case ["--rooms"]:
+                    rc = rooms(out)
                 case ["--leave", alias]:
                     record["alias"] = alias
                     rc = kakao(["chat", "leave", room(alias).chat])[0]

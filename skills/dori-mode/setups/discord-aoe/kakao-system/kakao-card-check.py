@@ -2,8 +2,11 @@
 """Owner card and owner reply reads for kakao-vault, run as dori-vault so the vault card bot's token never leaves
 /var/lib/dori-vault (kakao-vault reaches it only as `sudo -n -u dori-vault -- <this> ...`).
 
-    kakao-card-check card NAME LINK [ARG...]      an owner card for dori-kakao's NAME ARG... (vault: dori-kakao ...)
-    kakao-card-check reply REPLY_ID ALIAS SHA256  the owner's ok-type reply to the lead bot's confirm of ALIAS, SHA256
+    kakao-card-check [--until T] card NAME LINK [ARG...]            an owner card for dori-kakao's NAME ARG...
+    kakao-card-check [--until T] reply REPLY_ID ALIAS SHA256 [FILE]  the owner's ok-type reply to the lead bot's confirm;
+                                                                    a sent file's confirm also has a "파일: FILE" line
+T is the caller's own deadline (unix seconds): nothing is spent at or after it, so a caller that gave up never finds
+its reply, confirm or card used.
 The card bot, owner, channels, token and ledger are dori-vault.json's discord_card; the confirm channel and the bot that
 posts confirms are owner_reply of dori-kakao.json. Exit 0 approves and spends the card, or the reply and its confirm,
 in that ledger. Otherwise exit 2 with one refusal code on stdout: never a token, body, response or link."""
@@ -32,6 +35,8 @@ ACCOUNT = "dori-kakao"
 NAMES = frozenset({"kakao.reply", "kakao.send-file", "kakao.leave", "kakao.read-asked", "kakao.members-asked",
                    "kakao.mark-read-asked"})
 ARG = re.compile(r"[a-z0-9][a-z0-9.-]{0,79}")
+DISPLAY = re.compile(r"[0-9A-Za-z가-힣ㄱ-ㅎㅏ-ㅣ_()][0-9A-Za-z가-힣ㄱ-ㅎㅏ-ㅣ._() -]{0,78}\.[a-z0-9]{1,8}")
+UNTIL = re.compile(r"[0-9]{9,11}(?:\.[0-9]{1,6})?")
 ID = re.compile(r"[1-9][0-9]{0,19}")
 ALIAS = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 SHA = re.compile(r"[0-9a-f]{64}")
@@ -94,7 +99,9 @@ def consume(lib: dict, path: Path, rows: list[tuple[str, str]]) -> None:
 
 
 def owner_card(lib: dict, card: dict, name: str, link: str, args: list[str]) -> list[tuple[str, str]]:
-    if name not in NAMES or len(args) > 3 or not all(ARG.fullmatch(a) for a in args):
+    plain = args[:2] if name == "kakao.send-file" else args
+    if (name not in NAMES or len(args) > 3 or not all(ARG.fullmatch(a) for a in plain)
+            or (name == "kakao.send-file" and (len(args) != 3 or not DISPLAY.fullmatch(args[2])))):
         raise Refused("card")
     expected = lib["Operation"](ACCOUNT, name, args).card_line()
     match = lib["LINK"].fullmatch(link)
@@ -120,8 +127,9 @@ def owner_card(lib: dict, card: dict, name: str, link: str, args: list[str]) -> 
 
 
 def owner_reply(lib: dict, card: dict, reply_cfg: dict, reply_id: str, alias: str, digest: str,
-                now: float) -> list[tuple[str, str]]:
-    if not (ID.fullmatch(reply_id) and ALIAS.fullmatch(alias) and SHA.fullmatch(digest)):
+                now: float, file: str | None = None) -> list[tuple[str, str]]:
+    if not (ID.fullmatch(reply_id) and ALIAS.fullmatch(alias) and SHA.fullmatch(digest)
+            and (file is None or DISPLAY.fullmatch(file))):
         raise Refused("owner-reply")
     owner, channel, bot = card["owner_id"], reply_cfg["channel_id"], reply_cfg["bot_id"]
     discord = lib["Discord"](lib["read_token"](Path(card["token_env"])))
@@ -156,6 +164,9 @@ def owner_reply(lib: dict, card: dict, reply_cfg: dict, reply_id: str, alias: st
             raise Refused("owner-reply-mismatch")
     if not first or not last or first[1] != alias or last[1] != digest:
         raise Refused("owner-reply-mismatch")
+    # A sent file's name is what the recipient sees: the owner approves it with the rest.
+    if file is not None and f"파일: {file}" not in lines[1:-1]:
+        raise Refused("owner-reply-mismatch")
     if not asked <= replied or not 0 <= now - asked <= REPLY_AGE:
         raise Refused("owner-reply-stale")
     for path in (reply_path, confirm_path):
@@ -166,10 +177,21 @@ def owner_reply(lib: dict, card: dict, reply_cfg: dict, reply_id: str, alias: st
 
 
 def main(words: list[str], out: BinaryIO, clock: Callable[[], float] = time.time) -> int:
-    now, deadline = clock(), time.monotonic() + DEADLINE
-    previous = signal.signal(signal.SIGALRM, late)
-    signal.setitimer(signal.ITIMER_REAL, DEADLINE)
+    now = clock()
+    # The caller's own deadline bounds this one; spending stops a margin before it.
+    until = time.time() + DEADLINE
+    if words[:1] == ["--until"]:
+        if len(words) < 2 or not UNTIL.fullmatch(words[1]):
+            out.write(b"config\n")
+            return 2
+        until, words = min(until, float(words[1])), words[2:]
+    seconds = until - time.time()
     code, used = "config", "used"
+    if seconds <= 0:
+        out.write(b"late\n")
+        return 2
+    previous = signal.signal(signal.SIGALRM, late)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
         lib = runpy.run_path(str(CARD_LIB))
         errors = (lib["Refused"], OSError, ValueError, KeyError, TypeError, RecursionError, http.client.HTTPException)
@@ -179,9 +201,9 @@ def main(words: list[str], out: BinaryIO, clock: Callable[[], float] = time.time
                 case ["card", name, link, *args]:
                     code, used = "card", "card"
                     rows = owner_card(lib, card, name, link, args)
-                case ["reply", reply_id, alias, digest]:
+                case ["reply", reply_id, alias, digest, *file] if len(file) <= 1:
                     code, used = "owner-reply", "owner-reply-used"
-                    rows = owner_reply(lib, card, reply_cfg, reply_id, alias, digest, now)
+                    rows = owner_reply(lib, card, reply_cfg, reply_id, alias, digest, now, file[0] if file else None)
                 case _:
                     raise Refused("config")
         except errors:
@@ -190,7 +212,7 @@ def main(words: list[str], out: BinaryIO, clock: Callable[[], float] = time.time
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, previous)
         # Spent only when every read finished in time, so the wrapper still runs the send after this.
-        if time.monotonic() > deadline:
+        if time.time() >= until:
             raise Refused(f"{code}-late" if code == "owner-reply" else code)
         try:
             consume(lib, Path(card["replay_ledger"]), rows)
