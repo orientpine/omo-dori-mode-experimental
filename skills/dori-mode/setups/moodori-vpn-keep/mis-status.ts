@@ -23,8 +23,13 @@ type Site = {
   idColumn: string; stateColumn: string; dateColumn: string; mapping: Record<string, State>;
   menu?: Menu; queries: Record<string, Query>;
 };
-export type Load = { sleep: (ms: number) => Promise<void>; deadlineMs: number };
-const realLoad: Load = { sleep: ms => Bun.sleep(ms), deadlineMs: 12_000 };
+// One absolute end time per read: every wait and every CDP call is clipped to it.
+export type Load = { sleep: (ms: number) => Promise<void>; end: number };
+// vault-request's capture() SIGKILLs a helper 30 s after starting it. The read (tab
+// open, page, menu, list) must end by READ_MS after the helper started; past that
+// at most one evaluate (3 s) and the tab close (2 s) remain, so the helper ends near
+// 25 s and the tab is always closed before the kill.
+const READ_MS = 20_000;
 
 const AUTH = "owner_auth_required";
 const OFF_POLLS = 4; // consecutive loaded off-list polls (about 1 s) before it counts as a sign-in page
@@ -37,8 +42,12 @@ const propPath = (path: unknown): path is string[] => Array.isArray(path) && pat
 // Read-only: a function whose name suggests a write is never called.
 const WRITES = /save|submit|insert|update|delete|remove|approv|confirm|send|exec|regist|cancel|upload|print/i;
 const safeCall = (path: unknown): path is string[] => propPath(path) && !WRITES.test(path[path.length - 1]!);
-const validMenu = (m: Menu) => safeCall(m.call) && typeof m.arg === "string" && m.arg.length > 0 && m.arg.length <= 400
-  && (m.search === undefined || safeCall(m.search));
+// The probes offer only these names; the policy is held to the same lists (the
+// serialized page functions repeat them because they cannot import).
+const OPENS = /open|menu|move|goto|link/i, SEARCHES = /search|retriev|inquir|select|query/i;
+const validMenu = (m: Menu) => safeCall(m.call) && (m.call.at(-1) === "set_formurl" || OPENS.test(m.call.at(-1)!))
+  && typeof m.arg === "string" && m.arg.length > 0 && m.arg.length <= 400
+  && (m.search === undefined || (safeCall(m.search) && SEARCHES.test(m.search.at(-1)!)));
 
 export function project(raw: unknown, kind: Query["kind"]): Answer {
   if (!raw || typeof raw !== "object" || !("date" in raw) || !day(raw.date)) return fail();
@@ -285,7 +294,9 @@ export type MenuTree = { menus: { path: string[]; rows: { id: string; label: str
 export function cleanMenuTree(raw: unknown): MenuTree {
   const r = raw as { menus?: unknown; calls?: unknown } | null;
   if (!r || typeof r !== "object" || !Array.isArray(r.menus)) return fail();
-  const text = (v: unknown, max: number) => typeof v === "string" && v.length > 0 && v.length <= max && !/[\u0000-\u001f\u007f]/.test(v) ? v : null;
+  // Labels reach root's terminal: no C0/C1 controls (an 8-bit CSI included), DEL or bidi overrides.
+  const text = (v: unknown, max: number) => typeof v === "string" && v.length > 0 && v.length <= max
+    && !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(v) ? v : null;
   return {
     menus: r.menus.slice(0, 8).flatMap((m: { path?: unknown; rows?: unknown }) => {
       const p = cleanPath(m?.path);
@@ -385,15 +396,17 @@ export async function evaluate(tab: Tab, expression: string): Promise<unknown> {
 export async function load(tab: Tab, url: string, check: string, o: Load, loaded?: () => Promise<boolean>) {
   await tab.call("Page.enable");
   await tab.call("Network.enable");
-  const nav = await tab.call("Page.navigate", { url }, 8000);
+  const nav = await tab.call("Page.navigate", { url }, left(o, 8000));
   if (nav.errorText) fail();
   await until(tab, check, o, loaded);
 }
 
 // `loaded`, when given, is consulted on every poll (so it can observe a load in
 // progress) and must also agree before a "ready" page counts.
+const left = (o: Load, cap: number) => Math.max(0, Math.min(cap, o.end - Date.now()));
+
 async function until(tab: Tab, check: string, o: Load, loaded?: () => Promise<boolean>) {
-  const end = Date.now() + o.deadlineMs;
+  const end = o.end;
   for (let off = 0; ;) {
     const st = await evaluate(tab, check);
     off = st === "off" ? off + 1 : 0;
@@ -432,7 +445,7 @@ function afterLoad(tab: Tab, list: { dataset: string[]; total: string[] }, befor
 // Opens only what the app's own menu offers: the argument must be a menu id or
 // form path in the app's current menu table.
 async function menuOffers(tab: Tab, arg: string, o: Load) {
-  for (const end = Date.now() + o.deadlineMs; ;) {
+  for (const end = o.end; ;) {
     const t = cleanMenuTree(await evaluate(tab, `(${menuTree.toString()})()`));
     if (t.menus.some(m => m.rows.some(r => r.id === arg || r.form === arg))) return;
     if (Date.now() > end) fail();
@@ -472,12 +485,16 @@ function validSite(site: Site) {
     && Object.values(site.mapping ?? {}).every(v => states.includes(v));
 }
 
-export async function listRead(site: Site, q: Query, sock: string, o: Load = realLoad): Promise<Answer> {
+// A read that cannot finish before its end time does not open a tab at all.
+const begin = (o: Load) => { if (o.end - Date.now() < 2000) fail(); };
+
+export async function listRead(site: Site, q: Query, sock: string, o: Load): Promise<Answer> {
   if (!validSite(site) || !["document", "count"].includes(q.kind) || !q.owner_text
       || (q.kind === "document" ? !q.key : !day(q.from) || !day(q.to) || q.from > q.to || !states.includes(q.status))) return fail();
   const { url, dataset, ownerColumn, ownerValue, idColumn, stateColumn, dateColumn, mapping, total } = site;
   const s = { url, dataset, ownerColumn, ownerValue, idColumn, stateColumn, dateColumn, mapping, total };
   const { kind, key, status, from, to } = q;
+  begin(o);
   return ownTab(sock, async tab => {
     await openList(tab, url, { dataset, total }, site.menu, o);
     const value = await evaluate(tab, `(${snapshot.toString()})(${JSON.stringify(s)},${JSON.stringify({ kind, key, status, from, to })},${Date.now()})`);
@@ -485,12 +502,13 @@ export async function listRead(site: Site, q: Query, sock: string, o: Load = rea
   });
 }
 
-export async function menuTreeRead(url: string, sock: string, o: Load = realLoad): Promise<MenuTree> {
+export async function menuTreeRead(url: string, sock: string, o: Load): Promise<MenuTree> {
   if (!httpsUrl(url)) return fail();
+  begin(o);
   return ownTab(sock, async tab => {
     await load(tab, url, stateCheck({ url }), o);
     // The menu table is filled by the app after start-up: keep looking until it is.
-    for (const end = Date.now() + o.deadlineMs; ;) {
+    for (const end = o.end; ;) {
       const t = cleanMenuTree(await evaluate(tab, `(${menuTree.toString()})()`));
       if (t.menus.length || Date.now() > end) return t;
       await o.sleep(250);
@@ -498,12 +516,13 @@ export async function menuTreeRead(url: string, sock: string, o: Load = realLoad
   });
 }
 
-export async function probeRead(url: string, sock: string, o: Load = realLoad, menu?: Menu): Promise<Probe> {
+export async function probeRead(url: string, sock: string, o: Load, menu?: Menu): Promise<Probe> {
   if (!httpsUrl(url) || (menu && !validMenu(menu))) return fail();
+  begin(o);
   return ownTab(sock, async tab => {
     await openList(tab, url, undefined, menu, o);
     // Forms load after the application: keep looking until a list has rows.
-    for (const end = Date.now() + o.deadlineMs; ;) {
+    for (const end = o.end; ;) {
       const p = cleanProbe(await evaluate(tab, `(${structure.toString()})()`));
       if (p.datasets.some(d => d.rows > 0) || Date.now() > end) return p;
       await o.sleep(250);
@@ -523,6 +542,7 @@ export async function guardedRead<T>(lock: string, allowed: () => boolean, vpn: 
 }
 
 if (import.meta.main) {
+  const budget: Load = { sleep: ms => Bun.sleep(ms), end: Date.now() + READ_MS };
   try {
     const [first, second, ...extra] = process.argv.slice(2);
     // `--probe` and `--menu-tree` are reachable only by root/vault directly: the
@@ -531,15 +551,15 @@ if (import.meta.main) {
     if (process.geteuid?.() !== 994 || !first || !second || extra.length !== (probe && extra.length === 2 ? 2 : 0)) fail();
     if (!probe && !tree && (!/^[a-f0-9]{32}$/.test(first!) || !/^[1-9]\d{16,19}\/[1-9]\d{16,19}$/.test(second!))) fail();
     let read: () => Promise<unknown>;
-    if (tree) read = () => menuTreeRead(second!, socketPath);
-    else if (probe) read = () => probeRead(second!, socketPath, realLoad, extra.length ? { call: extra[0]!.split("."), arg: extra[1]! } : undefined);
+    if (tree) read = () => menuTreeRead(second!, socketPath, budget);
+    else if (probe) read = () => probeRead(second!, socketPath, budget, extra.length ? { call: extra[0]!.split("."), arg: extra[1]! } : undefined);
     else {
       const profile = readFileSync("/etc/dori-vault/mis-status.json");
       const digest = createHash("sha256").update(profile).digest("hex");
       if (spawnSync("/usr/local/libexec/dori-vault/mis-owner-read", [first!, second!, digest], { stdio: "ignore", timeout: 7500 }).status !== 0) fail();
       const site: Site = JSON.parse(profile.toString("utf8"));
       const q = site.queries[first!]; if (!q) fail();
-      read = () => listRead(site, q!, socketPath);
+      read = () => listRead(site, q!, socketPath, budget);
     }
     const c = keepConfig(JSON.parse(readFileSync("/etc/dori-vault/vpn-keep.json", "utf8")));
     if (!c.on) throw new Error("vpn_unavailable");

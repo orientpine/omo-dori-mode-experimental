@@ -41,13 +41,13 @@ const url = "https://example.invalid/list";
 const OWNER_TABS = ["owner-mail", "owner-mis"];
 const SECRET = ["Fiction Person", "DOC2026120700002", "20261201", "done-label"] as const;
 type Scenario = { href?: string; password?: boolean; dialog?: boolean; status?: number; total?: number; loadingPolls?: number; hop?: number; spa?: boolean;
-  late?: "rows" | "empty" };
+  late?: "rows" | "empty" | "never"; slow?: number; emptyList?: boolean };
 
 // Fake Edge DevTools on a Unix socket: owner tabs exist, our tab starts blank,
 // navigation and page evaluation run against a fictional Nexacro list.
 function fakeEdge(lock: string, sc: Scenario = {}) {
   const sock = join(makeDir(), "edge.sock");
-  const rows = [
+  const rows = sc.emptyList ? [] : [
     { owner: "other", id: SECRET[1], phase: "unknown", day: "20260101" },
     { owner: SECRET[0], id: SECRET[1], phase: SECRET[3], day: SECRET[2] },
   ];
@@ -72,7 +72,7 @@ function fakeEdge(lock: string, sc: Scenario = {}) {
   // yet (empty); its own server load lands three evaluations later.
   const listForm = () => {
     const opened = evals;
-    const landed = () => evals - opened > 3;
+    const landed = () => sc.late !== "never" && evals - opened > 3;
     let current: typeof data = data;
     return {
       get ds_list() { return !sc.late || (landed() && sc.late === "rows") ? current : empty; },
@@ -108,7 +108,7 @@ function fakeEdge(lock: string, sc: Scenario = {}) {
       if (page?.[1] && srv.upgrade(req, { data: page[1] })) { log.attached.push(page[1]); return; }
       return new Response(null, { status: 404 });
     },
-    websocket: { data: "" as string, message(ws, msg) {
+    websocket: { data: "" as string, async message(ws, msg) {
       const p = JSON.parse(String(msg));
       const tab = tabs.get(ws.data)!;
       log.cmds.push(p.method);
@@ -121,6 +121,7 @@ function fakeEdge(lock: string, sc: Scenario = {}) {
         return;
       }
       if (p.method !== "Runtime.evaluate") { reply({}); return; }
+      if (sc.slow) await Bun.sleep(sc.slow);
       evals++;
       const win = {}; Object.assign(win, { top: win });
       const href = sc.hop && hops < sc.hop ? (hops++, "https://sso.example.invalid/ticket") : tab.href;
@@ -136,7 +137,9 @@ function fakeEdge(lock: string, sc: Scenario = {}) {
 const site = { url, dataset: ["mainframe", "form", "ds_list"], total: ["total"], ownerColumn: "owner", ownerValue: SECRET[0]!,
   idColumn: "id", stateColumn: "phase", dateColumn: "day", mapping: { [SECRET[3]!]: "completed" as const }, queries: {} };
 const q = { kind: "document" as "document" | "count", key: SECRET[1]!, status: "completed" as const, from: "2026-01-01", to: "2026-12-31", owner_text: "private owner request" };
-const now = { sleep: async () => {}, deadlineMs: 60_000 };
+const now = { sleep: async () => {}, end: Date.now() + 600_000 };
+// Time is the behaviour under test here: a short absolute end, polled every 5 ms.
+const budget = (ms: number) => ({ sleep: () => Bun.sleep(5), end: Date.now() + ms });
 
 function lockFile() {
   const lock = join(makeDir(), "lock");
@@ -186,7 +189,7 @@ test.skipIf(process.platform === "win32")("a transient sign-in hop that returns 
 test.skipIf(process.platform === "win32")("an incomplete list never answers and the tab is still closed", async () => {
   const edge = fakeEdge(lockFile(), { total: 3 });
   try {
-    await expect(listRead(site, q, edge.sock, { sleep: async () => {}, deadlineMs: -1 })).rejects.toThrow("unavailable");
+    await expect(listRead(site, q, edge.sock, budget(2100))).rejects.toThrow("unavailable");
     expect(edge.log.closed).toEqual(["own-1"]);
   } finally { await edge.stop(); }
 });
@@ -264,10 +267,56 @@ test.skipIf(process.platform === "win32")("an opened list that first shows 0 row
 test.skipIf(process.platform === "win32")("a menu argument the app's own menu does not offer is never called", async () => {
   const edge = fakeEdge(lockFile(), { spa: true });
   try {
-    await expect(listRead({ ...spaSite, menu: { ...listMenu, arg: "work::payroll_edit.xfdl" } }, q, edge.sock, { ...now, deadlineMs: -1 }))
+    await expect(listRead({ ...spaSite, menu: { ...listMenu, arg: "work::payroll_edit.xfdl" } }, q, edge.sock, budget(2100)))
       .rejects.toThrow("unavailable");
     expect(edge.log.invoked).toEqual([]);
     expect(edge.log.closed).toEqual(edge.log.created);
+  } finally { await edge.stop(); }
+});
+
+async function slowRead(sc: Scenario, s: typeof site) {
+  const edge = fakeEdge(lockFile(), sc);
+  try {
+    const at = Date.now();
+    await expect(listRead(s, q, edge.sock, budget(2100))).rejects.toThrow("unavailable");
+    // The end time plus at most one evaluate (3 s) and the tab close (2 s) is the hard bound.
+    expect(Date.now() - at).toBeLessThan(2100 + 3000 + 2000);
+    expect(edge.log.created).toEqual(["own-1"]);
+    expect(edge.log.closed).toEqual(["own-1"]);
+  } finally { await edge.stop(); }
+}
+test.skipIf(process.platform === "win32")("a slow menu-opened list ends as the fixed unavailable within one end time, its tab closed",
+  () => slowRead({ spa: true, late: "never", slow: 20 }, spaSite));
+test.skipIf(process.platform === "win32")("a slow plain list ends as the fixed unavailable within one end time, its tab closed",
+  () => slowRead({ loadingPolls: 1e9, slow: 20 }, site));
+
+test.skipIf(process.platform === "win32")("a read with too little time left opens no tab", async () => {
+  const edge = fakeEdge(lockFile(), { spa: true });
+  try {
+    await expect(listRead(spaSite, q, edge.sock, budget(1000))).rejects.toThrow("unavailable");
+    await expect(menuTreeRead(url, edge.sock, budget(1000))).rejects.toThrow("unavailable");
+    expect(edge.log.created).toEqual([]);
+  } finally { await edge.stop(); }
+});
+
+test.skipIf(process.platform === "win32")("without a menu, an empty list counts only after its load was seen", async () => {
+  const count = { ...q, kind: "count" as const };
+  const instant = fakeEdge(lockFile(), { emptyList: true });
+  try { await expect(listRead(site, count, instant.sock, budget(2100))).rejects.toThrow("unavailable"); }
+  finally { await instant.stop(); }
+  const seen = fakeEdge(lockFile(), { emptyList: true, loadingPolls: 2 });
+  try { expect(await listRead(site, count, seen.sock, now)).toMatchObject({ count: 0 }); }
+  finally { await seen.stop(); }
+});
+
+test.skipIf(process.platform === "win32")("policy calls are held to the probes' open and search name lists", async () => {
+  const edge = fakeEdge(lockFile(), { spa: true });
+  try {
+    for (const menu of [{ call: ["mainframe", "fn_apply"], arg: "M100" },
+      { ...listMenu, search: ["mainframe", "frame", "form", "transaction"] }]) {
+      await expect(listRead({ ...spaSite, menu }, q, edge.sock, now)).rejects.toThrow("unavailable");
+    }
+    expect(edge.log.created).toEqual([]);
   } finally { await edge.stop(); }
 });
 
@@ -276,7 +325,8 @@ test("menu-tree output is rebuilt outside the page: control characters, long or 
   expect(cleanMenuTree({
     menus: [
       { path: ["mainframe", "ds_menu"], rows: [ok, { ...ok, label: "a\u0007b" }, { ...ok, id: "x".repeat(101) }, { ...ok, form: "javascript:alert(1)" },
-        { ...ok, form: "work::a.xfdl\n" }, { ...ok, label: "" }, { id: 7, label: "n", form: "work::b.xfdl" }], extra: SECRET[0] },
+        { ...ok, form: "work::a.xfdl\n" }, { ...ok, label: "" }, { id: 7, label: "n", form: "work::b.xfdl" },
+        { ...ok, label: "a\u009b2Jb" }, { ...ok, label: "list\u202egnp.exe" }, { ...ok, label: "x\u2066y" }], extra: SECRET[0] },
       { path: ["mainframe", SECRET[1]], rows: [ok] }, { path: ["__proto__"], rows: [ok] },
     ],
     calls: [["mainframe", "gfn_openMenu"], ["mainframe", "fn_menuSave"], ["mainframe", SECRET[1]], ["constructor"], "mainframe.x"],
