@@ -144,6 +144,14 @@ class OwnerCardTests(DiscordCheckFixture):
         self.assertEqual(self.run_check("card", "kakao.other", cases[0][1], *args), (2, "card"))
         self.assertEqual(self.spent(), [])
 
+    def test_no_card_channel_refuses_every_card_and_still_reads_owner_replies(self) -> None:
+        args = ["family", "a" * 64]
+        link = self.card_message("51", self.line("kakao.reply", args))
+        self.vault_config.write_text(json.dumps({"discord_card": {**self.card, "allowed_channel_ids": []}, "requests": {}}))
+        self.assertEqual(self.run_check("card", "kakao.reply", link, *args), (2, "card"))
+        reply = OwnerReplyTests.confirm(self, "spouse", "e" * 64)  # type: ignore[arg-type]
+        self.assertEqual(self.run_check("reply", reply, "spouse", "e" * 64), (0, ""))
+
     def test_no_vault_card_bot_refuses_every_check(self) -> None:
         self.vault_config.write_text(json.dumps({"requests": {}}))
         self.assertEqual(self.run_check("card", "kakao.reply", "x", "family"), (2, "no-vault-card-bot"))

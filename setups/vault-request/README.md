@@ -177,8 +177,13 @@ together in the vault's card ledger, only when every read finished in time, so o
 `kakao-card-check`, which `kakao-vault` runs as `dori-vault` through one fixed sudo rule
 (`dori-kakao ALL=(dori-vault) NOPASSWD: NOSETENV: /usr/local/libexec/dori-vault/kakao-card-check`): it uses the
 vault's own card bot (`discord_card` of `dori-vault.json`), its token never leaves `/var/lib/dori-vault`, and
-`dori-kakao` gets back only ok or a refusal code. With no vault card bot, both stay refused until `dori-vault.json`
-has one; nothing in this install needs redoing then. A `confirm` room or a name-call by a `confirm_authors` id (the spouse
+`dori-kakao` gets back only ok or a refusal code. With no card bot in `dori-vault.json`, the install makes the
+gate's own bot (`owner_proof` of `/etc/dori-gate/config.json`, 1561048071851213013) the vault's: root copies its
+token to `/var/lib/dori-vault/keys/card/discord.env` (`dori-vault` 0600) and writes `discord_card` with no card
+channel. Owner replies are read with it; owner cards stay refused until a card channel, one the gate never posts
+in, and something that posts vault cards exist. A gate card cannot count as a vault card (no allowed channel, and
+gate card titles carry no line breaks), and a vault card is never a gate basis (the gate acts only on cards it
+recorded itself). Rollback removes that `discord_card`, if unchanged, and the token copy. A `confirm` room or a name-call by a `confirm_authors` id (the spouse
 rule) takes the owner card or the owner reply, never a name-call. A refused `kakao.reply` or `kakao.send-file`
 check removes the named draft or file. Every request naming a chat passes the
 `ask_rooms` gate; its `-asked` form takes an owner card. The body goes to

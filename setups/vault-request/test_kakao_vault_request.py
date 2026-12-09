@@ -88,7 +88,7 @@ class InstallerTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         uid, gid = os.getuid(), os.getgid()
-        self.ids = installer.Ids(uid, gid, uid, gid, uid, gid)
+        self.ids = installer.Ids(uid, gid, uid, gid, uid, gid, uid, gid)
         for path in ("etc/dori-kakao", "etc/sudoers.d", "etc/dori-vault", "opt/dori-kakao/bin", "usr/local/bin",
                      "usr/local/libexec/dori-vault",
                      "var/lib/dori-kakao/state", "var/log/dori-vault", "var/lib/dori-kakao-out",
@@ -196,7 +196,7 @@ class InstallerTests(unittest.TestCase):
     def install(self, rooms: dict | None = None) -> None:
         installer.apply(self.root, self.ids, b"helper", b"check", b"new wrapper",
                         rooms or {"rooms": {}, "confirm_authors": [], "ask_rooms": []},
-                        {"channel_id": installer.CONFIRM_CHANNEL, "bot_id": installer.ZZANG_BOT}, self.run_fake)
+                        {"channel_id": installer.CONFIRM_CHANNEL, "bot_id": installer.ZZANG_BOT}, None, self.run_fake)
 
     def test_apply_writes_every_piece_and_no_discord_token_stays_in_dori_kakaos_reach(self) -> None:
         (self.root / installer.VAULT).mkdir(mode=0o700, parents=True)
@@ -230,7 +230,7 @@ class InstallerTests(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 1, b"", b"")
         with self.assertRaises(installer.Stop):
             installer.apply(self.root, self.ids, b"helper", b"check", b"new wrapper",
-                            {"rooms": {}, "confirm_authors": [], "ask_rooms": []}, {}, refuse)
+                            {"rooms": {}, "confirm_authors": [], "ask_rooms": []}, {}, None, refuse)
         for path in (installer.HELPER, installer.DISCORD_CHECK, installer.ROOMS, installer.VAULT_CFG, installer.SUDO,
                      installer.SUDO_CHECK, installer.WRAPPER_MARK):
             self.assertFalse((self.root / path).exists(), path)
@@ -310,23 +310,91 @@ class InstallerTests(unittest.TestCase):
                                     "token_env": "/var/lib/dori-vault/keys/card/discord.env",
                                     "replay_ledger": "/var/lib/dori-vault/keys/card/ledger"}} if card else {}
         (self.root / installer.LEAD_CFG).write_text(json.dumps({**section, "requests": {}}))
+        (self.root / installer.LEAD_CFG).chmod(0o644)
 
-    def test_discord_settings_show_the_vault_card_bot_and_take_one_y(self) -> None:
-        for owner, card, shown in (("111111111111111111", True, "card bot 222222222222222222: owner 111111111111111111 "
-                                                                  "(dori-vault.json, same as DORI_DISCORD_OWNER)"),
-                                   ("444444444444444444", True, "NOT the same as DORI_DISCORD_OWNER"),
-                                   ("111111111111111111", False, "dori-vault.json has no card bot yet")):
-            with self.subTest(owner=owner, card=card):
-                self.vault_env(owner, card)
+    def gate_env(self, bot: str = installer.GATE_BOT) -> str:
+        """The gate's config names its own bot and token file (root's); dori-vault.json has no card bot."""
+        token = "gate-own-bot-token-" + "g" * 30
+        source = self.root / "var/lib/dori-gate/owner-bot-token"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text(token + "\n")
+        source.chmod(0o600)
+        (self.root / "etc/dori-gate").mkdir(exist_ok=True)
+        (self.root / installer.GATE_CFG).write_text(json.dumps({"owner_proof": {
+            "bot_id": bot, "token_file": "/var/lib/dori-gate/owner-bot-token"}, "approval": {"channel_id": "1555211347338199112"}}))
+        (self.root / installer.GATE_CFG).chmod(0o644)
+        self.vault_env(card=False)
+        (self.root / "var/lib/dori-vault").mkdir(mode=0o700, parents=True, exist_ok=True)
+        return token
+
+    def test_discord_settings_take_one_y_whatever_the_card_bot(self) -> None:
+        self.vault_env()
+        reply, plan = installer.discord_settings(self.root, self.ids, lambda _p: "", self.lines.append)
+        self.assertEqual((reply, plan), ({"channel_id": installer.CONFIRM_CHANNEL, "bot_id": installer.ZZANG_BOT}, None))
+        self.assertIn("own card bot 222222222222222222", "\n".join(self.lines))
+        token = self.gate_env()
+        self.lines.clear()
+        prompts: list[str] = []
+        _, plan = installer.discord_settings(self.root, self.ids, lambda p: prompts.append(p) or "", self.lines.append)
+        self.assertEqual(plan, {"token": token, "card": {
+            "owner_id": "111111111111111111", "card_bot_id": "1561048071851213013", "allowed_channel_ids": [],
+            "token_env": "/var/lib/dori-vault/keys/card/discord.env", "replay_ledger": "/var/lib/dori-vault/keys/card/ledger"}})
+        self.assertEqual(prompts, ["이대로? [Y/n] "])
+        text = "\n".join(self.lines)
+        self.assertIn("the gate's bot 1561048071851213013 as the vault's card bot", text)
+        self.assertIn("copied from /var/lib/dori-gate/owner-bot-token", text)
+        self.assertNotIn(token, text)
+        for gate in ("1555209184281100320", None):
+            with self.subTest(gate=gate):
+                if gate:
+                    self.gate_env(gate)
+                else:
+                    (self.root / installer.GATE_CFG).unlink()
                 self.lines.clear()
-                prompts: list[str] = []
-                reply = installer.discord_settings(self.root, self.ids, lambda p: prompts.append(p) or "", self.lines.append)
-                # The confirm an owner reply answers is the lead bot's; the reads are the vault card bot's, as dori-vault.
-                self.assertEqual((reply, prompts), ({"channel_id": installer.CONFIRM_CHANNEL, "bot_id": installer.ZZANG_BOT},
-                                                    ["이대로? [Y/n] "]))
-                self.assertIn(shown, "\n".join(self.lines))
+                self.assertIsNone(installer.discord_settings(self.root, self.ids, lambda _p: "", self.lines.append)[1])
+                self.assertIn("none usable from /etc/dori-gate/config.json", "\n".join(self.lines))
         with self.assertRaisesRegex(installer.Stop, "not confirmed"):
             installer.discord_settings(self.root, self.ids, lambda _p: "n", self.lines.append)
+
+    def test_the_gate_bot_becomes_the_vault_card_bot_and_rollback_takes_it_back(self) -> None:
+        token = self.gate_env()
+        before = (self.root / installer.LEAD_CFG).read_bytes()
+        _, plan = installer.discord_settings(self.root, self.ids, lambda _p: "", self.lines.append)
+        installer.apply(self.root, self.ids, b"helper", b"check", b"new wrapper",
+                        {"rooms": {}, "confirm_authors": [], "ask_rooms": []},
+                        {"channel_id": installer.CONFIRM_CHANNEL, "bot_id": installer.ZZANG_BOT}, plan, self.run_fake)
+        copy = self.root / installer.VAULT_TOKEN
+        self.assertEqual((copy.read_text(), oct(copy.stat().st_mode & 0o777)), (f"DISCORD_BOT_TOKEN={token}\n", "0o600"))
+        config = json.loads((self.root / installer.LEAD_CFG).read_text())
+        self.assertEqual((config["discord_card"], config["requests"]), (plan["card"], {}))
+        self.assertNotIn(token, (self.root / installer.LEAD_CFG).read_text() + (self.root / installer.CARD_MARK).read_text())
+        self.assertFalse(any(token.encode() in p.read_bytes() for p in (self.root / "var/lib/dori-kakao").rglob("*") if p.is_file()))
+        installer.rollback(self.root, self.ids, self.stage, self.run_fake, self.lines.append)
+        self.assertEqual(json.loads((self.root / installer.LEAD_CFG).read_text()), json.loads(before))
+        self.assertFalse(copy.exists() or (self.root / installer.CARD_MARK).exists())
+        self.assertTrue((self.root / installer.VAULT_LEDGER).exists())
+
+    def test_rollback_leaves_a_card_bot_changed_since_and_a_failed_apply_puts_the_config_back(self) -> None:
+        self.gate_env()
+        before = (self.root / installer.LEAD_CFG).read_bytes()
+        _, plan = installer.discord_settings(self.root, self.ids, lambda _p: "", self.lines.append)
+
+        def refuse(argv: list[str], as_kakao: bool = False) -> subprocess.CompletedProcess:
+            return subprocess.CompletedProcess(argv, 1, b"", b"")
+        with self.assertRaises(installer.Stop):
+            installer.apply(self.root, self.ids, b"helper", b"check", b"new wrapper",
+                            {"rooms": {}, "confirm_authors": [], "ask_rooms": []}, {}, plan, refuse)
+        self.assertEqual((self.root / installer.LEAD_CFG).read_bytes(), before)
+        self.assertFalse((self.root / installer.VAULT_TOKEN).exists() or (self.root / installer.CARD_MARK).exists())
+        installer.apply(self.root, self.ids, b"helper", b"check", b"new wrapper",
+                        {"rooms": {}, "confirm_authors": [], "ask_rooms": []}, {}, plan, self.run_fake)
+        config = json.loads((self.root / installer.LEAD_CFG).read_text())
+        config["discord_card"]["allowed_channel_ids"] = ["333333333333333333"]
+        (self.root / installer.LEAD_CFG).write_text(json.dumps(config))
+        installer.rollback(self.root, self.ids, self.stage, self.run_fake, self.lines.append)
+        self.assertIn("discord_card changed since this install; left as it is", "\n".join(self.lines))
+        self.assertEqual(json.loads((self.root / installer.LEAD_CFG).read_text())["discord_card"]["allowed_channel_ids"],
+                         ["333333333333333333"])
 
     def test_the_live_watcher_must_be_a_known_predecessor(self) -> None:
         live = self.root / installer.WATCH_SRC / installer.WATCH_FILE
@@ -338,10 +406,12 @@ class InstallerTests(unittest.TestCase):
                 with unittest.mock.patch.object(installer, "NEWROOM_IN_TREE", newroom):
                     installer.live_watcher(self.root, self.stage, self.lines.append)
                 self.assertIn(f"PASS live kakao-watch.ts is {label}", self.lines[-1])
-        for text, refusal in (("// t5q watch loop\n", "does not include it yet"), ("// a newer live edit\n", "neither")):
+        for text, newroom, refusal in (("// t5q watch loop\n", False, "does not include it yet"),
+                                       ("// a newer live edit\n", True, "neither")):
             with self.subTest(refusal):
                 live.write_text(text)
-                with self.assertRaisesRegex(installer.Stop, refusal):
+                with unittest.mock.patch.object(installer, "NEWROOM_IN_TREE", newroom), \
+                        self.assertRaisesRegex(installer.Stop, refusal):
                     installer.live_watcher(self.root, self.stage, self.lines.append)
 
     def test_an_unknown_live_watcher_stops_the_install_before_anything_changes(self) -> None:

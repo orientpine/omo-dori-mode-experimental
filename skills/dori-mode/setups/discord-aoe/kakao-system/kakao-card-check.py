@@ -67,8 +67,8 @@ def settings(lib: dict) -> tuple[dict, dict]:
         case ({"owner_id": str(owner), "card_bot_id": str(bot), "allowed_channel_ids": list(channels),
                "token_env": str(token), "replay_ledger": str(ledger)} as card,
               {"channel_id": str(confirm_channel), "bot_id": str(confirm_bot)} as reply) if (
-                channels and all(isinstance(i, str) and ID.fullmatch(i)
-                                 for i in [owner, bot, confirm_channel, confirm_bot, *channels])
+                # No card channel yet refuses every card; owner replies are read all the same.
+                all(isinstance(i, str) and ID.fullmatch(i) for i in [owner, bot, confirm_channel, confirm_bot, *channels])
                 and Path(token).is_absolute() and Path(ledger).is_absolute()):
             return card, reply
     raise Refused("no-vault-card-bot")

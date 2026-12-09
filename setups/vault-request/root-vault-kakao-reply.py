@@ -10,14 +10,17 @@
                        kakao-vault, kakao-card-check (owner card and owner reply reads as dori-vault, with the
                        vault's own card bot: no token leaves /var/lib/dori-vault), dori-kakao.json, state, the
                        oriclaw and dori-kakao drop-ins; any earlier token copy in dori-kakao's vault is removed.
-                       root only presses Y: the Discord settings shown are dori-vault.json's, and owner-self is the
-                       room KakaoTalk calls 나와의 채팅
+                       With no card bot in dori-vault.json, the gate's own bot (1561048071851213013) becomes it: root copies its
+                       token from the gate config's owner_proof.token_file into dori-vault's keys and writes
+                       discord_card (no card channel yet). root only presses Y; owner-self is the room KakaoTalk
+                       calls 나와의 채팅
                      3 verify: owner, mode and sha256 of each file, visudo, and a refused probe through the wrapper
                      4 the KakaoTalk watcher on this tree (it reports name-calls): backup, swap, restart only
                        dori-kakao-watch, verify; the old tree is put back on any failure
   --rooms            ask the room allow-list again and replace it (more rooms, ask-only rooms, confirm authors)
   --test-send ID     one fixed text to owner-self, on the owner's answer message ID (one use)
-  --rollback         remove both drop-ins, both JSON files, kakao-vault, kakao-card-check and any token copy; put
+  --rollback         remove both drop-ins, both JSON files, kakao-vault, kakao-card-check, any token copy and the
+                     gate bot's discord_card and token this install gave the vault; put
                      back the earlier vault-request (only if this install swapped it) and watcher tree; ledgers, logs
                      and spools stay
 okdori's /etc/sudoers.d/dori-kakao line is only read here; a later step narrows it.
@@ -73,13 +76,13 @@ STALE_TOKEN = Path("var/lib/dori-kakao/vault/discord.env")
 TEST_TEXT = "짱돌 카톡 답장 시험 1회"
 PINS = {
     "kakao-vault": "0ccbdfef7c04d6046f9477c8bab660b7ecb633535a0e7b29aa76cb940b23cf61",
-    "kakao-card-check": "a23bd2934f2a19272af7c0ff2aedec1bb963113e379fe952b6169a9bf917bd7b",
+    "kakao-card-check": "74922ad08db45d159b743cee47f39b657bb2068e4f6902c6dc5702e985cccec0",
     "vault-request": "5692d3364c1565cee677b6cef1654edbfd67eaa44f08048d78478bffc40171e3",
     # The wrapper the host runs now; the rollback puts exactly these bytes back.
     "vault-request.before": "2400a2c398905902d1dfcab1fb4e96ab68c1c3423594c0cf5d6d1c620fb7bd91",
 }
 # Digest of the watcher tree (skills/dori-mode of this release) as tree() computes it.
-SRC_TREE = "62fdaaf16c0104d2da379b16ce24a36143a3f2de2df5d47fca3286e9b34bc672"
+SRC_TREE = "c52ee748b9f58aebca678a91ec3790387ef99c3e888607f02cbd0b20b5532a34"
 WATCH_SRC = Path("opt/dori-kakao/src")
 WATCH_NEW = Path("opt/dori-kakao/src.new")
 WATCH_BACKUP = Path("opt/dori-kakao/src.before-kakao-vault")
@@ -90,7 +93,7 @@ WATCH_FILE = Path("setups/discord-aoe/kakao-watch.ts")
 # only when this tree carries #616 (build.py sets NEWROOM_IN_TREE from git ancestry).
 WATCH_RELEASE_BEFORE = "579954e195091313d329c8da2fa5718a380d14f16153d46711497ebe0225a55a"
 WATCH_T5Q = "0a2c210a7fdf9cd00b5dabe884cbf41149d78710d15f2f84c760335f4a2e76f0"
-NEWROOM_IN_TREE = False
+NEWROOM_IN_TREE = True
 BUN = "/opt/dori-kakao/bin/bun"
 PROOF_SOCKET = "dori-kakao-proof"
 CONFIRM_CHANNEL = "1555211347338199112"
@@ -100,6 +103,15 @@ ZZANG_BOT = "1555209184281100320"
 LANE_ENV = Path(f"home/{LEAD}/.dori/dori.env")
 OWNER_KEY = "DORI_DISCORD_OWNER"
 WRAPPER_MARK = ETC / "vault-request.swapped-by-kakao"
+# D-K4 (lead hc:t7m): with no card bot in dori-vault.json, the gate's own bot (owner_proof of the gate config) becomes
+# the vault's card-check bot. Its token is copied as root into dori-vault's keys, never into dori-kakao's reach.
+GATE_CFG = Path("etc/dori-gate/config.json")
+GATE_BOT = "1561048071851213013"
+VAULT_KEYS = Path("var/lib/dori-vault/keys")
+VAULT_TOKEN = VAULT_KEYS / "card/discord.env"
+VAULT_LEDGER = VAULT_KEYS / "card/ledger"
+# What this install wrote as dori-vault.json's discord_card (no token): rollback removes only that.
+CARD_MARK = ETC / "dori-vault-card.by-kakao"
 SELF_CHAT_NAME, SELF_CHAT_TYPE = "나와의 채팅", "MemoChat"
 LIVE_PINS = {
     CARD_CHECKER: "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a",
@@ -161,6 +173,8 @@ class Ids:
     lead_gid: int
     root_uid: int = 0
     root_gid: int = 0
+    vault_uid: int = 0
+    vault_gid: int = 0
 
 
 def need(ok: bool, why: str) -> None:
@@ -410,16 +424,30 @@ def env_values(text: str, key: str) -> list[str]:
 
 
 def vault_card(root: Path) -> dict | None:
-    """The vault's own card bot as dori-vault.json names it: ids only; its token is never read here."""
+    """The vault's card bot as dori-vault.json names it: ids only; its token is never read here."""
     try:
         card = json.loads((root / LEAD_CFG).read_bytes())["discord_card"]
         settings = {"owner_id": str(card["owner_id"]), "card_bot_id": str(card["card_bot_id"]),
                     "allowed_channel_ids": [str(c) for c in card["allowed_channel_ids"]]}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
-    ok = settings["allowed_channel_ids"] and all(
-        SNOWFLAKE.fullmatch(i) for i in [settings["owner_id"], settings["card_bot_id"], *settings["allowed_channel_ids"]])
+    ok = all(SNOWFLAKE.fullmatch(i) for i in [settings["owner_id"], settings["card_bot_id"], *settings["allowed_channel_ids"]])
     return settings if ok else None
+
+
+def gate_bot(root: Path, ids: Ids) -> tuple[str, str] | None:
+    """The gate's own bot token, read as root from the file its config names, only when that bot is GATE_BOT."""
+    try:
+        proof = json.loads(regular(root / GATE_CFG, ids.root_uid))["owner_proof"]
+        source = str(proof["token_file"])
+        need(str(proof.get("bot_id")) == GATE_BOT and source.startswith("/"), "the gate's bot is another one")
+        st = (root / source[1:]).lstat()
+        need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and not st.st_mode & 0o022, f"{source} is not a plain file")
+        token = (root / source[1:]).read_text().strip()
+        need(re.fullmatch(r"[A-Za-z0-9_.-]{20,200}", token) is not None, f"{source} holds no bot token")
+        return source, token
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, Stop):
+        return None
 
 
 def lead_owners(root: Path, ids: Ids) -> list[str]:
@@ -431,20 +459,70 @@ def lead_owners(root: Path, ids: Ids) -> list[str]:
     return [o for v in env_values(text, OWNER_KEY) for o in v.split(",") if o]
 
 
-def discord_settings(root: Path, ids: Ids, ask: Callable[[str], str], say: Callable[[str], None]) -> dict:
-    """D-K4: owner cards and owner replies are read as dori-vault with the vault's own card bot; one Y accepts it."""
-    card = vault_card(root)
+def discord_settings(root: Path, ids: Ids, ask: Callable[[str], str],
+                     say: Callable[[str], None]) -> tuple[dict, dict | None]:
+    """D-K4: owner cards and owner replies are read as dori-vault with the vault's card bot; one Y accepts it.
+    Returns the owner_reply settings and, when the vault has no card bot yet, the gate bot's card plan."""
+    card, plan = vault_card(root), None
     if card:
         same = "same as" if card["owner_id"] in lead_owners(root, ids) else "NOT the same as"
         say(f"Discord checks: run as dori-vault ({CHECK_BIN}) with the vault's own card bot {card['card_bot_id']}: owner "
-            f"{card['owner_id']} (dori-vault.json, {same} {OWNER_KEY}), card channels {','.join(card['allowed_channel_ids'])}; "
-            "its token stays in /var/lib/dori-vault")
+            f"{card['owner_id']} (dori-vault.json, {same} {OWNER_KEY}), card channels "
+            f"{','.join(card['allowed_channel_ids']) or 'none'}; its token stays in /var/lib/dori-vault")
+    elif (gate := gate_bot(root, ids)) and len(owners := lead_owners(root, ids)) == 1:
+        source, token = gate
+        plan = {"card": {"owner_id": owners[0], "card_bot_id": GATE_BOT, "allowed_channel_ids": [],
+                         "token_env": "/" + str(VAULT_TOKEN), "replay_ledger": "/" + str(VAULT_LEDGER)}, "token": token}
+        say(f"Discord checks: run as dori-vault ({CHECK_BIN}) with the gate's bot {GATE_BOT} as the vault's card bot: its "
+            f"token copied from {source} to /{VAULT_TOKEN} (dori-vault 0600, never shown) and discord_card written to "
+            f"/{LEAD_CFG}; owner {owners[0]} ({OWNER_KEY}); no card channel yet, so owner cards stay refused and owner "
+            "replies are read")
     else:
-        say(f"Discord checks: run as dori-vault ({CHECK_BIN}); dori-vault.json has no card bot yet (discord_card), so "
-            "cards and owner replies stay refused until it has one, with nothing to redo here; name-calls work")
+        say(f"Discord checks: run as dori-vault ({CHECK_BIN}); no card bot in dori-vault.json and none usable from "
+            f"/{GATE_CFG}, so cards and owner replies stay refused; name-calls work")
     say(f"owner replies answer the lead bot {ZZANG_BOT}'s confirm in {CONFIRM_CHANNEL}")
     need(yes(ask, "이대로? [Y/n] "), "not confirmed; nothing installed")
-    return {"channel_id": CONFIRM_CHANNEL, "bot_id": ZZANG_BOT}
+    return {"channel_id": CONFIRM_CHANNEL, "bot_id": ZZANG_BOT}, plan
+
+
+def vault_card_apply(root: Path, ids: Ids, plan: dict) -> bytes:
+    """Token copy, ledger and discord_card for dori-vault.json; returns dori-vault.json's bytes from before."""
+    before = regular(root / LEAD_CFG, ids.root_uid)
+    config = json.loads(before)
+    need("discord_card" not in config, f"/{LEAD_CFG} got a card bot meanwhile; nothing changed")
+    keys = root / VAULT_KEYS
+    if not keys.exists():
+        directory(keys, 0o700, ids.vault_uid, ids.vault_gid)
+    st = keys.lstat()
+    reachable = st.st_uid == ids.vault_uid or st.st_mode & 0o001 or (st.st_gid == ids.vault_gid and st.st_mode & 0o010)
+    need(stat.S_ISDIR(st.st_mode) and st.st_uid in (ids.root_uid, ids.vault_uid) and not st.st_mode & 0o022 and reachable,
+         f"/{VAULT_KEYS} is not a vault directory dori-vault can enter")
+    directory(root / VAULT_TOKEN.parent, 0o700, ids.vault_uid, ids.vault_gid)
+    put(root / VAULT_TOKEN, f"DISCORD_BOT_TOKEN={plan['token']}\n".encode(), 0o600, ids.vault_uid, ids.vault_gid)
+    keep_file(root / VAULT_LEDGER, ids.vault_uid, ids.vault_gid)
+    put(root / CARD_MARK, json.dumps(plan["card"], sort_keys=True).encode() + b"\n", 0o600, ids.root_uid, ids.root_gid)
+    info = (root / LEAD_CFG).stat()
+    put(root / LEAD_CFG, json.dumps({**config, "discord_card": plan["card"]}, indent=2).encode() + b"\n",
+        stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid)
+    return before
+
+
+def vault_card_rollback(root: Path, ids: Ids, say: Callable[[str], None]) -> None:
+    if not os.path.lexists(root / CARD_MARK):
+        say(f"PASS /{LEAD_CFG}: no card bot written by this install")
+        return
+    ours = json.loads((root / CARD_MARK).read_bytes())
+    config = json.loads(regular(root / LEAD_CFG, ids.root_uid))
+    if config.get("discord_card") == ours:
+        del config["discord_card"]
+        info = (root / LEAD_CFG).stat()
+        put(root / LEAD_CFG, json.dumps(config, indent=2).encode() + b"\n", stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid)
+        say(f"PASS /{LEAD_CFG}: the gate bot's discord_card removed")
+    else:
+        say(f"PASS /{LEAD_CFG}: discord_card changed since this install; left as it is")
+    (root / VAULT_TOKEN).unlink(missing_ok=True)
+    (root / CARD_MARK).unlink()
+    say(f"PASS /{VAULT_TOKEN} removed (ledger kept)")
 
 
 def vault_config(reply: dict) -> dict:
@@ -452,10 +530,13 @@ def vault_config(reply: dict) -> dict:
 
 
 def apply(root: Path, ids: Ids, helper: bytes, check: bytes, wrapper: bytes, rooms: dict, reply: dict,
-          run: Callable[..., subprocess.CompletedProcess]) -> None:
+          plan: dict | None, run: Callable[..., subprocess.CompletedProcess]) -> None:
     created: list[Path] = []
-    wrapper_before = None
+    wrapper_before = vault_before = None
     try:
+        if plan is not None:
+            vault_before = vault_card_apply(root, ids, plan)
+            created += [root / VAULT_TOKEN, root / CARD_MARK]
         current = sha(regular(root / WRAPPER, ids.root_uid))
         need(current in (PINS["vault-request.before"], PINS["vault-request"]),
              "/usr/local/bin/vault-request is neither the pinned release nor this one")
@@ -496,6 +577,9 @@ def apply(root: Path, ids: Ids, helper: bytes, check: bytes, wrapper: bytes, roo
             path.unlink(missing_ok=True)
         if wrapper_before is not None:
             put(root / WRAPPER, wrapper_before, 0o755, ids.root_uid, ids.root_gid)
+        if vault_before is not None:
+            info = (root / LEAD_CFG).stat()
+            put(root / LEAD_CFG, vault_before, stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid)
         raise
 
 
@@ -521,6 +605,12 @@ def verify(root: Path, ids: Ids, helper_sha: str, run: Callable[..., subprocess.
     need(sha((root / DISCORD_CHECK).read_bytes()) == PINS["kakao-card-check"], "installed kakao-card-check is not the pinned file")
     need((root / SUDO_CHECK).read_text() == CHECK_RULE, f"/{SUDO_CHECK} is not the one rule")
     need(not os.path.lexists(root / STALE_TOKEN), f"/{STALE_TOKEN} is still there")
+    if os.path.lexists(root / CARD_MARK):
+        st = (root / VAULT_TOKEN).lstat()
+        ok = (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) == (ids.vault_uid, ids.vault_gid, 0o600)
+        card = json.loads(regular(root / LEAD_CFG, ids.root_uid)).get("discord_card", {})
+        need(ok and card.get("card_bot_id") == GATE_BOT, "the vault card bot is not in place")
+        say(f"PASS /{VAULT_TOKEN} dori-vault 0600 (not shown); /{LEAD_CFG} card bot {GATE_BOT}, no card channel")
     say(f"PASS kakao-card-check sha256 {PINS['kakao-card-check']}; /{SUDO_CHECK}: dori-kakao may run only it, "
         f"as dori-vault; no Discord token in dori-kakao's reach")
     need(sha(regular(root / WRAPPER, ids.root_uid)) == PINS["vault-request"], "installed vault-request is not the pinned file")
@@ -658,6 +748,7 @@ def rollback(root: Path, ids: Ids, stage: Path, run: Callable[..., subprocess.Co
         (root / path).unlink(missing_ok=True)
         say(f"PASS /{path} {'removed' if existed else 'already absent'}")
     need(run(["/usr/sbin/visudo", "-cq"]).returncode == 0, "visudo refused the sudoers after removal")
+    vault_card_rollback(root, ids, say)
     if os.path.lexists(root / WRAPPER_MARK):
         before = regular(stage / "vault-request.before", ids.root_uid)
         need(sha(before) == PINS["vault-request.before"], "staged earlier vault-request is not the pinned file")
@@ -701,16 +792,16 @@ def install(root: Path, ids: Ids, stage: Path, ask: Callable[[str], str], say: C
     need(sha(wrapper) == PINS["vault-request"], "staged vault-request is not the pinned file")
     need(sha(regular(stage / "vault-request.before", ids.root_uid)) == PINS["vault-request.before"],
          "staged earlier vault-request (for rollback) is not the pinned file")
-    for path in (HELPER, DISCORD_CHECK, VAULT_CFG, ROOMS, SUDO, SUDO_CHECK):
+    for path in (HELPER, DISCORD_CHECK, VAULT_CFG, ROOMS, SUDO, SUDO_CHECK, CARD_MARK):
         need(not os.path.lexists(root / path), f"/{path} exists: already installed (rollback line first)")
     try:
         live_watcher(root, stage, say)
     except Stop as stop:
         raise Stop(f"{stop}; nothing changed") from None
-    reply = discord_settings(root, ids, ask, say)
+    reply, plan = discord_settings(root, ids, ask, say)
     rooms = {"rooms": owner_self(root, ask, say), "confirm_authors": [], "ask_rooms": []}
     say(f"allow-list: {', '.join(rooms['rooms']) or 'empty: every send refused'}; more rooms later with --rooms")
-    apply(root, ids, helper, check, wrapper, rooms, reply, run)
+    apply(root, ids, helper, check, wrapper, rooms, reply, plan, run)
     say("PASS installed")
     try:
         verify(root, ids, PINS["kakao-vault"], run, say)
@@ -730,11 +821,11 @@ def main(argv: list[str]) -> None:
          "run from a fresh 0700 stage under /root")
     kakao, lead = pwd.getpwnam(ACCOUNT), pwd.getpwnam(LEAD)
     need(kakao.pw_uid == ACCOUNT_UID and kakao.pw_dir == "/var/lib/dori-kakao", "dori-kakao is not UID 995")
-    ids = Ids(kakao.pw_uid, kakao.pw_gid, lead.pw_uid, lead.pw_gid)
     try:
-        pwd.getpwnam("dori-vault")
+        keeper = pwd.getpwnam("dori-vault")
     except KeyError:
         raise Stop("no dori-vault account: owner cards and replies are read as it") from None
+    ids = Ids(kakao.pw_uid, kakao.pw_gid, lead.pw_uid, lead.pw_gid, vault_uid=keeper.pw_uid, vault_gid=keeper.pw_gid)
     root, run = Path("/"), runner(ids)
     match argv:
         case ["--install"]:
