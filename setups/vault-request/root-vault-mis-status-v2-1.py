@@ -36,10 +36,10 @@ PRE_COMBINED_KEEP = "80a58c885cf3eb22975b4c44f98e389873cd4bf3f8a77c4801dc348dde4
 BASE_CHECKER = "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a"
 FILES = ("vault-edge.ts", "mis-status.ts", "mis-owner-read", "keep.ts")
 PINS = {
-    "vault-edge.ts": "6becb6c18e14a4f8593f674443f28894484d893a0b8badf838db93f0c50cd047",
-    "mis-status.ts": "9387a780ebfb8c998882a7993a354c30d0da4c5653cefabdcf28e38732e4aa34",
+    "vault-edge.ts": "f111b40516c8048536d9e82c3fe7892259da7ca709bf4b6ac5b2ac0334e77f25",
+    "mis-status.ts": "ab7f0eb624dbacfbea295730f7d64a60fa2044c3f52cf726e1142b44ff9c4d70",
     "mis-owner-read": "ccad72b54988270d026bc58c30511248238fee2b2c4a0bc01f4669364549d6e6",
-    "keep.ts": "d095ff954a86d9079b9a147279231029557f5e133428249330b982dff64367ad",
+    "keep.ts": "387ce58af0b5daf6d37aa7ba804ddbc292c17f9862e01b65ae8831952f0d2ef6",
     "mis-request.json": "11430f85beedad5cb668650f073f3a552e30f1dbcdaa442bae3d47141ea6480d",
 }
 STATES = ("draft", "pending", "in_progress", "completed", "returned", "withdrawn")
@@ -492,7 +492,8 @@ def wait_ready(seconds):
 
 def vault_json(args, stage, name, stdin=b""):
     vault = pwd.getpwuid(VAULT_UID)
-    p = subprocess.run([BUN, str(Path("/") / KEEP / "mis-status.ts"), *args], user=VAULT_UID, group=VAULT_UID,
+    # the vault user's own group (as systemd runs the keeper), not a group that merely shares its number
+    p = subprocess.run([BUN, str(Path("/") / KEEP / "mis-status.ts"), *args], user=VAULT_UID, group=vault.pw_gid,
                        extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": vault.pw_dir, "USER": vault.pw_name,
                                              "LANG": "C.UTF-8"}, cwd=vault.pw_dir, input=stdin,
                        capture_output=True, timeout=120)

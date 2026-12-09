@@ -19,9 +19,9 @@ from pathlib import Path
 
 V2_NAME = "root-vault-mis-status-v2-1.py"
 # MIS v2.1's installer (#609). Its PINS are the installed state this release requires.
-V2_PIN = "ec3138e6e9a5aceec4a74e043c06dada2578e3bfc063a0dd9e1de60695804ed2"
+V2_PIN = "784cab60b01594a6b5c77b25ee047e33922ef71f9654eefca829d41ce334d9a7"
 PINS = {
-    "portal-read.ts": "498016dfe5afd6b2c89f03725c758487c1e9e2b76d45d486617fa75f8837f748",
+    "portal-read.ts": "daa9213b565af201503bd90c0eda2ca0b58a8abd3c3819bd0edef37f04810a7f",
     "portal-owner-read": "651a9bc88f3527dd508fab43ea8fe8791c12f38ef031e988179449307773647d",
     "portal-request.json": "b5c3bc0abc90aff771ff35f848799803f1354682fd2cf1f3ba0f5849e5fea917",
 }
@@ -321,7 +321,7 @@ def probe(url, stage, name, base, labels=None, owner=""):
     # header labels and the owner value go on stdin: argv is visible to every local user
     given = {**({"labels": labels} if labels else {}), **({"owner": owner} if owner else {})}
     p = subprocess.run([base["BUN"], str(Path("/") / base["KEEP"] / "portal-read.ts"), "--probe", url], user=VAULT_UID,
-                       group=VAULT_UID, extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": vault.pw_dir,
+                       group=vault.pw_gid, extra_groups=[], env={"PATH": "/usr/bin:/bin", "HOME": vault.pw_dir,
                                                               "USER": vault.pw_name, "LANG": "C.UTF-8"},
                        cwd=vault.pw_dir, input=json.dumps(given, ensure_ascii=False).encode(), capture_output=True, timeout=120)
     base["need"](len(p.stdout) <= 1 << 20)

@@ -67,6 +67,17 @@ Every minute inside the window (`days`, `hours`, `timeZone`):
 `/tmp/moodori-vpn-keep.pause` is emptied at a reboot, so set `pauseFile` outside `/tmp` (MooDori:
 `~/.dori/vpn-keep.pause`) for a stop that outlasts one.
 
+### Window grant (vault keeper, root only)
+
+Root can let the vault keeper and the vault reads work outside the window for a short while:
+`/etc/dori-vault/vpn-keep-grant`, a regular file owned by root and the vault group, mode 0640, holding one
+expiry as epoch milliseconds. It counts only while that expiry is in the future and at most 60 minutes ahead. A
+missing, expired, malformed, otherwise owned or moded file, a link or a FIFO is no grant. It is read at every check,
+so removing it (or letting it expire) ends it within a minute. It widens only the window: the pause file and the
+owner's STOP, `maxFails` -> `GIVEUP`, one check a minute and the MOTP-only login (no PUSH to the phone) are the same
+as inside the window. The keeper never disconnects the VPN; after a grant it is simply no longer kept, and the reads
+refuse again.
+
 Log lines (`~/.dori/vpn-keep.log`): `VPN_KEEP_ON ...` at start, `DOWN` / `NOLOG`, `AGENT_RESTART`, `VPN_EDGE_RESTART`,
 `RELOGIN_DIRECT OK|FAIL` (result of the direct path; `OK` requires a verified tunnel), `PC_UNREACHABLE` / `PC_REACHABLE`,
 `RELOGIN OK|OK connected ...|OK portal, VPN still down ...|FAIL|no cert|no otp field|ERR ...`, `STOP the account was sent and the VPN did not come up; no login until <pauseFile> is removed`, `STOP_NOT_SAVED <pauseFile> (<why>): ... no login until this keep is restarted`, `GIVEUP after 3 fails, resting 15 min`, `UP after N failed rounds`, `ERR ...`. `VPN_KEEP_OFF` (exit 0)

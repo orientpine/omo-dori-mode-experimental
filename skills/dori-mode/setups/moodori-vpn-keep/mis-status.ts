@@ -2,12 +2,12 @@
 // URL/selector. Each read opens its own tab in the keeper's Edge, loads the
 // fixed MIS list from the private site policy, reads it and closes that tab.
 // The owner's other tabs are never listed, attached to or closed.
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { run } from "../../scripts/src/run.ts";
-import { inWindow, keepConfig, realDeps, stopTunnel, type Tunnel } from "./keep.ts";
-import { lockPath, pageSocket, readyPath, socketPath, tryEdgeLock } from "./vault-edge.ts";
+import { keepConfig, realDeps, stopTunnel, type Tunnel, vaultReadAllowed } from "./keep.ts";
+import { lockPath, pageSocket, socketPath, tryEdgeLock } from "./vault-edge.ts";
 
 const states = ["draft", "pending", "in_progress", "completed", "returned", "withdrawn"] as const;
 type State = typeof states[number];
@@ -608,13 +608,7 @@ if (import.meta.main) {
     if (!c.on) throw new Error("vpn_unavailable");
     const tunnel: Tunnel = {};
     const d = realDeps(c.options, (args, opts) => run(args, { ...opts, timeoutMs: 3500 }), undefined, tunnel, undefined, socketPath);
-    const allowed = () => {
-      if (!inWindow(new Date(), c.options) || existsSync(c.options.pauseFile)) return false;
-      const pid = Number(readFileSync(readyPath, "utf8"));
-      if (!Number.isSafeInteger(pid) || pid <= 1) return false;
-      // Stale permit after a service stop or rollback is not a usable session.
-      return readFileSync(`/proc/${pid}/cgroup`, "utf8").split("\n").some(l => l.endsWith("/dori-vault-vpn-keep.service"));
-    };
+    const allowed = () => vaultReadAllowed(c.options, new Date());
     const answer = await guardedRead(lockPath, allowed, d.state, async () => {
       try {
         await d.ensureAgents("existing-edge"); // tunnel only; never launch Edge, submit credentials or retry login

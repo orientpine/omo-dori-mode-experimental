@@ -5,7 +5,7 @@
 // Secrets never pass through here as text to print: the account comes from credsCommand's stdout, the MOTP key from a file.
 import { createHmac } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { lockPath, pageSocket, readyPath, socketPath, tryEdgeLock } from "./vault-edge.ts";
+import { granted, lockPath, pageSocket, readyPath, socketPath, tryEdgeLock } from "./vault-edge.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { envFilePath, loadEnvFile } from "../../scripts/src/config.ts";
@@ -92,6 +92,21 @@ export const inWindow = (now: Date, o: Pick<KeepOptions, "days" | "hours" | "tim
   return day !== undefined && o.days.includes(day) && hour >= o.hours[0] && hour < o.hours[1];
 };
 
+// The one gate for logging in, publishing the ready file and the vault reads: the window, or root's live grant
+// (vault-edge.ts granted). Nothing else about a round changes under a grant.
+export const inWindowOrGranted = (now: Date, o: Pick<KeepOptions, "days" | "hours" | "timeZone">, grant: (nowMs: number) => boolean = granted): boolean =>
+  inWindow(now, o) || grant(now.getTime());
+
+// A vault read runs only inside the window or a grant, without a pause file, and while the ready file names a live
+// keeper of the vault unit (a stale permit after a service stop or rollback is not a usable session).
+export const vaultReadAllowed = (o: KeepOptions, now: Date, grant: (nowMs: number) => boolean = granted, ready = readyPath,
+  cgroupOf = (pid: number) => readFileSync(`/proc/${pid}/cgroup`, "utf8")): boolean => {
+  if (!inWindowOrGranted(now, o, grant) || existsSync(o.pauseFile)) return false;
+  const pid = Number(readFileSync(ready, "utf8"));
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false;
+  return cgroupOf(pid).split("\n").some(l => l.endsWith("/dori-vault-vpn-keep.service"));
+};
+
 // The PowerShell below prints "NOLOG", or "L|" and the log's last line that is a tunnel start or stop; then the
 // number of SecuwaySSL processes. The VPN is up only when that last line is a completed start and the tunnel runs.
 export const STATE_PS = `$p="$env:USERPROFILE\\AppData\\LocalLow\\SecuwaySSLU21\\log\\sslvpn.log"; if(-not (Test-Path $p)){'NOLOG'} else { $l=Select-String -Path $p -Pattern "Initialization Sequence Completed|SIGTERM" | select -Last 1; 'L|' + $l.Line }; @(Get-Process SecuwaySSL -ErrorAction SilentlyContinue).Count`;
@@ -152,6 +167,7 @@ export type KeepDeps = {
   readonly restartEdge: () => Promise<void>;
   readonly wait: (ms: number) => Promise<void>;
   readonly log: (line: string) => void;
+  readonly granted?: (nowMs: number) => boolean; // root's window grant (default: vault-edge.ts granted)
 };
 
 // A round counts by the connection, whatever the portal page said: once the account was sent (the login button was
@@ -176,7 +192,7 @@ const loginError = (error: unknown, fallback: string): string =>
 // One check; returns how long to wait before the next. A login that throws counts as a failed attempt, so a broken
 // path (tunnel, page) still stops at maxFails instead of trying the account every minute.
 export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: Date, onHealthy?: () => void): Promise<number> {
-  if (!inWindow(now, o) || s.stopped || (await d.paused())) return o.intervalMs;
+  if (!inWindowOrGranted(now, o, d.granted) || s.stopped || (await d.paused())) return o.intervalMs;
   const unreachable = () => {
     if (!s.pcUnreachable) d.log("PC_UNREACHABLE");
     s.pcUnreachable = true;
@@ -559,7 +575,7 @@ export async function keepRun(path: string, r: KeepRunOptions): Promise<number> 
         if (v) rmSync(v.ready, { force: true });
         let healthy = false;
         wait = await keepTick(o, state, deps, r.now(), () => { healthy = true; });
-        if (v && healthy && inWindow(r.now(), o) && !(await deps.paused()))
+        if (v && healthy && inWindowOrGranted(r.now(), o, deps.granted) && !(await deps.paused()))
           writeFileSync(v.ready, String(process.pid), { mode: 0o600 });
       } else wait = 1000;
     } catch (e) { deps.log(`ERR ${e instanceof Error ? e.message : String(e)}`); }
