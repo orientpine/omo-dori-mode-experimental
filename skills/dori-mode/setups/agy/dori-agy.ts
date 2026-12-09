@@ -48,23 +48,37 @@ const fail = (code: number, line: string): never => {
   process.exit(code);
 };
 
-// --task picks the model for a kind of job from this table (README.md beside this file, "Models by job"; compared on
-// 2026-12-09, lane agy-model-routing): the first choice, or the second when the first one's quota group is stopped and
-// agy usage still shows it used up. The second is from the other quota group, so a used-up Gemini quota does not stop
-// the job. --model always wins; with neither, agy uses its saved model as before
+// --task and --weight pick the model for a job from this table (README.md beside this file, "Models by job"; compared on
+// 2026-12-09, lanes agy-model-routing and agy-model-routing-v2): the first candidate whose quota group is not stopped
+// (and, for Carbon, while enough of the Gemini five-hour quota is left). The last is always from the other quota group,
+// so a used-up Gemini quota does not stop the job. --model always wins; with neither, agy uses its saved model as before
+const HYDROGEN = "gemini-4-hydrogen-high";
+const NEON = "gemini-4-neon-high";
+const NEON_XHIGH = "gemini-4-neon-xhigh";
+const CARBON = "gemini-4-carbon-high";
+const SONNET = "claude-sonnet-5-5-high";
+const WEIGHTS = ["light", "normal", "heavy"] as const;
+type Weight = (typeof WEIGHTS)[number];
 const TASKS = {
-  polish: ["gemini-4-neon-high", "claude-sonnet-5-5-high"],
-  review: ["gemini-4-neon-high", "claude-sonnet-5-5-high"],
-  summarize: ["gemini-4-neon-high", "claude-sonnet-5-5-high"],
-  translate: ["gemini-4-neon-high", "claude-sonnet-5-5-high"],
-  research: ["gemini-4-neon-high", "claude-sonnet-5-5-high"],
-} as const satisfies Record<string, readonly [string, string]>;
+  polish: { light: [HYDROGEN, SONNET], normal: [NEON, SONNET], heavy: [NEON, SONNET] },
+  review: { light: [NEON, SONNET], normal: [NEON, SONNET], heavy: [NEON, SONNET] },
+  summarize: { light: [NEON, SONNET], normal: [NEON, SONNET], heavy: [NEON, SONNET] },
+  translate: { light: [HYDROGEN, SONNET], normal: [NEON, SONNET], heavy: [NEON, SONNET] },
+  research: { light: [HYDROGEN, SONNET], normal: [NEON, SONNET], heavy: [NEON, SONNET] },
+  design: { light: [NEON, SONNET], normal: [NEON_XHIGH, SONNET], heavy: [CARBON, NEON_XHIGH, SONNET] },
+  debug: { light: [NEON, SONNET], normal: [NEON_XHIGH, SONNET], heavy: [CARBON, NEON_XHIGH, SONNET] },
+} as const satisfies Record<string, Record<Weight, readonly string[]>>;
 type Task = keyof typeof TASKS;
+// with no --weight a prompt of at most LIGHT_MAX characters is light, anything longer normal; heavy (Carbon) is only asked for
+const LIGHT_MAX = 600;
+// a Carbon call took about five points of the shared Gemini five-hour quota where Neon took one, so it goes out only while
+// at least this much of that quota is left; under it, or when agy usage does not read, the job goes to the next candidate
+const CARBON_FLOOR = Number(env["DORI_AGY_CARBON_FLOOR"] ?? 40);
 
-const USAGE = `usage: dori-agy -f <prompt file> --data public|personal|company [--task ${Object.keys(TASKS).join("|")}] [--model <slug>] [--conversation <id>] [--timeout <s>] [--raw]`;
+const USAGE = `usage: dori-agy -f <prompt file> --data public|personal|company [--task ${Object.keys(TASKS).join("|")}] [--weight ${WEIGHTS.join("|")}] [--model <slug>] [--conversation <id>] [--timeout <s>] [--raw]`;
 const opts = (() => {
   try {
-    return parseArgs({ options: { file: { type: "string", short: "f" }, data: { type: "string" }, task: { type: "string" }, conversation: { type: "string" }, model: { type: "string" }, timeout: { type: "string" }, raw: { type: "boolean" } }, strict: true }).values;
+    return parseArgs({ options: { file: { type: "string", short: "f" }, data: { type: "string" }, task: { type: "string" }, weight: { type: "string" }, conversation: { type: "string" }, model: { type: "string" }, timeout: { type: "string" }, raw: { type: "boolean" } }, strict: true }).values;
   } catch (e) {
     return fail(EXIT.usage, `DORI_AGY_USAGE ${(e as Error).message}\n${USAGE}`);
   }
@@ -72,6 +86,8 @@ const opts = (() => {
 if (!opts.file) fail(EXIT.usage, `DORI_AGY_USAGE -f <prompt file> is required\n${USAGE}`);
 if (!DATA.includes(opts.data as (typeof DATA)[number])) fail(EXIT.usage, `DORI_AGY_USAGE --data must be one of ${DATA.join("|")}: public = public documents, our own code and test text; personal = the owner's, his wife's or anyone else's personal material; company = company material\n${USAGE}`);
 if (opts.task !== undefined && !Object.hasOwn(TASKS, opts.task)) fail(EXIT.usage, `DORI_AGY_USAGE --task must be one of ${Object.keys(TASKS).join("|")}\n${USAGE}`);
+if (opts.weight !== undefined && !WEIGHTS.includes(opts.weight as Weight)) fail(EXIT.usage, `DORI_AGY_USAGE --weight must be one of ${WEIGHTS.join("|")}\n${USAGE}`);
+if (opts.weight !== undefined && opts.task === undefined) fail(EXIT.usage, `DORI_AGY_USAGE --weight needs --task\n${USAGE}`);
 const BIN = findAgy() ?? fail(EXIT.missing, `DORI_AGY_NOT_INSTALLED no agy here (${env["DORI_AGY_BIN"] ? `DORI_AGY_BIN=${env["DORI_AGY_BIN"]} does not exist` : "not in ~/.local/bin nor on PATH"}): nothing was sent. To connect Antigravity, install it (curl -fsSL https://antigravity.google/cli | bash), log in once with AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy, as skills/dori-mode/setups/agy/README.md says; otherwise go on without agy`);
 mkdirSync(STATE, { recursive: true, mode: 0o700 });
 mkdirSync(ACCOUNT, { recursive: true, mode: 0o700 });
@@ -175,22 +191,27 @@ if (rules.length) fail(EXIT.context, `DORI_AGY_CONTEXT ${rules.join(" ")}: agy w
 const GROUPS = ["Gemini Models", "Claude and GPT models"];
 const groupsOf = (model: string | undefined): string[] => (model ? [/claude|gpt/i.test(model) ? GROUPS[1]! : GROUPS[0]!] : GROUPS);
 const readStopped = (): string[] => (existsSync(QUOTA_STOP) ? (/^groups=(.*)$/m.exec(readFileSync(QUOTA_STOP, "utf8"))?.[1]?.split("|").filter(Boolean) ?? GROUPS) : []);
+// agy usage (not a model call): whether it answered, and its rows of group, limit, percent left and reset time
+const readUsage = (): { answered: boolean; rows: string[][] } => {
+  const u = Bun.spawnSync([BIN, "usage", "--json"], { cwd, env: childEnv, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+  try {
+    const usage = JSON.parse(u.stdout.toString()) as { status?: string; response?: string };
+    return { answered: u.exitCode === 0 && usage.status === "SUCCESS", rows: String(usage.response ?? "").split("\n").map((l) => l.split("\t")) };
+  } catch {
+    return { answered: false, rows: [] }; // unreadable usage keeps a stop and skips Carbon
+  }
+};
+const left = (r: string[]): number => Number.parseFloat(r[2] ?? "");
 // the reason a call to this model may not go out, or undefined when it may (lifting the stops of groups whose quota is back)
 const quotaBlock = (model: string | undefined): string | undefined => {
   const stopped = readStopped();
   const asked = groupsOf(model).filter((g) => stopped.includes(g));
   if (!asked.length) return undefined;
   const group = asked.join(" / ");
-  const u = Bun.spawnSync([BIN, "usage", "--json"], { cwd, env: childEnv, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
-  let rows: string[][] = [];
-  let answered = false;
-  try {
-    const usage = JSON.parse(u.stdout.toString()) as { status?: string; response?: string };
-    answered = u.exitCode === 0 && usage.status === "SUCCESS";
-    rows = String(usage.response ?? "").split("\n").map((l) => l.split("\t")).filter((r) => asked.includes(r[0] ?? ""));
-  } catch { /* unreadable usage keeps the stop */ }
+  const usage = readUsage();
+  const answered = usage.answered;
+  const rows = usage.rows.filter((r) => asked.includes(r[0] ?? ""));
   // the stop lifts only on an answer that reads: agy usage succeeded and every asked group has rows of finite percentages
-  const left = (r: string[]): number => Number.parseFloat(r[2] ?? "");
   const empty = rows.filter((r) => left(r) <= 0);
   const unread = !answered || asked.some((g) => !rows.some((r) => r[0] === g)) || rows.some((r) => !Number.isFinite(left(r)));
   if (unread || empty.length) {
@@ -202,15 +223,28 @@ const quotaBlock = (model: string | undefined): string | undefined => {
   else rmSync(QUOTA_STOP);
   return undefined;
 };
-const candidates: readonly (string | undefined)[] = opts.model ? [opts.model] : opts.task ? TASKS[opts.task as Task] : [undefined];
-// the first candidate whose quota is not stopped; when every one is, the refusal names each of them
+// Carbon only while the Gemini five-hour quota has CARBON_FLOOR percent left (README.md, "Models by job")
+const carbonBlock = (model: string | undefined): string | undefined => {
+  if (model !== CARBON) return undefined;
+  const usage = readUsage();
+  const five = usage.rows.find((r) => r[0] === GROUPS[0] && /five hour/i.test(r[1] ?? ""));
+  const pct = five ? left(five) : Number.NaN;
+  if (usage.answered && pct >= CARBON_FLOOR) return undefined;
+  return `DORI_AGY_SKIP ${CARBON}: Gemini five-hour quota ${Number.isFinite(pct) ? `has ${pct}% left, under ${CARBON_FLOOR}%` : "could not be read"}`;
+};
+const task = opts.task as Task | undefined;
+const weight: Weight | undefined = task && ((opts.weight as Weight | undefined) ?? ([...prompt].length <= LIGHT_MAX ? "light" : "normal"));
+const candidates: readonly (string | undefined)[] = opts.model ? [opts.model] : task && weight ? TASKS[task][weight] : [undefined];
+// the first candidate whose quota is not stopped (nor Carbon under its floor); when every one is, the refusal names each
+// of them, and a later candidate that goes says on stderr why the ones before it were passed over
 const blocks: string[] = [];
 const model = candidates.find((c) => {
-  const block = quotaBlock(c);
+  const block = quotaBlock(c) ?? carbonBlock(c);
   if (block) blocks.push(block);
   return !block;
 });
 if (blocks.length === candidates.length) fail(EXIT.quota, blocks.join("\n"));
+for (const b of blocks) console.error(b);
 
 const argv = [BIN, "--input-format", "stream-json", "--output-format", "stream-json", "--mode", "plan", "--sandbox",
   ...(opts.conversation ? ["--conversation", opts.conversation] : []), ...(model ? ["--model", model] : [])];
@@ -255,7 +289,7 @@ const status = timedOut ? "TIMEOUT" : result?.status ?? "NO_RESULT";
 const banned = !timedOut && status !== "SUCCESS" && BANNED.test(`${result?.error ?? ""}\n${err}`);
 const quota = !timedOut && !banned && status !== "SUCCESS" && QUOTA.test(`${result?.error ?? ""}\n${err}`);
 // metadata only: never the prompt, the answer, or agy's error text (it may quote the prompt)
-const record = { at: new Date().toISOString(), day, conversation_id: result?.conversation_id ?? "", status, banned, quota, agy_exit: code, seconds, data: opts.data, task: opts.task ?? null, model: model ?? null,
+const record = { at: new Date().toISOString(), day, conversation_id: result?.conversation_id ?? "", status, banned, quota, agy_exit: code, seconds, data: opts.data, task: opts.task ?? null, weight: weight ?? null, model: model ?? null,
   prompt_bytes: Buffer.byteLength(prompt), raw: !!opts.raw, response_bytes: Buffer.byteLength(result?.response ?? ""), total_tokens: result?.usage?.total_tokens ?? null };
 // the stops first, then the login, then the record: a full disk or a failed rename never loses a stop or the answer
 const written = (path: string, text: string): string => {
@@ -273,7 +307,7 @@ try {
 } catch (e) {
   console.error(`DORI_AGY_RECORD_FAILED ${join(STATE, "calls.jsonl")}: ${(e as NodeJS.ErrnoException).code ?? "error"}`);
 }
-const tail = `conversation=${record.conversation_id || "-"} seconds=${seconds} tokens=${record.total_tokens ?? "-"} model=${model ?? "default"}`;
+const tail = `conversation=${record.conversation_id || "-"} seconds=${seconds} tokens=${record.total_tokens ?? "-"}${weight ? ` weight=${weight}` : ""} model=${model ?? "default"}`;
 
 if (timedOut) fail(EXIT.timeout, `DORI_AGY_TIMEOUT killed after ${timeoutS}s; ${tail}`);
 if (banned) fail(EXIT.halted, `DORI_AGY_HALTED agy answered with a suspension-style refusal; every later call is refused until a person removes ${HALTED}${stopNote}; ${tail}`);

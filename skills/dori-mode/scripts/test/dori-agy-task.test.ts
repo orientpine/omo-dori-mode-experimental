@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { ask, calls, fake, finish, run, t, useAgyDirs } from "./fixtures/dori-agy-fake.ts";
+import { ask, calls, fake, finish, promptFile, run, t, useAgyDirs } from "./fixtures/dori-agy-fake.ts";
 
-// --task picks the model from the table in dori-agy.ts (setups/agy/README.md, "Models by job")
+// --task and --weight pick the model from the table in dori-agy.ts (setups/agy/README.md, "Models by job")
 useAgyDirs();
 
 // the --model agy got on the one model call made since the last look ("" when none); the fake records each call in a new file
@@ -39,21 +39,84 @@ test("--model wins over --task; with neither, agy gets no --model as before", as
 test("an unknown --task is a usage error and reaches nothing", async () => {
   const r = await finish(run(fake(), [...ask(), "--task", "toString"]));
   expect(r.code).toBe(2);
-  expect(r.err).toContain("--task must be one of polish|review|summarize|translate|research");
+  expect(r.err).toContain("--task must be one of polish|review|summarize|translate|research|design|debug");
   expect(calls()).toBe(0);
+});
+
+test("with no --weight a short prompt is light and a longer one normal; heavy is never picked on its own", async () => {
+  const light = await finish(run(fake(), [...ask(), "--task", "polish"]));
+  expect(light.code).toBe(0);
+  expect(sentModel()).toBe("gemini-4-hydrogen-high");
+  expect(light.err).toContain("weight=light model=gemini-4-hydrogen-high");
+  // 601 characters of Korean is normal, however many bytes it takes
+  expect((await finish(run(fake(), [...ask(promptFile("가".repeat(601))), "--task", "polish"]))).code).toBe(0);
+  expect(sentModel()).toBe("gemini-4-neon-high");
+  expect((await finish(run(fake(), [...ask(promptFile("가".repeat(600))), "--task", "polish"]))).code).toBe(0);
+  expect(sentModel()).toBe("gemini-4-hydrogen-high");
+  expect((await finish(run(fake(), [...ask(promptFile("가".repeat(5000))), "--task", "debug"]))).code).toBe(0);
+  expect(sentModel()).toBe("gemini-4-neon-xhigh");
+  expect((await finish(run(fake(), [...ask(), "--task", "debug"]))).code).toBe(0);
+  expect(sentModel()).toBe("gemini-4-neon-high");
+  const rec = JSON.parse(readFileSync(join(t.state, "calls.jsonl"), "utf8").trim().split("\n").at(-1)!);
+  expect([rec.task, rec.weight, rec.model]).toEqual(["debug", "light", "gemini-4-neon-high"]);
+});
+
+test("--weight overrides the length rule, needs --task, and still loses to --model", async () => {
+  expect((await finish(run(fake(), [...ask(), "--task", "polish", "--weight", "normal"]))).code).toBe(0);
+  expect(sentModel()).toBe("gemini-4-neon-high");
+  expect((await finish(run(fake(), [...ask(), "--task", "design", "--weight", "normal"]))).code).toBe(0);
+  expect(sentModel()).toBe("gemini-4-neon-xhigh");
+  const heavy = await finish(run(fake(), [...ask(), "--task", "debug", "--weight", "heavy"]));
+  expect(heavy.code).toBe(0);
+  expect(sentModel()).toBe("gemini-4-carbon-high");
+  expect(heavy.err).toContain("weight=heavy model=gemini-4-carbon-high");
+  expect((await finish(run(fake(), [...ask(), "--task", "design", "--weight", "heavy", "--model", "claude-sonnet-5-5-low"]))).code).toBe(0);
+  expect(sentModel()).toBe("claude-sonnet-5-5-low");
+  const alone = await finish(run(fake(), [...ask(), "--weight", "light"]));
+  expect(alone.code).toBe(2);
+  expect(alone.err).toContain("--weight needs --task");
+  const bad = await finish(run(fake(), [...ask(), "--task", "polish", "--weight", "huge"]));
+  expect(bad.code).toBe(2);
+  expect(bad.err).toContain("--weight must be one of light|normal|heavy");
+  expect(calls()).toBe(4);
+});
+
+test("Carbon goes out only while the Gemini five-hour quota is over the floor; otherwise the job goes to Neon xhigh and says why", async () => {
+  const heavy = [...ask(), "--task", "design", "--weight", "heavy"];
+  const low = await finish(run(fake({ geminiFiveLeft: "39%" }), heavy));
+  expect(low.code).toBe(0);
+  expect(sentModel()).toBe("gemini-4-neon-xhigh");
+  expect(low.err).toContain("DORI_AGY_SKIP gemini-4-carbon-high: Gemini five-hour quota has 39% left, under 40%");
+  expect(low.err.trim().split("\n").at(-1)).toMatch(/^DORI_AGY_OK .* weight=heavy model=gemini-4-neon-xhigh$/);
+  expect((await finish(run(fake({ usageFail: true }), heavy))).err).toContain("quota could not be read");
+  expect(sentModel()).toBe("gemini-4-neon-xhigh");
+  expect((await finish(run(fake({ geminiFiveLeft: "40%" }), heavy))).code).toBe(0);
+  expect(sentModel()).toBe("gemini-4-carbon-high");
+  expect((await finish(run(fake({ geminiFiveLeft: "10%" }), heavy, { DORI_AGY_CARBON_FLOOR: "5" }))).code).toBe(0);
+  expect(sentModel()).toBe("gemini-4-carbon-high");
+});
+
+test("a stopped Gemini group sends a heavy job past Carbon and Neon xhigh to Sonnet", async () => {
+  const heavy = [...ask(), "--task", "debug", "--weight", "heavy"];
+  expect((await finish(run(fake({ mode: "quota" }), heavy))).code).toBe(8);
+  expect(sentModel()).toBe("gemini-4-carbon-high");
+  const r = await finish(run(fake({ geminiLeft: "0%" }), heavy));
+  expect(r.code).toBe(0);
+  expect(sentModel()).toBe("claude-sonnet-5-5-high");
+  expect(r.err.match(/DORI_AGY_QUOTA/g)).toHaveLength(2);
 });
 
 test("a quota answer is not retried; the next --task call goes to the second choice while the first one's group stays used up", async () => {
   const stopped = await finish(run(fake({ mode: "quota" }), [...ask(), "--task", "polish"]));
   expect(stopped.code).toBe(8);
   expect(calls()).toBe(1);
-  expect(sentModel()).toBe("gemini-4-neon-high");
+  expect(sentModel()).toBe("gemini-4-hydrogen-high");
   const r = await finish(run(fake({ geminiLeft: "0%" }), [...ask(), "--task", "polish"]));
   expect(r.code).toBe(0);
   expect(sentModel()).toBe("claude-sonnet-5-5-high");
   // once Gemini's quota is back, the first choice is used again
   expect((await finish(run(fake({ geminiLeft: "40%" }), [...ask(), "--task", "polish"]))).code).toBe(0);
-  expect(sentModel()).toBe("gemini-4-neon-high");
+  expect(sentModel()).toBe("gemini-4-hydrogen-high");
 });
 
 test("with both groups used up, a --task call is refused like any quota stop and sends nothing", async () => {
