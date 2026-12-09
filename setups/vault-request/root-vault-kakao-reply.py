@@ -19,7 +19,10 @@
                      3 verify: owner, mode and sha256 of each file, visudo, and a refused probe through the wrapper
                      4 the KakaoTalk watcher on this tree (it reports name-calls): backup, swap, restart only
                        dori-kakao-watch, verify; the old tree is put back on any failure
-  --rooms            ask the room allow-list again and replace it (more rooms, ask-only rooms, confirm authors)
+  --rooms            replace the room allow-list (D-K1). With kakao-rooms-defaults.json in the stage it proposes
+                     owner-self, the rooms OkDori answered in (standing) and its 1:1 rooms (owner-ask-only) for one Y;
+                     n, or no defaults file, asks room by room. The list before the first change is kept for
+  --rooms-rollback   which puts that list back
   --test-send ID     one fixed text to owner-self, on the owner's answer message ID (one use)
   --rollback         remove both drop-ins, both JSON files, kakao-vault, kakao-card-check, any token copy and the
                      gate bot's discord_card and token this install gave the vault; put
@@ -117,6 +120,17 @@ VAULT_LEDGER = VAULT_KEYS / "card/ledger"
 # What this install wrote as dori-vault.json's discord_card (no token): rollback removes only that.
 CARD_MARK = ETC / "dori-vault-card.by-kakao"
 SELF_CHAT_NAME, SELF_CHAT_TYPE = "나와의 채팅", "MemoChat"
+# --rooms defaults (D-K1): the rooms OkDori answered in, from its records, in a root-only file of the rooms line's stage.
+ROOM_DEFAULTS = "kakao-rooms-defaults.json"
+ROOMS_BACKUP = ETC / "reply-rooms.json.before-kakao-rooms"
+# KakaoTalk's 1:1 room types as the watcher records them: read only on the owner's ask (D-K5, OkDori okdori-1to1).
+ONE_TO_ONE = frozenset({"DirectChat", "OD"})
+# Revised Romanization of a Hangul syllable, final consonants as they sound at the end of a word.
+INITIALS = ("g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h")
+MEDIALS = ("a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae", "oe", "yo", "u", "wo", "we", "wi", "yu",
+           "eu", "ui", "i")
+FINALS = ("", "k", "k", "k", "n", "n", "n", "t", "l", "k", "m", "l", "l", "l", "p", "l", "m", "p", "p", "t", "t", "ng",
+          "t", "t", "k", "t", "p", "t")
 LIVE_PINS = {
     CARD_CHECKER: "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a",
     KAKAO: "42502ae7002c39551df37ef9820c28a46ba720905e4e101b4f1915cbd5c375c0",
@@ -425,6 +439,136 @@ def ask_rooms(root: Path, ask: Callable[[str], str], say: Callable[[str], None])
     return {"rooms": rooms, "confirm_authors": authors, "ask_rooms": asked}
 
 
+def alias_for(name: str, chat: str, taken: set[str]) -> str:
+    """An alias the lead can work out from the room name alone: romanized Hangul, ascii kept, anything else '-'."""
+    parts = []
+    for ch in name:
+        code = ord(ch) - 0xAC00
+        if 0 <= code < 11172:
+            parts.append(INITIALS[code // 588] + MEDIALS[code % 588 // 28] + FINALS[code % 28])
+        else:
+            parts.append(ch.lower() if ch.isascii() and ch.isalnum() else "-")
+    alias = re.sub(r"-+", "-", "".join(parts)).strip("-")[:32].strip("-")
+
+    def free(candidate: str) -> bool:
+        return (re.fullmatch(ALIAS["pattern"], candidate) is not None and candidate[:1].isalpha()
+                and not candidate.startswith("zz-probe") and candidate not in taken and candidate != "owner-self")
+
+    if free(alias):
+        return alias
+    # A clash keeps the name and adds the chat id's hash, widened until free; a name that cannot lead an alias
+    # (a digit first, the probe's reserved prefix) becomes "room".
+    base = alias if alias[:1].isalpha() and not alias.startswith("zz-probe") else "room"
+    digest = sha(chat.encode())
+    for width in range(4, 28):
+        candidate = f"{base[:31 - width].strip('-') or 'room'}-{digest[:width]}"
+        if free(candidate):
+            return candidate
+    raise Stop(f"no free alias for a room ({len(taken)} taken)")
+
+
+def rooms_changed(installed: dict, installed_asked: list, rooms: dict, asked: list) -> list[str]:
+    """Installed rooms a proposal drops or changes (alias, chat or class) and ask-only rooms it drops."""
+    return ([f"{alias} {'dropped' if alias not in rooms else 'changed'}" for alias, room in installed.items()
+             if rooms.get(alias) != room] + [f"ask-only {i + 1} dropped" for i, c in enumerate(installed_asked)
+                                             if c not in asked])
+
+
+def propose_rooms(root: Path, ids: Ids, stage: Path, ask: Callable[[str], str], say: Callable[[str], None]) -> dict:
+    """D-K1 prefilled, merged into the installed list: every installed room keeps its alias and class and every
+    hand-picked ask-only room stays; only chats not listed yet are added (owner-self, the rooms OkDori answered in as
+    standing, its 1:1 rooms as owner-ask-only). A proposal that would drop or change an installed entry is refused."""
+    defaults = stage / ROOM_DEFAULTS
+    need(defaults.lstat().st_mode & 0o077 == 0, f"{ROOM_DEFAULTS} is not root-only")
+    try:
+        data = json.loads(regular(defaults, ids.root_uid))
+    except (ValueError, RecursionError):
+        raise Stop(f"{ROOM_DEFAULTS} is malformed") from None
+    answered = data.get("answered") if isinstance(data, dict) else None
+    need(isinstance(answered, list) and all(
+        isinstance(e, dict) and isinstance(e.get("chat"), str) and re.fullmatch(r"[0-9]{1,20}", e["chat"])
+        and (e.get("name") is None or isinstance(e.get("name"), str)) for e in answered), f"{ROOM_DEFAULTS} is malformed")
+    current = json.loads(regular(root / ROOMS, ids.root_uid))
+    installed: dict[str, dict] = dict(current.get("rooms", {}))
+    installed_asked: list[str] = list(current.get("ask_rooms", []))
+    known = known_rooms(root)
+    by_chat = {str(v["id"]): (n, v.get("type")) for n, v in known.items()}
+    rooms: dict[str, dict] = {alias: dict(room) for alias, room in installed.items()}
+    listed = lambda chat: any(room["chat"] == chat for room in rooms.values())
+    if "owner-self" not in rooms:
+        found = [n for n, v in known.items() if n == SELF_CHAT_NAME or v.get("type") == SELF_CHAT_TYPE]
+        if len(found) == 1 and not listed(str(known[found[0]]["id"])):
+            rooms["owner-self"] = {"chat": str(known[found[0]]["id"]), "class": "standing"}
+        else:
+            say("owner-self: no single self chat (나와의 채팅) found in the watcher's rooms; pick it (--test-send needs it)")
+            chat = picker(known, ask, say)("number of the owner's own chat (나와의 채팅) for owner-self [Enter = none]: ")
+            if chat is not None and not listed(chat):
+                rooms["owner-self"] = {"chat": chat, "class": "standing"}
+            else:
+                say("owner-self: none, so --test-send has no target until --rooms adds it")
+    for entry in answered:
+        if listed(entry["chat"]):
+            continue
+        names = (by_chat.get(entry["chat"], (None, None))[0], entry.get("name"))
+        name = next((n for n in names if label(n) == n), "")  # a room named by its id gets a hashed alias
+        rooms[alias_for(name, entry["chat"], set(rooms))] = {"chat": entry["chat"], "class": "standing"}
+    typed = sorted(c for c, (_, kind) in by_chat.items() if kind in ONE_TO_ONE)
+    asked = installed_asked + [c for c in typed if c not in installed_asked]
+    untyped = sum(1 for _, kind in by_chat.values() if not kind)
+    # Nothing installed may go or loosen; the merge above keeps all of it, so this only guards a future change.
+    changed = rooms_changed(installed, installed_asked, rooms, asked)
+    need(not changed, f"the proposal would drop or change installed entries ({', '.join(changed)}); nothing changed")
+    # A watcher name wins only when it is a name; one the watcher made from the chat id keeps the defaults' name.
+    named = {**{e["chat"]: e.get("name") for e in answered}, **{c: n for c, (n, _) in by_chat.items() if label(n) == n}}
+    added = {alias: room for alias, room in rooms.items() if alias not in installed}
+    say(f"allow-list proposal: keeps the {len(installed)} installed rooms and {len(installed_asked)} ask-only rooms "
+        f"unchanged; dropped or changed: none")
+    say(f"  adds {len(added)} rooms" + (":" if added else ""))
+    for alias, room in added.items():
+        say(f"  + {alias:<22} {label(named.get(room['chat']))}  {room['class']}")
+    new_asked = asked[len(installed_asked):]
+    say(f"  adds {len(new_asked)} owner-ask-only rooms (1:1 by KakaoTalk's own type)"
+        + (": " + ", ".join(label(named.get(c)) for c in new_asked) if new_asked else ""))
+    if untyped:
+        say(f"  {untyped} rooms have no type on record yet and are not owner-ask-only")
+    authors = current.get("confirm_authors", [])
+    if not authors:
+        say("spouse-confirm authors: none on record (형수님's KakaoTalk id is not in OkDori's readable records); n adds one")
+    return {"rooms": rooms, "confirm_authors": authors, "ask_rooms": asked}
+
+
+def rooms_command(root: Path, ids: Ids, stage: Path, ask: Callable[[str], str], say: Callable[[str], None]) -> None:
+    """--rooms: the installed list must be root's before any question; then the proposal for one Y, or room by room."""
+    need(os.path.lexists(root / ROOMS), f"/{ROOMS} is missing: the kakao vault line comes first; nothing changed")
+    regular(root / ROOMS, ids.root_uid)
+    if (stage / ROOM_DEFAULTS).exists():
+        allow = propose_rooms(root, ids, stage, ask, say)
+        if not yes(ask, "이대로? [Y/n] "):
+            allow = ask_rooms(root, ask, say)
+    else:
+        allow = ask_rooms(root, ask, say)
+    write_rooms(root, ids, allow)
+    say(f"PASS allow-list replaced: {len(allow['rooms'])} rooms, {len(allow['ask_rooms'])} owner-ask-only, "
+        f"{len(allow['confirm_authors'])} spouse-confirm authors")
+
+
+def write_rooms(root: Path, ids: Ids, allow: dict) -> None:
+    before = regular(root / ROOMS, ids.root_uid)
+    if not os.path.lexists(root / ROOMS_BACKUP):
+        put(root / ROOMS_BACKUP, before, 0o640, ids.root_uid, ids.kakao_gid)
+    put(root / ROOMS, json.dumps(allow, indent=2, ensure_ascii=False).encode() + b"\n", 0o640, ids.root_uid, ids.kakao_gid)
+
+
+def rooms_rollback(root: Path, ids: Ids, say: Callable[[str], None]) -> None:
+    backup = root / ROOMS_BACKUP
+    if not os.path.lexists(backup):
+        say("PASS allow-list: no --rooms change to undo")
+        return
+    put(root / ROOMS, regular(backup, ids.root_uid), 0o640, ids.root_uid, ids.kakao_gid)
+    backup.unlink()
+    say("PASS allow-list back to what it was before --rooms")
+
+
 def env_values(text: str, key: str) -> list[str]:
     return [m[2] for m in re.finditer(rf"(?m)^[ \t]*(?:export[ \t]+)?{key}[ \t]*=[ \t]*([\"']?)([A-Za-z0-9_.,-]+)\1[ \t]*$", text)]
 
@@ -572,6 +716,8 @@ def apply(root: Path, ids: Ids, helper: bytes, check: bytes, wrapper: bytes, roo
         directory(root / LOGS, 0o750, ids.root_uid, ids.kakao_gid)
         for log in ("requests.jsonl", "reply.jsonl"):
             keep_file(root / LOGS / log, ids.kakao_uid, ids.kakao_gid)
+        # A backup from an earlier list is stale once this one is written: the first --rooms backs up this one.
+        (root / ROOMS_BACKUP).unlink(missing_ok=True)
         for path, data, mode, gid in (
                 (HELPER, helper, 0o755, ids.root_gid),
                 (DISCORD_CHECK, check, 0o755, ids.root_gid),
@@ -767,7 +913,7 @@ def redeploy_watcher(root: Path, ids: Ids, stage: Path, run: Callable[..., subpr
 
 def rollback(root: Path, ids: Ids, stage: Path, run: Callable[..., subprocess.CompletedProcess],
              say: Callable[[str], None]) -> None:
-    for path in (SUDO, SUDO_CHECK, VAULT_CFG, ROOMS, HELPER, DISCORD_CHECK, STALE_TOKEN):
+    for path in (SUDO, SUDO_CHECK, VAULT_CFG, ROOMS, ROOMS_BACKUP, HELPER, DISCORD_CHECK, STALE_TOKEN):
         existed = os.path.lexists(root / path)
         (root / path).unlink(missing_ok=True)
         say(f"PASS /{path} {'removed' if existed else 'already absent'}")
@@ -858,16 +1004,15 @@ def main(argv: list[str]) -> None:
         case ["--install", "--gate-bot-approval", approval] if SNOWFLAKE.fullmatch(approval):
             install(root, ids, stage, input, lambda line: print(line, flush=True), run, approval)
         case ["--rooms"]:
-            regular(root / ROOMS, 0)
-            put(root / ROOMS, json.dumps(ask_rooms(root, input, print), indent=2, ensure_ascii=False).encode() + b"\n",
-                0o640, 0, ids.kakao_gid)
-            print("PASS allow-list replaced")
+            rooms_command(root, ids, stage, input, print)
+        case ["--rooms-rollback"]:
+            rooms_rollback(root, ids, print)
         case ["--test-send", basis]:
             test_send(root, ids, basis, run, print)
         case ["--rollback"]:
             rollback(root, ids, stage, run, print)
         case _:
-            raise Stop("usage: --install [--gate-bot-approval ID] | --rooms | --test-send ID | --rollback")
+            raise Stop("usage: --install [--gate-bot-approval ID] | --rooms | --rooms-rollback | --test-send ID | --rollback")
 
 
 if __name__ == "__main__":
