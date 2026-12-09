@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tryEdgeLock } from "../../setups/moodori-vpn-keep/vault-edge.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { credsFrom, inWindow, keepConfig, keepRun, keepTick, loginFlow, realDeps, totp, typeInto, vpnState, type Cdp, type KeepDeps, type KeepOptions, type Tunnel, type TunnelProc, type VpnState } from "../../setups/moodori-vpn-keep/keep.ts";
@@ -165,6 +166,38 @@ const deps = (state: VpnState | VpnState[], logins: string[], over: Partial<Keep
   };
   return { d, calls };
 };
+
+test.skipIf(process.platform !== "linux")("vault keepRun publishes only a verified in-window round under lock", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "vault-round-")), lock = join(dir, "edge.lock"), ready = join(dir, "ready");
+  const cfg = join(dir, "config");
+  writeFileSync(cfg, JSON.stringify({ ...BASE, maxFails: 1 }));
+  try {
+    for (const mode of ["healthy", "failed", "stopped", "outside", "contended", "missing"] as const) {
+      const fake = deps(mode === "healthy" ? "UP" : "DOWN", ["FAIL"], { sent: () => mode === "stopped" });
+      const seen: { hadPermit: boolean; hadLock: boolean }[] = [];
+      const pause = mode === "contended" ? tryEdgeLock(lock, true) : undefined;
+      writeFileSync(ready, "old");
+      try {
+        const rc = await keepRun(cfg, { once: true, vaultRound: { lock: mode === "missing" ? join(dir, "missing", "lock") : lock, ready },
+          makeDeps: () => ({ ...fake.d, state: async () => {
+            const competing = tryEdgeLock(lock);
+            seen.push({ hadPermit: existsSync(ready), hadLock: !competing });
+            competing?.();
+            return fake.d.state();
+          } }), print: () => {}, sleep: async () => {}, now: () => mode === "outside" ? new Date("2026-11-02T11:00:00Z") : MON_10_KST });
+        expect(rc).toBe(mode === "missing" ? 2 : 0);
+        expect(fake.calls.includes("log:VPN_KEEP_LOCK_UNAVAILABLE")).toBe(mode === "missing");
+        const ran = mode === "healthy" || mode === "failed" || mode === "stopped";
+        expect(seen).toEqual(ran ? [{ hadPermit: false, hadLock: true }] : []);
+        if (mode === "healthy") expect(readFileSync(ready, "utf8")).toBe(String(process.pid));
+        else if (mode === "contended" || mode === "missing") expect(readFileSync(ready, "utf8")).toBe("old");
+        else expect(existsSync(ready)).toBe(false);
+        if (mode === "stopped") expect(fake.calls).toContain("stop:RELOGIN FAIL");
+        if (mode === "failed") expect(fake.calls.some(c => c.startsWith("log:GIVEUP"))).toBe(true);
+      } finally { pause?.(); }
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test("an up VPN, a pause file or the time outside the window does nothing but wait the interval", async () => {
   const o = options();

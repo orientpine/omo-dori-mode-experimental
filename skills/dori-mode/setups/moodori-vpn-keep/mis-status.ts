@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { run } from "../../scripts/src/run.ts";
-import { keepConfig, realDeps, stopTunnel, type Tunnel } from "./keep.ts";
+import { inWindow, keepConfig, realDeps, stopTunnel, type Tunnel } from "./keep.ts";
 import { lockPath, pageSocket, readyPath, socketPath, tryEdgeLock } from "./vault-edge.ts";
 
 const states = ["draft", "pending", "in_progress", "completed", "returned", "withdrawn"] as const;
@@ -43,7 +43,7 @@ function snapshot(s: Omit<Site, "queries">, q: Omit<Query, "owner_text">, now: n
   const n = d.getRowCount(), total = at(s.total), stamp = at(s.stamp);
   if (!Number.isSafeInteger(n) || n < 0 || n > 9999 || total !== n || typeof stamp !== "string") return null;
   const t = Date.parse(stamp);
-  if (!Number.isFinite(t) || !/(?:Z|[+-]\d\d:\d\d)$/.test(stamp) || t > now || now - t > 60000) return null;
+  if (!Number.isFinite(t) || !/(?:Z|[+-]\d\d:\d\d)$/.test(stamp) || t > now + 5000 || now - t > 60000) return null;
   let count = 0, found;
   for (let i = 0; i < n; ++i) {
     if (d.getColumn(i, s.ownerColumn) !== s.ownerValue) continue;
@@ -128,7 +128,7 @@ if (import.meta.main) {
     const tunnel: Tunnel = {};
     const d = realDeps(c.options, (args, opts) => run(args, { ...opts, timeoutMs: 3500 }), undefined, tunnel, undefined, socketPath);
     const allowed = () => {
-      if (existsSync(c.options.pauseFile)) return false;
+      if (!inWindow(new Date(), c.options) || existsSync(c.options.pauseFile)) return false;
       const pid = Number(readFileSync(readyPath, "utf8"));
       if (!Number.isSafeInteger(pid) || pid <= 1) return false;
       // Stale permit after a service stop or rollback is not a usable session.

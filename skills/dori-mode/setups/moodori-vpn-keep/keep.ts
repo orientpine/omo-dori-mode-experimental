@@ -175,7 +175,7 @@ const loginError = (error: unknown, fallback: string): string =>
 
 // One check; returns how long to wait before the next. A login that throws counts as a failed attempt, so a broken
 // path (tunnel, page) still stops at maxFails instead of trying the account every minute.
-export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: Date): Promise<number> {
+export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: Date, onHealthy?: () => void): Promise<number> {
   if (!inWindow(now, o) || s.stopped || (await d.paused())) return o.intervalMs;
   const unreachable = () => {
     if (!s.pcUnreachable) d.log("PC_UNREACHABLE");
@@ -191,6 +191,7 @@ export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: D
   if (state === "UP") {
     if (s.fails) d.log(`UP after ${s.fails} failed round${s.fails > 1 ? "s" : ""}`);
     s.fails = 0; // a recovery (by hand too) ends the run of failed rounds
+    onHealthy?.();
     return o.intervalMs;
   }
   const direct = state !== "NOLOG";
@@ -250,6 +251,7 @@ export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: D
     return o.intervalMs;
   }
   s.fails = link.up ? 0 : s.fails + 1;
+  if (link.up) onHealthy?.();
   if (s.fails < o.maxFails) return o.intervalMs;
   d.log(`GIVEUP after ${s.fails} fails, resting ${Math.round(o.restMs / 60_000)} min`);
   s.fails = 0;
@@ -541,13 +543,23 @@ export async function keepRun(path: string, r: KeepRunOptions): Promise<number> 
     started = true;
     let wait = o.intervalMs;
     let release: (() => void) | undefined;
+    const v = r.vaultRound;
+    if (v) {
+      try { release = tryEdgeLock(v.lock, true); }
+      catch {
+        // A broken lock is not contention. A separately invoked reader may
+        // exist, so never perform an unlocked recovery.
+        deps.log("VPN_KEEP_LOCK_UNAVAILABLE");
+        await stopTunnel(tunnel);
+        return 2;
+      }
+    }
     try {
-      const v = r.vaultRound;
-      if (v) release = tryEdgeLock(v.lock, true);
       if (!v || release) {
         if (v) rmSync(v.ready, { force: true });
-        wait = await keepTick(o, state, deps, r.now());
-        if (v && !state.stopped && !state.fails && !state.pcUnreachable && !(await deps.paused()))
+        let healthy = false;
+        wait = await keepTick(o, state, deps, r.now(), () => { healthy = true; });
+        if (v && healthy && inWindow(r.now(), o) && !(await deps.paused()))
           writeFileSync(v.ready, String(process.pid), { mode: 0o600 });
       } else wait = 1000;
     } catch (e) { deps.log(`ERR ${e instanceof Error ? e.message : String(e)}`); }

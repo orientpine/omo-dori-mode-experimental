@@ -44,8 +44,13 @@ def main(words):
     discord = api["Discord"](api["read_token"](policy.token_env))
     if discord.get(f"/channels/{channel}").get("guild_id") != site["guild"]:
         return False
-    return matches(discord.get(f"/channels/{channel}/messages/{mid}"), policy.owner_id, channel, mid,
-                   query["owner_text"], dt.datetime.now(dt.timezone.utc))
+    if not matches(discord.get(f"/channels/{channel}/messages/{mid}"), policy.owner_id, channel, mid,
+                   query["owner_text"], dt.datetime.now(dt.timezone.utc)):
+        return False
+    # Shared account ledger: validate, lock, reject duplicate ID, append and
+    # fsync before granting. Never store the message text or document ID.
+    api["consume"](policy.replay_ledger, mid, f"portal.mis.status {words[0]} {words[2]}")
+    return True
 
 
 if __name__ == "__main__":

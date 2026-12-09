@@ -16,6 +16,13 @@ CFG = Path("etc/dori-vault/dori-vault.json")
 OLD_KEEP = "1c9f0184863b5399d7bf7fcf5acf70d6fa33dc55eaa84257d409b3fc82d13044"
 BASE_CHECKER = "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a"
 FILES = ("vault-edge.ts", "mis-status.ts", "mis-owner-read", "keep.ts")
+PINS = {
+    "vault-edge.ts": "6becb6c18e14a4f8593f674443f28894484d893a0b8badf838db93f0c50cd047",
+    "mis-status.ts": "2b6d3961aa4c84fdf7121092a5d55a8da24df4912d2d5801ed04b69438e0d2ae",
+    "mis-owner-read": "ccad72b54988270d026bc58c30511248238fee2b2c4a0bc01f4669364549d6e6",
+    "keep.ts": "d095ff954a86d9079b9a147279231029557f5e133428249330b982dff64367ad",
+    "mis-request.json": "11430f85beedad5cb668650f073f3a552e30f1dbcdaa442bae3d47141ea6480d",
+}
 
 
 def need(ok):
@@ -48,8 +55,15 @@ def replace(p, data, mode, group=None):
         Path(temp).unlink(missing_ok=True)
 
 
-def apply(root, stage, uid):
-    # The caller pins this private stage (including all payloads) before invocation.
+def apply(root, stage, uid, vault_uid=994):
+    # Require rather than repair vault-owned storage as root; never follow a
+    # symlink into a different state directory or chmod an existing directory.
+    home = root / "var/lib/dori-vault"
+    for path in (home, home / "state", home / "state/vpn-keep"):
+        st = path.lstat()
+        need(stat.S_ISDIR(st.st_mode) and st.st_uid in (uid, vault_uid) and not st.st_mode & 0o022)
+        if path != home / "state":
+            need(st.st_uid == vault_uid and stat.S_IMODE(st.st_mode) == 0o700)
     paths = {n: root / (LIB if n == "mis-owner-read" else KEEP) / n for n in FILES}
     cfg = root / CFG
     for d in (cfg.parent, *[p.parent for p in paths.values()]):
@@ -64,8 +78,9 @@ def apply(root, stage, uid):
     need(isinstance(conf["requests"], dict) and "portal.mis.status" not in conf["requests"])
     for n in FILES[:-1]:
         need(not os.path.lexists(paths[n]))
-    data = {n: regular(stage / n, uid) for n in FILES}
-    spec = json.loads(regular(stage / "mis-request.json", uid))
+    data = {n: regular(stage / n, uid) for n in (*FILES, "mis-request.json")}
+    need({n: digest(blob) for n, blob in data.items()} == PINS)
+    spec = json.loads(data["mis-request.json"])
     need(list(spec) == ["portal.mis.status"] and spec["portal.mis.status"]["kind"] == "read")
     conf["requests"].update(spec)
     backup = stage / "before-mis-status"

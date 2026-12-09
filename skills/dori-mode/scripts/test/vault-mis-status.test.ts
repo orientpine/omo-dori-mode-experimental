@@ -76,8 +76,12 @@ test.skipIf(process.platform === "win32")("private HTTP + WS fake executes only 
     ++total;
     await expect(listRead(site, q, sock)).rejects.toThrow();
     --total;
+    stamp = new Date(Date.now() + 3000).toISOString();
+    expect(await listRead(site, q, sock)).toMatchObject({ status: "completed" });
+    stamp = new Date(Date.now() - 61000).toISOString();
+    await expect(listRead(site, q, sock)).rejects.toThrow();
     stamp = new Date(Date.now() + 60000).toISOString();
     await expect(listRead(site, q, sock)).rejects.toThrow();
-    expect(cmds).toEqual(Array(4).fill("Runtime.evaluate"));
+    expect(cmds).toEqual(Array(6).fill("Runtime.evaluate"));
   } finally { await server.stop(true); }
 });
