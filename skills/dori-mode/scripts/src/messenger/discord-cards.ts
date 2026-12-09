@@ -28,7 +28,15 @@ const OPEN_MODAL = 9;
 export type AnswerKind = "button" | "text" | "reply";
 
 // channelWhy: why a card with no work thread is in the channel (dori ask --channel); replyTo: the owner's message it answers
-export type QuestionMeta = { readonly thread?: string | null; readonly session?: string | null; readonly tmux?: string | null; readonly channelWhy?: string; readonly replyTo?: string };
+export type QuestionMeta = { readonly thread?: string | null; readonly session?: string | null; readonly tmux?: string | null; readonly channelWhy?: string; readonly replyTo?: string; readonly releaseAsk?: boolean; readonly meanings?: readonly string[] };
+
+// A release-asking card (dori ask --release-ask) carries this marker right after its id in the card's title, and one
+// meaning per option (in the options' order) in the question record and on the card's last "-# " text line, so a reader
+// recovers both without matching any keyword. Button custom_ids stay q:<id>:<n>, which the egress gate parses.
+export const RELEASE_ASK_MARKER = "[release-ask]";
+export const RELEASE_MEANINGS = ["go", "later", "no"] as const;
+const meaningsLine = (meanings: readonly string[]): string => `-# ${RELEASE_ASK_MARKER} meanings: ${meanings.map((m, i) => `${i + 1}=${m}`).join(" ")}`;
+const marked = (q: Question): string => (q.releaseAsk ? `${RELEASE_ASK_MARKER} ` : "");
 
 export type Question = {
   id: string;
@@ -40,6 +48,8 @@ export type Question = {
   tmux: string | null;
   channelWhy?: string;
   replyTo?: string;
+  releaseAsk?: true;
+  meanings?: string[];
   created: string;
   message?: string;
   status: "open" | "answered";
@@ -137,7 +147,7 @@ export class QuestionStore {
   private created(text: string, options: readonly string[], channel: string, meta: QuestionMeta, at: string): Question {
     const s = this.load();
     s.seq += 1;
-    const q: Question = { id: `Q${s.seq}`, text, options: [...options], channel, thread: meta.thread ?? null, session: meta.session ?? null, tmux: meta.tmux ?? null, ...(meta.channelWhy ? { channelWhy: meta.channelWhy } : {}), ...(meta.replyTo ? { replyTo: meta.replyTo } : {}), created: at, status: "open" };
+    const q: Question = { id: `Q${s.seq}`, text, options: [...options], channel, thread: meta.thread ?? null, session: meta.session ?? null, tmux: meta.tmux ?? null, ...(meta.channelWhy ? { channelWhy: meta.channelWhy } : {}), ...(meta.replyTo ? { replyTo: meta.replyTo } : {}), ...(meta.releaseAsk && meta.meanings ? { releaseAsk: true as const, meanings: [...meta.meanings] } : {}), created: at, status: "open" };
     s.questions.push(q);
     this.save(s);
     return q;
@@ -279,12 +289,13 @@ const buildOpenCard = (q: Question, ownerId: string, w: DiscordWords, fit: Fit):
     type: 17,
     accent_color: OPEN_ACCENT,
     components: [
-      { type: 10, content: fit((md) => `<@${ownerId}> **${q.id}** ${md(q.text)}${where(q)}`, 3000) },
+      { type: 10, content: fit((md) => `<@${ownerId}> **${q.id}** ${marked(q)}${md(q.text)}${where(q)}`, 3000) },
       ...q.options.map((option, i) => ({
         type: 9,
         components: [{ type: 10, content: fit((md) => optionText(md, option, i), OPTION_TEXT_MAX) }],
         accessory: { type: 2, style: i === 0 ? 1 : 2, label: pickLabel(i + 1, w), custom_id: customId.option(q.id, i) },
       })),
+      ...(q.releaseAsk && q.meanings ? [{ type: 10, content: meaningsLine(q.meanings) }] : []),
       { type: 1, components: [{ type: 2, style: 2, label: w.other.slice(0, 80), custom_id: customId.other(q.id) }] },
     ],
   },
@@ -306,7 +317,7 @@ const shownOption = (q: Question, ownerId: string, w: DiscordWords): string | un
   return content.startsWith(prefix) ? content.slice(prefix.length) : undefined;
 };
 const doneText = (q: Question, w: DiscordWords, cut: boolean, shown?: string) => (md: (part: string) => string): string => {
-  const head = `${w.statusStyle === "emoji" ? "✅" : `[${w.answered}]`} **${q.id}** `;
+  const head = `${w.statusStyle === "emoji" ? "✅" : `[${w.answered}]`} **${q.id}** ${marked(q)}`;
   const tail = `\n→ **${shown ?? md(q.answer ?? "")}**\n-# ${q.answerKind === "text" ? w.byText : q.answerKind === "reply" ? w.byReply : w.byButton} · ${stamp(q.answeredAt, w)}`;
   const question = `${md(q.text)}${where(q)}`;
   const room = DONE_TEXT_MAX - head.length - tail.length;
@@ -412,6 +423,11 @@ export class QuestionCards {
     // would fold into a card that reads as another answer (review 6 of #370).
     const arrow = clean.findIndex((o) => o.includes("\n→ **"));
     if (arrow >= 0) throw new QuestionError(`option ${arrow + 1} holds a line starting "→ **", which a folded card reads as its answer`);
+    if (meta.releaseAsk) {
+      const bad = (meta.meanings ?? []).find((m) => !(RELEASE_MEANINGS as readonly string[]).includes(m));
+      if (bad !== undefined) throw new QuestionError(`a release-ask meaning is one of ${RELEASE_MEANINGS.join(", ")}, got "${bad}"`);
+      if ((meta.meanings ?? []).length !== clean.length) throw new QuestionError(`a release-ask card needs one meaning per option (${clean.length} options, ${(meta.meanings ?? []).length} meanings)`);
+    } else if (meta.meanings?.length) throw new QuestionError("option meanings belong to a release-ask card");
     const q = this.store.create(text.trim(), clean, meta.thread || this.settings.channel, meta, this.at());
     // The question's claim from its creation until its message id is stored: a resolve or reopen meanwhile waits for the
     // posted card instead of forgetting a question whose card then goes out open (challenge of #374's plan). Should one

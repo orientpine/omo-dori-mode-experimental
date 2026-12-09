@@ -931,3 +931,14 @@ test("every close code Discord marks do-not-reconnect stops the listener instead
     expect(t.timeouts).toEqual([]);
   }
 });
+
+test("a tap on a release-ask card lands in the inbox with release_ask and the tapped option's meaning; a plain card's row has neither", async () => {
+  const { listener, cards, gw, inbox } = setup((req) => (req.method === "GET" ? { name: "🔔 fix login", type: 11 } : req.method === "POST" && req.url.endsWith(`/channels/${THREAD}/messages`) ? { id: "900" } : {}));
+  await cards.ask("Release?", ["Go", "Later", "Never"], { thread: THREAD, releaseAsk: true, meanings: ["go", "later", "no"] });
+  await cards.ask("Plain?", ["Yes"], { thread: THREAD });
+  listener.start();
+  gw.push({ op: 0, s: 1, t: "INTERACTION_CREATE", d: { id: "5001", token: "tok", type: 3, channel_id: THREAD, member: { user: { id: OWNER } }, data: { custom_id: "q:Q1:1" } } });
+  gw.push({ op: 0, s: 2, t: "INTERACTION_CREATE", d: { id: "5002", token: "tok", type: 3, channel_id: THREAD, member: { user: { id: OWNER } }, data: { custom_id: "q:Q2:0" } } });
+  await listener.settled();
+  expect(inbox().map((r: Record<string, unknown>) => [r["qid"], r["answer"], r["release_ask"], r["meaning"]])).toEqual([["Q1", "Later", true, "later"], ["Q2", "Yes", undefined, undefined]]);
+});

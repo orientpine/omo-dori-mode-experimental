@@ -726,3 +726,32 @@ test("with emoji status a folded card starts with ✅ instead of the answered wo
   await cards.handle(tap("q:Q1:0"));
   expect(f.json(1).data.components[0].components[0].content).toBe("✅ **Q1** Ship?\n→ **Yes**\n-# button · 1/2, 03:04");
 });
+
+test("a release-ask card marks its title and carries one meaning per option, with the button ids unchanged", async () => {
+  const { cards, store, json } = setup();
+  await cards.ask("Release v2 now?", ["Release it", "Not today", "Drop it"], { releaseAsk: true, meanings: ["go", "later", "no"] });
+  const card = json(0).components;
+  expect(parts(card)[0]?.content).toBe(`<@${OWNER}> **Q1** [release-ask] Release v2 now?`);
+  expect(parts(card).filter((c) => c.type === 10).at(-1)?.content).toBe("-# [release-ask] meanings: 1=go 2=later 3=no");
+  expect(rows(card).map((b) => b?.custom_id)).toEqual(["q:Q1:0", "q:Q1:1", "q:Q1:2", "q:Q1:other"]);
+  expect(optionTexts(card)).toEqual(["**1.** Release it", "**2.** Not today", "**3.** Drop it"]);
+  expect(store.get("Q1")).toMatchObject({ releaseAsk: true, meanings: ["go", "later", "no"] });
+});
+
+test("a release-ask card needs one known meaning per option, and meanings belong to release-ask cards only; nothing is posted or stored", async () => {
+  const { cards, store, calls } = setup();
+  await expect(cards.ask("Go?", ["Yes", "No"], { releaseAsk: true, meanings: ["go"] })).rejects.toThrow(QuestionError);
+  await expect(cards.ask("Go?", ["Yes", "No"], { releaseAsk: true, meanings: ["go", "maybe"] })).rejects.toThrow(QuestionError);
+  await expect(cards.ask("Go?", ["Yes", "No"], { releaseAsk: true })).rejects.toThrow(QuestionError);
+  await expect(cards.ask("Go?", ["Yes", "No"], { meanings: ["go", "no"] })).rejects.toThrow(QuestionError);
+  expect(calls()).toEqual([]);
+  expect(store.all()).toEqual([]);
+});
+
+test("a folded release-ask card keeps its marker in the record line and the question stays marked", async () => {
+  const { cards, store, json } = setup();
+  await cards.ask("Release?", ["Yes", "No"], { releaseAsk: true, meanings: ["go", "no"] });
+  await cards.handle(tap("q:Q1:1"));
+  expect(json(1).data.components[0].components[0].content).toBe("[answered] **Q1** [release-ask] Release?\n→ **No**\n-# button · 1/2, 03:04");
+  expect(store.get("Q1")).toMatchObject({ status: "answered", answer: "No", releaseAsk: true });
+});

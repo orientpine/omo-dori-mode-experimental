@@ -67,8 +67,8 @@ export const every = async (minutes: number, tick: () => Promise<void>): Promise
 };
 
 type StringFlag = "title" | "size" | "brief" | "done" | "thread" | "model" | "cwd" | "pane" | "note" | "loop" | "to" | "text" | "edit" | "status" | "ping" | "session" | "tmux" | "from" | "first" | "lane" | "date" | "goal" | "kind" | "result" | "minutes" | "summary" | "state" | "text-file" | "thinking" | "answer" | "until" | "no-thread" | "why-new" | "remote" | "url" | "by" | "clock" | "rule" | "outcome" | "job" | "out" | "mem" | "mem-per-worker" | "items" | "want" | "caller" | "reply" | "channel" | "reply-to" | "posted" | "rollover-outcome" | "step" | "wall-minutes" | "token-limit" | "cost-limit" | "no-test" | "log" | "priority" | "ask" | "owner-link" | "hash" | "question" | "source";
-type BooleanFlag = "write" | "no-typing" | "open" | "open-card" | "done-weak-ok" | "post" | "pull" | "push" | "dry-run" | "help" | "use-gpu" | "all" | "send" | "force" | "static" | "global" | "rl" | "again" | "post-summary" | "rollover-unresolved" | "delete-branch" | "install-task" | "read-only" | "stale-again" | "ack-promise";
-type MultipleFlag = "evidence" | "reason" | "option" | "tag" | "file" | "repo" | "dir" | "history-ok" | "lesson" | "in" | "sync" | "env" | "tools" | "back" | "remote-effect" | "activity-path" | "only" | "except";
+type BooleanFlag = "write" | "no-typing" | "open" | "open-card" | "done-weak-ok" | "post" | "pull" | "push" | "dry-run" | "help" | "use-gpu" | "all" | "send" | "force" | "static" | "global" | "rl" | "again" | "post-summary" | "rollover-unresolved" | "delete-branch" | "install-task" | "read-only" | "stale-again" | "ack-promise" | "release-ask";
+type MultipleFlag = "evidence" | "reason" | "option" | "meaning" | "tag" | "file" | "repo" | "dir" | "history-ok" | "lesson" | "in" | "sync" | "env" | "tools" | "back" | "remote-effect" | "activity-path" | "only" | "except";
 type Flags = {
   readonly values: Partial<Record<StringFlag | BooleanFlag, string | boolean> & Record<MultipleFlag, (string | boolean)[]>> & Readonly<Record<string, string | boolean | (string | boolean)[] | undefined>>;
   readonly positionals: string[];
