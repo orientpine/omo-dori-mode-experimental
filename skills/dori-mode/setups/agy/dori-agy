@@ -2,7 +2,8 @@
 # dori-agy: one bounded agy call at a time. The lock is here; limits and logging are in dori-agy.ts.
 # Setup, login and terms: README.md beside this file.
 # usage: dori-agy -f <prompt file> --data public|personal|company [--task polish|review|summarize|translate|research|design|debug] [--weight light|normal|heavy] [--model <slug>] [--conversation <id>] [--timeout <s>] [--raw]
-# a text-only guard line goes before the prompt unless --raw
+#        dori-agy image -f <prompt file> --out <folder> --data public|personal|company [--aspect 16:9|1:1|...] [--transparent] [--ref <image>]... [--model <slug>] [--timeout <s>]
+# a text-only guard line goes before the prompt unless --raw; an image call prints one DORI_AGY_IMAGE line per picture moved into --out
 # exit: 0 answer on stdout, 2 usage, 3 no agy installed (DORI_AGY_NOT_INSTALLED), 4 halted (suspension-style refusal), 5 timeout, 6 agy error, 7 empty answer (DORI_AGY_EMPTY),
 #       8 quota used up (DORI_AGY_QUOTA, do not retry), 9 personal/company material refused (DORI_AGY_PRIVATE),
 #       11 agy would load workspace rules (DORI_AGY_CONTEXT), 75 busy

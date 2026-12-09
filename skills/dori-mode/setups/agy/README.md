@@ -128,12 +128,53 @@ mobile number is refused, also when it is reached through a link or a relative p
 | 3 | `DORI_AGY_NOT_INSTALLED` | no agy here: set it up as above, or go on without agy |
 | 4 | `DORI_AGY_HALTED` | a suspension-style refusal: every later call stops until a person checks the account and removes `~/.gemini/dori-agy/HALTED` |
 | 5 | `DORI_AGY_TIMEOUT` | split the job smaller; do not just resend it |
-| 6 | `DORI_AGY_ERROR` | only the kind is printed (agy's own text may quote the prompt): `kind=auth` log in again as above, `kind=network` retry once, `kind=login` agy's refreshed login could not go back over yours (the line says where it is; a person moves it), `kind=other` tell the lead |
-| 7 | `DORI_AGY_EMPTY` | agy ended with no text; ask once more as a text-only ask |
+| 6 | `DORI_AGY_ERROR` | only the kind is printed (agy's own text may quote the prompt): `kind=auth` log in again as above, `kind=network` retry once, `kind=login` agy's refreshed login could not go back over yours (the line says where it is; a person moves it), `kind=capacity` (image) Google had no capacity for the image model: try once more later, `kind=out` (image) a picture could not go into `--out` (the line says where it still is), `kind=other` tell the lead |
+| 7 | `DORI_AGY_EMPTY` | agy ended with no text (or, for an image, no picture); ask once more, as a text-only ask for text |
 | 8 | `DORI_AGY_QUOTA` | Google says the quota is used up: no retry, tell the lead in one line; the stop names that model group (every group without `--model`, since agy then uses its saved model); a later call to a stopped group asks `agy usage` first and stays refused until it shows the quota back, while calls to other groups go on |
 | 9 | `DORI_AGY_PRIVATE` | that material does not go to agy; tell the lead if the job needs it |
 | 11 | `DORI_AGY_CONTEXT` | agy would put workspace rules into the prompt, unchecked beside it: `AGENTS.md`, `GEMINI.md` or `.agents/` in `<state>/work`, or in a folder above it up to the repository root when it is in one: move them away for dori-agy's calls |
 | 75 | (busy) | another call on this account held the lock past `DORI_AGY_LOCK_WAIT` (900 s; at once with `0`): wait, or go on without agy |
+
+## Images
+
+```sh
+dori-agy image -f <prompt file> --out <folder> --data public|personal|company [--aspect 1:1|2:3|3:2|3:4|4:3|4:5|5:4|9:16|16:9|21:9] [--transparent] [--ref <image>]... [--model <slug>] [--timeout <s>]
+```
+
+agy makes pictures with its built-in image subagent and `generate_image` tool; on a personal Google account that is
+Nano Banana 3 (https://antigravity.google/blog/nano-banana-3/; agy names no image model to choose). The prompt file
+describes the picture; `--aspect` and `--transparent` add a line each, and each `--ref` picture (PNG, JPEG or WebP) is
+copied into the call's work folder as `ref-1.png`, `ref-2.jpg`, ... and named in the prompt. On stdout comes one line per
+picture moved into `--out` (created when missing; a name already there is never overwritten, the new one gets `-2`, `-3`):
+
+```
+DORI_AGY_IMAGE /abs/out/poster_1796818982213.jpg sha256=... bytes=316178 format=jpeg size=1152x864 alpha=no
+```
+
+then `DORI_AGY_OK images=N conversation=... seconds=...` on stderr. Everything else is the text call's: the account lock,
+the `HALTED` and `QUOTA_STOP` stops, `--data` and the `private/` checks (references too), `--timeout`, agy's own home and
+`calls.jsonl` (with `image`, `images`, `aspect`, `transparent` and `refs`). `--task`, `--weight`, `--conversation` and
+`--raw` are for text only, and `--out`, `--aspect`, `--transparent` and `--ref` for images only.
+
+What agy may do in an image call: it runs in `accept-edits` mode (plan mode refuses the image subagent) in its sandbox,
+in a fresh empty work folder of its own that holds only the reference copies and is removed when the call ends, with
+`--settings` deny rules for this session only (`command(*)`, `read_url(*)`, `execute_url(*)`, `download_url(*)`, `mcp(*)`):
+no command, web page, download or MCP tool, and any file outside the work folder is an ask, which headless mode denies.
+The pictures are taken from where `generate_image` saves them, the top of the conversation's artifact folder in agy's
+home (`~/.gemini/dori-agy/home/.gemini/antigravity-cli/brain/<conversation>/`) or of its image subagent's, and from the
+work folder; nothing else is moved.
+
+Measured on 2026-12-09 with agy 1.5.27: a call took 75 to 90 s and about one point of the Gemini five-hour quota, like a
+Neon call. Pictures came back as JPEG (1152x864 at 4:3, 1344x756 at 16:9), and with `--transparent` as a 1024x1024 RGBA
+PNG with a clean cut-out. agy may make more than one picture (it once added a second version unasked): every one is
+moved and listed. `--transparent` is a request in the prompt, not a guarantee: a picture with no alpha channel still
+succeeds and says `DORI_AGY_NO_ALPHA <path>` on stderr.
+Google's capacity for the image model can run out for minutes (`HTTP 503 No capacity available for model
+gemini-nano-banana-3`): that is `kind=capacity`, not a quota stop.
+
+Generated pictures fall under the Google Terms of Service (https://policies.google.com/terms, "Your content"): "Some of our
+services allow you to generate original content. Google won't claim ownership over that content." Section 5 of the
+Antigravity terms (prompts and references are Interactions) applies to them as to text.
 
 ## Models by job
 
@@ -174,7 +215,8 @@ time.
 
 `dori-agy` keeps a prompt from carrying what it should not, and keeps agy from taking more than the prompt: it checks
 the prompt file, gives agy a home with none of your customizations and refuses workspace rules agy would add to the
-prompt, and runs agy in plan mode, in its sandbox, in an empty folder. It trusts agy itself to keep to its documented permissions and
+prompt, and runs agy in plan mode (an image call: `accept-edits` with every command, web and MCP tool denied), in its
+sandbox, in an empty folder. It trusts agy itself to keep to its documented permissions and
 discovery: an agy release that reads more than its documentation says, or Google's handling of what is sent, is
 outside what this tool can check. Keeping agy apart rests on agy taking its folders from `HOME` (checked with agy 1.5.25 on 2026-12-08: with that home,
 it opened nothing in the real `~/.gemini`); agy 1.5.25 has no other setting that moves them.
