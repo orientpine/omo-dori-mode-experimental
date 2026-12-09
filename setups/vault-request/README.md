@@ -198,7 +198,9 @@ it all with root pressing only Y (the Discord settings are the vault card bot's;
 나와의 채팅; `--rooms` adds the rest later) after the shape and parity check, including this `vault-request` (per-request bounds, in parentheses
 above) and, last, the watcher on the same tree so it reports `mentions_self`: it restarts only
 `dori-kakao-watch`, checks the installed proof code on a fake name-call and the live socket, and puts the old
-tree back on any failure. An install that does not verify rolls itself back. Before anything changes it checks the live `kakao-watch.ts`: the
+tree back on any failure. An install that does not verify rolls itself back. The watcher tree's digest is the stage member `dori-mode-src.tree`, checked by the owner line's sha256 list like
+every other member; the installer compares the extracted tree with it, so no committed pin can go stale after a
+squash merge. Before anything changes it checks the live `kakao-watch.ts`: the
 release before, this tree's, or t5q's new-room patch when this tree carries it (fork PR #616); anything else is
 refused, so a redeploy never drops a newer live patch. The watcher's log is read from its start if it was rotated
 during the restart, and any Discord token copy an earlier round left in `dori-kakao`'s reach is removed. Its
