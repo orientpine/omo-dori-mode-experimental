@@ -41,11 +41,11 @@ PRE_COMBINED_KEEP = "80a58c885cf3eb22975b4c44f98e389873cd4bf3f8a77c4801dc348dde4
 BASE_CHECKER = "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a"
 FILES = ("vault-edge.ts", "mis-status.ts", "mis-owner-read", "keep.ts")
 PINS = {
-    "vault-edge.ts": "00a443df0690c4dcc47d7f49202a0acf6e5b1838af22b9966aa9776c47b9041d",
+    "vault-edge.ts": "697ec69fd001f16be30faf86a2409d0e266becb312784e4e85134b500002fbd7",
     "mis-status.ts": "2195d38ef632ca937c6f9311f72fdf707f7df2c25faad32970cf16d30ca9bb56",
     "mis-owner-read": "ccad72b54988270d026bc58c30511248238fee2b2c4a0bc01f4669364549d6e6",
-    "keep.ts": "259036e2495ca7b9f4fd8b36576443417d83999a800cb02929e47d33219b0b70",
-    "mis-request.json": "e983e6120d27bc72d7f227b5e3e1d823b8efc9eeedf389bcf98d519b18c70785",
+    "keep.ts": "60fa25861ff411ad0cf947eea4717e00801c17a51a2fdd7fa0d7bbe90a1aa635",
+    "mis-request.json": "5b6815aa856793421485c2798d495d77c258cdff35018257ea105d85a6128670",
 }
 STATES = ("draft", "pending", "in_progress", "completed", "returned", "withdrawn")
 NAME = re.compile(r"[A-Za-z_]\w{0,63}")

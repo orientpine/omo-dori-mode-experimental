@@ -84,7 +84,7 @@ starts (ledger unchanged), so a read that ends here needs a fresh owner message.
 README, "Company SSO login") through `state/vpn-keep/sso-request`, waits up to 100 s for
 the answer, and only on `ok` reads once more on a fresh 20 s budget. A sign-in again, or
 any other answer, stays `owner_auth_required`; the read never sees the account. The
-request's vault-request `timeout` is 150 s to cover one read, that wait and one read more. A list whose row count does not equal its server total
+request's vault-request `timeout` is 160 s to cover one read, that wait and one read more. A list whose row count does not equal its server total
 within the wait is `unavailable`.
 
 Returns only `{status,date}` (status and row business date) or `{count,date}`

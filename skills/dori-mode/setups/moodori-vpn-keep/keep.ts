@@ -381,7 +381,6 @@ export async function loginFlow(V: Cdp, vpnUrl: string, creds: () => Promise<[st
 // captcha or any other dialog ends it with that category only: a dialog's text may echo what was typed.
 export const SSO_URL = "https://sso.kimm.re.kr/sso/user/login/view";
 export const PORTAL_MAIN = "https://portal.kimm.re.kr/prt/main";
-const SSO_HOSTS = [new URL(SSO_URL).host, new URL(PORTAL_MAIN).host];
 const SSO_READY = `(()=>{const t=(document.body&&document.body.innerText)||'';if(/보안문자|자동입력 방지|captcha/i.test(t)||document.querySelector('[class*=captcha i],[id*=captcha i]'))return "captcha";return document.readyState==="complete"&&document.querySelector('#login_id')&&document.querySelector('#login_pwd')?"ready":"wait"})()`;
 const OTP_SHOWN = "!!(document.querySelector('#otp_code')&&document.querySelector('#otp_code').offsetParent)";
 const OTP_TAB = "[...document.querySelectorAll('a,button,li,span,div')].filter(e=>e.offsetParent&&(e.innerText||'').trim()==='OTP로그인').pop()";
@@ -427,14 +426,17 @@ export async function ssoFlow(V: Cdp, creds: () => Promise<[string, string]>, mo
   await typeInto(V.send, ctx, "login_pwd", pw, "#login_pwd");
   const fresh = async () => { const left = 30 - (Math.floor(clock.now() / 1000) % 30); if (left < 8) await clock.sleep(left * 1000 + 500); };
   if (oneStep) { await fresh(); await typeInto(V.send, ctx, "otp_code", motp(), "#otp_code"); }
-  const submit = async () => {
+  // first: nothing was sent yet, so a missing loginProc() takes the send back; on the two-step view's second call the
+  // account already went
+  const submit = async (first: boolean) => {
     if ((await inPage("typeof loginProc==='function'&&(setTimeout(()=>loginProc(),0),true)")) !== true) {
-      onSend(false);
+      if (first) onSend(false);
       throw new KeeperLoginError("the SSO login function is missing");
     }
   };
+  V.dialogs.length = 0; // a dialog from before the account went (session expired) is not its answer
   onSend(true);
-  await submit();
+  await submit(true);
   if (!oneStep) {
     // the older two-step view shows the code field only after the account went
     let shown = false;
@@ -442,7 +444,7 @@ export async function ssoFlow(V: Cdp, creds: () => Promise<[string, string]>, mo
     if (!shown) return ssoFailure(V.dialogs, await pageText());
     await fresh();
     await typeInto(V.send, ctx, "otp_code", motp(), "#otp_code");
-    await submit();
+    await submit(false);
   }
   let url = "";
   for (let i = 0; i < 25; i++) {
@@ -474,8 +476,10 @@ export async function ssoTurn(o: KeepOptions, s: KeepState, d: KeepDeps, now: Da
   if (s.ssoLast !== undefined && now.getTime() - s.ssoLast < SSO_GAP_MS) return "too_soon";
   s.ssoLast = now.getTime();
   let r: string;
+  let called = false; // ssoSent() speaks of this turn's login only once it was called
   try {
     await d.ensureAgents("existing-edge");
+    called = true;
     r = await d.ssoLogin();
   } catch (error) {
     r = loginError(error, "CDP/page failure");
@@ -486,7 +490,7 @@ export async function ssoTurn(o: KeepOptions, s: KeepState, d: KeepDeps, now: Da
     return "ok";
   }
   s.ssoFails = (s.ssoFails ?? 0) + 1;
-  const hard = d.ssoSent?.() === true || /^FAIL (locked|captcha|dialog)$/.test(r);
+  const hard = (called && d.ssoSent?.() === true) || /^FAIL (locked|captcha|dialog)$/.test(r);
   if (!hard && s.ssoFails < o.maxFails) return "failed";
   const why = hard ? `SSO ${r}` : `SSO ${r} (${s.ssoFails} in a row)`;
   const unsaved = await d.stop(why).then(() => "", (e: unknown) => (e instanceof Error ? e.message : String(e)));
@@ -559,11 +563,14 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
     if (typeof secret !== "string" || !secret) throw new KeeperLoginError("motpFile has no secret");
     return totp(secret, clock.now());
   };
-  // a page of the keeper's Edge on one of hosts, else a new one opened at url
-  const cdp = async (url = o.vpnUrl, hosts = [new URL(url).host]): Promise<Cdp> => {
+  const newTab = async (url: string) => (await (await http(`${base}/json/new?${url}`, { method: "PUT" })).json()) as { id: string; webSocketDebuggerUrl: string };
+  // the keeper's VPN portal page, else a new one
+  const cdp = async (): Promise<Cdp> => {
+    const host = new URL(o.vpnUrl).host;
     const pages = (await (await http(`${base}/json/list`)).json()) as { type: string; url: string; webSocketDebuggerUrl: string }[];
-    const t = pages.find((x) => x.type === "page" && hosts.includes(new URL(x.url || "about:blank").host))
-      ?? ((await (await http(`${base}/json/new?${url}`, { method: "PUT" })).json()) as { webSocketDebuggerUrl: string });
+    return attach(pages.find((x) => x.type === "page" && new URL(x.url || "about:blank").host === host) ?? await newTab(o.vpnUrl));
+  };
+  const attach = async (t: { webSocketDebuggerUrl: string }): Promise<Cdp> => {
     const ws = new WebSocket(sock ? pageSocket(t.webSocketDebuggerUrl, sock) : t.webSocketDebuggerUrl.replace(`127.0.0.1:${o.edgePort}`, `127.0.0.1:${o.cdpPort}`));
     let n = 0;
     const waiting = new Map<number, (m: any) => void>();
@@ -588,11 +595,18 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
   let ssoSent = false;
   const ssoLogin = async (): Promise<string> => {
     ssoSent = false;
-    const V = await cdp(SSO_URL, SSO_HOSTS);
+    // Its own tab, closed after: an open portal or SSO page may be the owner's, and the session cookie it sets is the
+    // profile's, so the reads' own tabs get it.
+    const t = await newTab(SSO_URL);
     try {
-      return await ssoFlow(V, creds, motp, clock, (v) => { ssoSent = v; });
+      const V = await attach(t);
+      try {
+        return await ssoFlow(V, creds, motp, clock, (v) => { ssoSent = v; });
+      } finally {
+        V.close();
+      }
     } finally {
-      V.close();
+      if (/^[A-Za-z0-9-]+$/.test(t.id)) await http(`${base}/json/close/${t.id}`).catch(() => undefined);
     }
   };
   let sent = false;
@@ -682,6 +696,7 @@ export async function keepRun(path: string, r: KeepRunOptions): Promise<number> 
   const state: KeepState = { fails: 0 };
   const tunnel: Tunnel = {};
   let started = false;
+  let nextTick = 0; // when the next check is due (epoch ms); a round woken by an SSO request does not move it
   for (;;) {
     let config: KeepConfig;
     try {
@@ -713,25 +728,47 @@ export async function keepRun(path: string, r: KeepRunOptions): Promise<number> 
         return 2;
       }
     }
+    const ask = v?.ssoRequest, answer = v?.ssoResult;
+    let answered: [string, string] | undefined;
     try {
       if (!v || release) {
-        if (v) rmSync(v.ready, { force: true });
-        let healthy = false;
-        wait = await keepTick(o, state, deps, r.now(), () => { healthy = true; });
-        if (v && healthy && inWindowOrGranted(r.now(), o, deps.granted) && !(await deps.paused()))
-          writeFileSync(v.ready, String(process.pid), { mode: 0o600 });
-        const ask = v?.ssoRequest, answer = v?.ssoResult;
+        // a waiting read first (the VPN is up if it got that far), then the check only when it is due: a request
+        // never adds a check, so it never adds a VPN login
         const asked = ask && answer ? ssoRequestWaiting(ask) : undefined;
-        if (asked && ask && answer) answerSso(asked, await ssoTurn(o, state, deps, r.now()), ask, answer);
+        if (asked) answered = [asked, await ssoTurn(o, state, deps, r.now()).catch((e: unknown) => {
+          deps.log(`ERR ${e instanceof Error ? e.message : String(e)}`);
+          return "unavailable";
+        })];
+        const nowMs = r.now().getTime();
+        if (nowMs >= nextTick) {
+          if (v) rmSync(v.ready, { force: true });
+          let healthy = false;
+          wait = await keepTick(o, state, deps, r.now(), () => { healthy = true; });
+          if (v && healthy && inWindowOrGranted(r.now(), o, deps.granted) && !(await deps.paused()))
+            writeFileSync(v.ready, String(process.pid), { mode: 0o600 });
+          nextTick = r.now().getTime() + wait;
+        } else wait = Math.max(1000, nextTick - nowMs);
       } else wait = 1000;
-    } catch (e) { deps.log(`ERR ${e instanceof Error ? e.message : String(e)}`); }
+    } catch (e) {
+      deps.log(`ERR ${e instanceof Error ? e.message : String(e)}`);
+      nextTick = r.now().getTime() + wait;
+    }
     finally { release?.(); }
+    // answered once the lock is free, so the read's second attempt finds it free
+    if (answered && ask && answer) {
+      try { answerSso(answered[0], answered[1], ask, answer); }
+      catch (e) { deps.log(`ERR sso answer ${e instanceof Error ? e.message : String(e)}`); }
+    }
     if (r.once) {
       await stopTunnel(tunnel);
       return 0;
     }
-    // a read waiting for an SSO login is answered within about a second, not at the next round
-    if (v?.ssoRequest) for (let left = wait; left > 0 && !ssoRequestWaiting(v.ssoRequest); left -= 1000) await r.sleep(Math.min(1000, left));
+    // In steps of at most 1 s, each slept: a waiting SSO request ends the wait early, but a busy lock or an error still
+    // waits a step, never a spin.
+    if (ask) for (let left = wait; left > 0; left -= 1000) {
+      await r.sleep(Math.min(1000, left));
+      if (ssoRequestWaiting(ask)) break;
+    }
     else await r.sleep(wait);
   }
 }

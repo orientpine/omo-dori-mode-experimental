@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { keepConfig, keepRun, PORTAL_MAIN, SSO_GAP_MS, SSO_URL, ssoFlow, ssoTurn, type Cdp, type KeepDeps, type KeepOptions } from "../../setups/moodori-vpn-keep/keep.ts";
-import { answerSso, askKeeperSso, readWithSso, ssoRequestWaiting } from "../../setups/moodori-vpn-keep/vault-edge.ts";
+import { keepConfig, keepRun, PORTAL_MAIN, realDeps, SSO_GAP_MS, SSO_URL, ssoFlow, ssoTurn, type Cdp, type KeepDeps, type KeepOptions } from "../../setups/moodori-vpn-keep/keep.ts";
+import { answerSso, askKeeperSso, readWithSso, SSO_WAIT_MS, ssoRequestWaiting, tryEdgeLock } from "../../setups/moodori-vpn-keep/vault-edge.ts";
 
 // Fictional account and code: no test output, log, answer or stop reason may ever hold them.
 const ID = "SECRET-ID-41", PW = "SECRET-PW-97", CODE = "123456";
@@ -13,11 +13,11 @@ const clock = { now: () => 15_000, sleep: async () => {} };
 // The company SSO view in the keeper's Edge. oneStep: the code field shows from the start (since 2026-12-04), else it
 // shows after the first loginProc(); after: what the portal does once the account is in (the portal main page, a
 // dialog as for a wrong password that echoes it, or a lockout dialog); captcha: the view asks for one; already: the
-// session still holds, so the view moves on to the portal by itself.
-type View = { oneStep?: boolean; after?: "portal" | "wrong" | "locked"; captcha?: boolean; already?: boolean };
+// session still holds, so the view moves on to the portal by itself; stale: a dialog came before the account went.
+type View = { oneStep?: boolean; after?: "portal" | "wrong" | "locked"; captcha?: boolean; already?: boolean; stale?: boolean };
 const fakeSso = (v: View) => {
   const pg = { url: v.already ? PORTAL_MAIN : SSO_URL, otp: v.oneStep === true, focused: "", typed: {} as Record<string, number>, steps: [] as string[], creds: 0 };
-  const dialogs: string[] = [];
+  const dialogs: string[] = v.stale ? ["세션이 만료되었습니다"] : [];
   const out = (value: unknown) => ({ result: { result: { value } } });
   const V: Cdp = {
     dialogs,
@@ -62,6 +62,33 @@ test("SSO page, account and code, then the portal: the one-step view and the old
   const two = await flow({ oneStep: false, after: "portal" });
   expect({ r: two.r, steps: two.steps }).toEqual({ r: "OK", steps: ["otp tab", "type #login_id", "type #login_pwd", "loginProc", "type #otp_code", "loginProc"] });
   expect(await flow({ already: true })).toEqual({ r: "OK already", steps: [], typed: {}, creds: 0, sent: [] });
+  expect((await flow({ oneStep: true, after: "portal", stale: true })).r).toBe("OK"); // a dialog from before is not the answer
+});
+
+// The keeper's real CDP path on a fake Edge: its own tab, closed after; never an open page (the owner's portal tab).
+test("the SSO login runs in a tab of its own, closed after, never in an open portal page", async () => {
+  const f = fakeSso({ oneStep: true, after: "portal" }), seen: string[] = [];
+  const edge = Bun.serve({ port: 0, hostname: "127.0.0.1",
+    fetch(req, srv) {
+      const u = new URL(req.url);
+      seen.push(`${req.method} ${u.pathname}${u.search}`);
+      if (u.pathname === "/json/list") return Response.json([{ type: "page", url: PORTAL_MAIN, webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/owner" }]);
+      if (u.pathname === "/json/new") return Response.json({ id: "own1", webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/own1" });
+      if (u.pathname.startsWith("/json/close/")) return new Response("closed");
+      return srv.upgrade(req) ? undefined : new Response("no", { status: 404 });
+    },
+    websocket: { async message(ws, data) {
+      const m = JSON.parse(String(data)) as { id: number; method: string; params?: Record<string, unknown> };
+      ws.send(JSON.stringify({ id: m.id, ...(await f.V.send(m.method, m.params ?? {})) }));
+    } },
+  });
+  const dir = mkdtempSync(join(tmpdir(), "vault-sso-tab-")); writeFileSync(join(dir, "motp.json"), JSON.stringify({ secret: "00112233" }));
+  const c = keepConfig({ enabled: true, pcSsh: "user@pc.example", vpnUrl: "https://vpn.example.com/", credsCommand: ["creds"], motpFile: join(dir, "motp.json"), cdpPort: edge.port, edgePort: 9222 });
+  if (!c.on) throw new Error("expected on");
+  const d = realDeps(c.options, async () => ({ code: 0, out: `${ID}\n${PW}\n`, err: "" }),
+    { now: () => 15_000, sleep: (ms: number) => (ms >= 10_000 ? new Promise<void>(() => {}) : Promise.resolve()) });
+  try { expect([await d.ssoLogin!(), d.ssoSent!()]).toEqual(["OK", true]); } finally { edge.stop(true); }
+  expect(seen.filter((s) => s.startsWith("PUT") || s.includes("/json/"))).toEqual([`PUT /json/new?${SSO_URL}`, "GET /json/close/own1"]);
 });
 
 test("a wrong password or a lockout sends the account once and ends with its category only; a captcha stops before it", async () => {
@@ -108,6 +135,14 @@ test("an SSO login that fails after the account was sent stops the keeper at onc
   expect(await ssoTurn(o, s, d, at(0))).toBe("stopped");
   expect(await ssoTurn(o, s, d, at(SSO_GAP_MS * 2))).toBe("stopped");
   expect(calls).toEqual(["tunnel", "sso:FAIL dialog", "log:SSO_LOGIN FAIL dialog", "stop:SSO FAIL dialog", `log:STOP the SSO login failed; no login until ${o.pauseFile} is removed`]);
+});
+
+test("a tunnel error before this turn's login is a counted failure, not a stop, even after an earlier login sent the account", async () => {
+  const o = options(), s = { fails: 0 };
+  const { d, calls } = keeper(["OK"], true);
+  const broken: KeepDeps = { ...d, ensureAgents: async () => { throw new Error("tunnel down"); } };
+  expect([await ssoTurn(o, s, d, at(0)), await ssoTurn(o, s, broken, at(SSO_GAP_MS))]).toEqual(["ok", "failed"]);
+  expect(calls.filter((c) => c.startsWith("stop:"))).toEqual([]);
 });
 
 test("failures before the account was sent count, and maxFails of them in a row stop the keeper; an OK resets the count", async () => {
@@ -161,6 +196,11 @@ test("the request and its answer carry an id and a category only; a second reade
   expect(existsSync(req)).toBe(false);
   writeFileSync(req, "not an id\n", { mode: 0o600 });
   expect([ssoRequestWaiting(req), existsSync(req)]).toEqual([undefined, false]);
+  // a request no reader still waits for (killed) never starts a login
+  writeFileSync(req, "0123456789abcdef\n", { mode: 0o600 });
+  const old = (Date.now() - SSO_WAIT_MS - 5000) / 1000;
+  utimesSync(req, old, old);
+  expect([ssoRequestWaiting(req), existsSync(req)]).toEqual([undefined, false]);
 });
 
 test("the keeper answers a waiting request in its round, under its lock, and logs only the category", async () => {
@@ -176,4 +216,35 @@ test("the keeper answers a waiting request in its round, under its lock, and log
   expect({ rc, answer: readFileSync(v.ssoResult, "utf8"), request: existsSync(v.ssoRequest), sso: calls.filter((c) => c.includes("SSO") || c.startsWith("sso:")) })
     .toEqual({ rc: 0, answer: "fedcba9876543210 ok\n", request: false, sso: ["sso:OK", "log:SSO_LOGIN OK"] });
   expect(leaks([calls, printed, readFileSync(v.ssoResult, "utf8")])).toEqual([]);
+});
+
+// keepRun forever, until its sleeps run out: each sleep can first do something (write a request)
+const runFor = async (cfg: string, d: KeepDeps, v: { lock: string; ready: string; ssoRequest: string; ssoResult: string }, sleeps: (() => void)[]) => {
+  const slept: number[] = [];
+  const run = keepRun(cfg, { once: false, makeDeps: () => d, now: () => MON_10_KST, print: () => {}, vaultRound: v,
+    sleep: async (ms) => { slept.push(ms); const next = sleeps.shift(); if (!next) throw new Error("enough"); next(); } });
+  return { slept, end: await run.then(String, (e: Error) => e.message) };
+};
+
+test("a waiting request is answered without an extra check, and a busy lock or an error still sleeps between rounds", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "vault-sso-loop-"));
+  const cfg = join(dir, "vpn-keep.json");
+  writeFileSync(cfg, JSON.stringify({ enabled: true, pcSsh: "user@pc.example", vpnUrl: "https://vpn.example.com/", credsCommand: ["creds"],
+    motpFile: "/x/motp.json", pauseFile: join(dir, "pause"), inbox: join(dir, "inbox.jsonl") }));
+  const v = { lock: join(dir, "edge.lock"), ready: join(dir, "portal-ready"), ssoRequest: join(dir, "sso-request"), ssoResult: join(dir, "sso-result") };
+  const { d, calls } = keeper(["OK"]); let checks = 0;
+  const counted: KeepDeps = { ...d, state: async () => { checks++; return "UP"; } };
+  const ask = () => writeFileSync(v.ssoRequest, "fedcba9876543210\n", { mode: 0o600 });
+  // round 1 checks; a request comes in its first 1 s step, round 2 answers it with no second check
+  const woken = await runFor(cfg, counted, v, [ask]);
+  expect({ ...woken, checks, answer: readFileSync(v.ssoResult, "utf8"), sso: calls.filter((c) => c.startsWith("sso:")) })
+    .toEqual({ slept: [1000, 1000], end: "enough", checks: 2, answer: "fedcba9876543210 ok\n", sso: ["sso:OK"] });
+  // a reader holds the lock while a request waits: every round still sleeps
+  ask();
+  const held = tryEdgeLock(v.lock, true);
+  try { expect(await runFor(cfg, counted, v, [() => {}, () => {}])).toEqual({ slept: [1000, 1000, 1000], end: "enough" }); } finally { held?.(); }
+  // the VPN state throws in every round while a request waits: still a sleep each round, and the read gets an answer
+  const throwing: KeepDeps = { ...d, state: async () => { throw new Error("ssh down"); } };
+  expect((await runFor(cfg, throwing, v, [() => {}])).slept.every((ms) => ms > 0)).toBe(true);
+  expect(readFileSync(v.ssoResult, "utf8")).toBe("fedcba9876543210 unavailable\n");
 });
