@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, linkSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, linkSync, openSync, readFileSync, renameSync, rmSync, type Stats, writeSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 
@@ -86,22 +86,30 @@ export async function readWithSso<T>(attempt: () => Promise<T>, ask: () => Promi
   return await attempt();
 }
 
-// Root's one-shot permission to work outside the keep window: one expiry (epoch ms) in a regular file owned by root
-// and the vault group, mode 0640. Missing, expired, malformed, otherwise owned or moded, or more than GRANT_MAX_MS
-// ahead is no grant. It widens only the window: the pause file / STOP, maxFails and the MOTP-only login stay.
+// Permission to work outside the keep window: one expiry (epoch ms) in a regular file. Root's grant is owned by root
+// and the vault group, mode 0640; the vault's own (keeper.open, the owner's standing order 1580551105988005970) is
+// the keeper's uid's, mode 0600, one link, in the vault state. Missing, expired, malformed, otherwise owned or moded,
+// or more than GRANT_MAX_MS ahead is no grant. Either widens only the window: the pause file / STOP, maxFails and the
+// MOTP-only login stay.
 export const grantPath = "/etc/dori-vault/vpn-keep-grant";
+export const vaultGrantPath = `${vaultDir}/vault-grant`;
 export const GRANT_MAX_MS = 60 * 60_000;
-export function granted(nowMs: number, path = grantPath, owner = { uid: 0, gid: process.getgid?.() ?? -1 }): boolean {
+const grantUntil = (path: string, owned: (st: Stats) => boolean): number => {
   let fd: number;
   // O_NONBLOCK: a FIFO put there must not hang the keeper; isFile then refuses it
-  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return false; }
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return 0; }
   try {
     const st = fstatSync(fd);
-    if (!st.isFile() || st.uid !== owner.uid || st.gid !== owner.gid || (st.mode & 0o777) !== 0o640 || st.size > 64) return false;
+    if (!st.isFile() || !owned(st) || st.size > 64) return 0;
     const m = /^([1-9]\d{12})\n?$/.exec(readFileSync(fd, "utf8"));
-    const until = m ? Number(m[1]) : 0;
-    return until > nowMs && until - nowMs <= GRANT_MAX_MS;
-  } catch { return false; } finally { closeSync(fd); }
+    return m ? Number(m[1]) : 0;
+  } catch { return 0; } finally { closeSync(fd); }
+};
+export function granted(nowMs: number, path = grantPath, owner = { uid: 0, gid: process.getgid?.() ?? -1 },
+  vault = { path: vaultGrantPath, uid: process.geteuid?.() ?? -1 }): boolean {
+  const live = (until: number) => until > nowMs && until - nowMs <= GRANT_MAX_MS;
+  return live(grantUntil(path, st => st.uid === owner.uid && st.gid === owner.gid && (st.mode & 0o777) === 0o640))
+    || live(grantUntil(vault.path, st => st.uid === vault.uid && (st.mode & 0o777) === 0o600 && st.nlink === 1));
 }
 
 export function tryEdgeLock(path: string, create = false): (() => void) | undefined {
