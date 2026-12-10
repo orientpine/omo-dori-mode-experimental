@@ -79,8 +79,12 @@ list is tolerated), a password field, any JavaScript dialog (session-expired or
 sign-in prompt) and an HTTP 401/407 on the page. The policy `url` should be
 redirect-free when signed in; the installer's probe confirms that, because it loads
 the same URL with the same rule. The owner message is still consumed before the read
-starts (ledger unchanged), so a read that ends here needs a fresh owner message. Signing in stays the owner's or the keeper's job; the keeper's
-STOP rule is unchanged. A list whose row count does not equal its server total
+starts (ledger unchanged), so a read that ends here needs a fresh owner message. The read itself never signs in: on
+`owner_auth_required` it asks the keeper once for its company SSO login (moodori-vpn-keep
+README, "Company SSO login") through `state/vpn-keep/sso-request`, waits up to 100 s for
+the answer, and only on `ok` reads once more on a fresh 20 s budget. A sign-in again, or
+any other answer, stays `owner_auth_required`; the read never sees the account. The
+request's vault-request `timeout` is 160 s to cover one read, that wait and one read more. A list whose row count does not equal its server total
 within the wait is `unavailable`.
 
 Returns only `{status,date}` (status and row business date) or `{count,date}`

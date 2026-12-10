@@ -35,10 +35,12 @@ tab. It never lists, attaches to, reloads or closes another tab. It reuses #607'
 `ownTab`, `load` and `pageState`, so the sign-in refusal is the same code: a loaded
 page other than the exact URL that persists for 4 polls (a short SSO hop that returns
 is tolerated), a password field, any JavaScript dialog and an HTTP 401/407 on the page
-end the read with `owner_auth_required` and close the tab. Nothing is typed,
-clicked or submitted. IRIS pages that need the owner's certificate or simple
-authentication therefore answer `owner_auth_required` until he signs in himself in
-that Edge.
+end the read with `owner_auth_required` and close the tab. The read types, clicks and
+submits nothing. As for MIS, a read that meets the sign-in asks the keeper once for its
+company SSO login and, only on `ok`, reads once more (the requests' `timeout` is 160 s
+for that). Pages the SSO login does not open, such as IRIS pages that need the owner's
+certificate or simple authentication, still answer `owner_auth_required` until he signs
+in himself in that Edge.
 
 Pages are either a Nexacro application (dataset plus server total, as MIS) or an HTML
 table. An HTML table page is ready only when every row past its header has the configured
