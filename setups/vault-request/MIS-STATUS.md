@@ -72,19 +72,30 @@ end only the tab close (2 s) remains, so the helper ends by about 22 s with its 
 closed and the tunnel stopped, and answers the fixed `unavailable`. Owner check, VPN
 check and tunnel run before the read inside the same 20 s.
 
-The read never types, clicks or submits. These end the read with the fixed code
+The read never types, fills a form or submits, and its only click is one on the work portal's own MIS
+launch link (below). These end the read with the fixed code
 `owner_auth_required` and close the tab: a fully loaded page other than the exact list
 URL that persists for four polls (about 1 s; a transient SSO hop that returns to the
 list is tolerated), a password field, any JavaScript dialog (session-expired or
 sign-in prompt) and an HTTP 401/407 on the page. The policy `url` should be
 redirect-free when signed in; the installer's probe confirms that, because it loads
 the same URL with the same rule. The owner message is still consumed before the read
-starts (ledger unchanged), so a read that ends here needs a fresh owner message. The read itself never signs in: on
-`owner_auth_required` it asks the keeper once for its company SSO login (moodori-vpn-keep
-README, "Company SSO login") through `state/vpn-keep/sso-request`, waits up to 100 s for
-the answer, and only on `ok` reads once more on a fresh 20 s budget. A sign-in again, or
-any other answer, stays `owner_auth_required`; the read never sees the account. The
-request's vault-request `timeout` is 160 s to cover one read, that wait and one read more. A list whose row count does not equal its server total
+starts (ledger unchanged), so a read that ends here needs a fresh owner message.
+
+The read itself never signs in. MIS opened directly has no session of its own: the work
+portal gives it one when it launches MIS (MooDori's card-1124 record, 2026-11-27). So on
+`owner_auth_required` the read, in a tab of its own, opens the portal main page (the
+keeper's SSO session) and clicks its `통합지급신청서` link once, as MooDori did; that opens
+a new window through MIS's SSO hand-off (`passni5/sso/ssoLogin.jsp` to `nxui/kimmis/`).
+Once that window reaches the MIS app, every window the read opened is closed and it
+reads once more, on a fresh 20 s budget. Edge's targets are listed only to find that
+window; the owner's tabs are never attached to or closed. If the portal page itself asks
+for a sign-in (nothing clicked), the read first asks the keeper once for its company SSO
+login (moodori-vpn-keep README, "Company SSO login") through `state/vpn-keep/sso-request`,
+waits up to 100 s, and only on `ok` launches. At most one click per read; a sign-in
+again, no MIS window within the budget, or any other answer stays
+`owner_auth_required`. The read never sees the account. The request's vault-request
+`timeout` is 210 s: one read, the launch, the keeper's wait, the launch and one read more. A list whose row count does not equal its server total
 within the wait is `unavailable`.
 
 Returns only `{status,date}` (status and row business date) or `{count,date}`
