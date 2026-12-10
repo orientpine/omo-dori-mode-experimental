@@ -15,7 +15,7 @@ from pathlib import Path
 V2_NAME = "root-vault-mis-status-v2-1.py"
 V2_PIN = "8d451dc182efda97352c5384ff6a2b0b24011b591ed1d1b9a1a19b0d1171b710"
 PINS = {
-    "keeper-sso.ts": "4ecc4404bd661f6edc205fff5281063527701c780e8f18f1a6eb24a90f3a6b12",
+    "keeper-sso.ts": "d973a58c5b0573627a7578af2c071400bd49e3ac5a503585e64e7eb5f08a4745",
     "keeper-sso-request.json": "452398449bccada37260b1a8e51264576013867047c84d253e67eb9171eeafea",
 }
 NAME = "keeper.sso"

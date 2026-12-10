@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { copyFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { keepConfig, type KeepDeps, type KeepOptions, ssoFlow, ssoTurn } from "../../setups/moodori-vpn-keep/keep.ts";
@@ -47,6 +47,13 @@ test("keeper.sso counts the keeper's OK already (the session still held) as ok",
 test("a paused keeper or one outside its window answers its category with no login", async () => {
   expect(await ask({ oneStep: true, after: "portal" }, { paused: true })).toMatchObject({ answer: "stopped", logins: [] });
   expect(await ask({ oneStep: true, after: "portal" }, { now: SUN_10_KST })).toMatchObject({ answer: "outside_window", logins: [] });
+});
+
+test("keeper.sso without the keeper's vault-edge.ts (MIS v2.1 rolled back from an older stage) answers unavailable", async () => {
+  const alone = join(mkdtempSync(join(tmpdir(), "keeper-sso-alone-")), "keeper-sso.ts");
+  copyFileSync(join(import.meta.dir, "../../setups/moodori-vpn-keep/keeper-sso.ts"), alone);
+  const m = await import(alone) as { keeperSso: typeof keeperSso; askKeeper: () => Promise<string> };
+  expect(await m.keeperSso(m.askKeeper)).toBe("unavailable");
 });
 
 test("keeper.sso prints only the category: no account, code or other text, and an unknown answer is unavailable", async () => {
