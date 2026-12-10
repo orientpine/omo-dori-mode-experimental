@@ -1,15 +1,18 @@
-// No portal login of its own, submission, detail view, arbitrary command or
-// caller-provided URL/selector. A read that meets the company sign-in asks the
-// keeper once for its SSO login (vault-edge.ts) and reads once more; it never
-// sees the account. Each read opens its own tab in the keeper's Edge, loads the
-// fixed MIS list from the private site policy, reads it and closes that tab.
-// The owner's other tabs are never listed, attached to or closed.
+// No portal login of its own, typing, form fill, submission, detail view,
+// arbitrary command or caller-provided URL/selector. A read that meets MIS's
+// sign-in enters MIS the work portal's way (misLaunch: one click on the portal's
+// own MIS link, as MooDori did); if the portal itself asks for a sign-in it asks
+// the keeper once for its SSO login (vault-edge.ts) first. It never sees the
+// account. Each read opens its own tab in the keeper's Edge, loads the fixed MIS
+// list from the private site policy, reads it and closes that tab. Targets are
+// listed only to find the MIS window its own click opened; the owner's other
+// tabs are never attached to or closed.
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { run } from "../../scripts/src/run.ts";
-import { keepConfig, realDeps, stopTunnel, type Tunnel, vaultReadAllowed } from "./keep.ts";
-import { askKeeperSso, lockPath, pageSocket, readWithSso, socketPath, SSO_WAIT_MS, tryEdgeLock } from "./vault-edge.ts";
+import { keepConfig, PORTAL_MAIN, realDeps, stopTunnel, type Tunnel, vaultReadAllowed } from "./keep.ts";
+import { askKeeperSso, lockPath, pageSocket, socketPath, SSO_WAIT_MS, tryEdgeLock } from "./vault-edge.ts";
 
 const states = ["draft", "pending", "in_progress", "completed", "returned", "withdrawn"] as const;
 type State = typeof states[number];
@@ -30,8 +33,9 @@ export type Load = { sleep: (ms: number) => Promise<void>; end: number };
 // vault-request's capture() SIGKILLs a helper at its request's timeout. Each read (tab
 // open, page, menu, list) must end by READ_MS after it started: every CDP call is
 // clipped to that end and refused after it, so past it only the tab close (2 s)
-// remains. A read that asks the keeper's SSO login gets one more READ_MS after it, and
-// the request's timeout covers both reads and that wait (vault-edge.ts SSO_WAIT_MS).
+// remains. A read that meets MIS's sign-in gets one READ_MS for the portal's MIS launch
+// (and one more if it first asks the keeper's SSO login) and one for the second read;
+// the request's timeout (200 s) covers them and that wait (vault-edge.ts SSO_WAIT_MS).
 const READ_MS = 20_000;
 
 const AUTH = "owner_auth_required";
@@ -570,6 +574,83 @@ export async function probeRead(url: string, sock: string, o: Load, menu?: Menu,
   });
 }
 
+// The work portal's own way into MIS (MooDori, card-1124, 2026-11-27): MIS opened
+// directly by URL has no session of its own; the portal main page's 통합지급신청서
+// link opens a new window through MIS's SSO hand-off (passni5/sso/ssoLogin.jsp ->
+// nxui/kimmis/...), which sets it. In a tab of our own: the portal main page (the
+// keeper's SSO session), one click on that link, then that window must reach
+// /nxui/kimmis/. Every window it opened is closed. Answers a category only:
+// "ok", "auth" (the portal itself asks for a sign-in; nothing was clicked) or
+// "none".
+const MIS_HOST = "mis.kimm.re.kr";
+const PORTAL_STATE = `(()=>document.readyState!=='complete'?'wait':document.querySelector('input[type=password]')?'auth':/님 환영합니다/.test(document.body?document.body.innerText:'')?'ready':'wait')()`;
+const MIS_LINK = `(()=>{const e=[...document.querySelectorAll('a,span,li,div')].filter(e=>e.offsetParent&&(e.innerText||'').trim()==='통합지급신청서');const x=e[e.length-1];if(!x)return null;const b=x.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()`;
+const LAUNCH_RESERVE_MS = 2500;
+
+async function targets(sock: string): Promise<{ id: string; url: string }[]> {
+  const res = await fetch("http://localhost/json/list", { unix: sock, redirect: "error", signal: AbortSignal.timeout(2000) });
+  if (!res.ok) fail();
+  const all = await res.json() as { id?: unknown; type?: unknown; url?: unknown }[];
+  return all.flatMap(t => t.type === "page" && typeof t.id === "string" && /^[A-Za-z0-9-]{1,80}$/.test(t.id) && typeof t.url === "string"
+    ? [{ id: t.id, url: t.url }] : []);
+}
+const onMis = (url: string) => { try { return new URL(url).host === MIS_HOST; } catch { return false; } };
+
+export async function misLaunch(sock: string, o: Load): Promise<"ok" | "auth" | "none"> {
+  const before = new Set((await targets(sock)).map(t => t.id));
+  const opened = new Set<string>();
+  try {
+    return await ownTab(sock, o.end, async tab => {
+      await tab.call("Page.enable");
+      if ((await tab.call("Page.navigate", { url: PORTAL_MAIN }, 8000)).errorText) return "none";
+      for (;;) {
+        const st = await evaluate(tab, PORTAL_STATE);
+        if (st === "auth") return "auth";
+        if (st === "ready") break;
+        if (Date.now() > o.end - LAUNCH_RESERVE_MS) return "none";
+        await o.sleep(250);
+      }
+      const at = await evaluate(tab, MIS_LINK) as { x?: unknown; y?: unknown } | null;
+      if (typeof at?.x !== "number" || typeof at.y !== "number") return "none";
+      await tab.call("Page.bringToFront");
+      for (const type of ["mousePressed", "mouseReleased"])
+        await tab.call("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1 });
+      for (;;) {
+        const mis = (await targets(sock)).filter(t => !before.has(t.id) && onMis(t.url));
+        for (const t of mis) opened.add(t.id);
+        if (mis.some(t => new URL(t.url).pathname.startsWith("/nxui/kimmis/"))) return "ok";
+        if (Date.now() > o.end - LAUNCH_RESERVE_MS) return "none";
+        await o.sleep(250);
+      }
+    });
+  } catch (e) {
+    if (e instanceof Error && e.message === AUTH) return "auth";
+    return "none";
+  } finally {
+    for (const id of opened) await closeTab(sock, id).catch(() => undefined);
+  }
+}
+
+// A read that met MIS's sign-in: the portal's MIS launch, once; if the portal
+// itself asks for a sign-in (nothing clicked), the keeper's SSO login once, then
+// that launch. Only on "ok" one more read, each on a fresh budget. At most one
+// click; anything else stays owner_auth_required.
+export async function readViaPortal<T>(attempt: () => Promise<T>, launch: () => Promise<"ok" | "auth" | "none">,
+  ask: () => Promise<string>, fresh: () => void): Promise<T> {
+  try { return await attempt(); }
+  catch (e) { if (!(e instanceof Error && e.message === AUTH)) throw e; }
+  fresh();
+  let entered = await launch();
+  if (entered === "auth") {
+    if ((await ask()) !== "ok") throw new Error(AUTH);
+    fresh();
+    entered = await launch();
+  }
+  if (entered !== "ok") throw new Error(AUTH);
+  fresh();
+  return await attempt();
+}
+
 export async function guardedRead<T>(lock: string, allowed: () => boolean, vpn: () => Promise<string>, read: () => Promise<T>) {
   const release = tryEdgeLock(lock);
   if (!release) throw new Error("keeper_busy");
@@ -612,12 +693,12 @@ if (import.meta.main) {
     const tunnel: Tunnel = {};
     const d = realDeps(c.options, (args, opts) => run(args, { ...opts, timeoutMs: 3500 }), undefined, tunnel, undefined, socketPath);
     const allowed = () => vaultReadAllowed(c.options, new Date());
-    const answer = await readWithSso(() => guardedRead(lockPath, allowed, d.state, async () => {
-      try {
-        await d.ensureAgents("existing-edge"); // tunnel only; never launch Edge, submit credentials or retry login
-        return await read();
-      } finally { await stopTunnel(tunnel); }
-    }), () => askKeeperSso((ms) => Bun.sleep(ms), SSO_WAIT_MS), () => { budget.end = Date.now() + READ_MS; });
+    // tunnel only; never launch Edge, submit credentials or retry login
+    const inEdge = <T>(use: () => Promise<T>) => guardedRead(lockPath, allowed, d.state, async () => {
+      try { await d.ensureAgents("existing-edge"); return await use(); } finally { await stopTunnel(tunnel); }
+    });
+    const answer = await readViaPortal(() => inEdge(read), () => inEdge(() => misLaunch(socketPath, budget)),
+      () => askKeeperSso((ms) => Bun.sleep(ms), SSO_WAIT_MS), () => { budget.end = Date.now() + READ_MS; });
     console.log(JSON.stringify(answer));
   } catch (err) {
     const reason = err instanceof Error && ["keeper_busy", "vpn_unavailable", AUTH].includes(err.message) ? err.message : "unavailable";

@@ -42,10 +42,10 @@ BASE_CHECKER = "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a
 FILES = ("vault-edge.ts", "mis-status.ts", "mis-owner-read", "keep.ts")
 PINS = {
     "vault-edge.ts": "697ec69fd001f16be30faf86a2409d0e266becb312784e4e85134b500002fbd7",
-    "mis-status.ts": "2195d38ef632ca937c6f9311f72fdf707f7df2c25faad32970cf16d30ca9bb56",
+    "mis-status.ts": "e9e1094801649049041df3a8c508e91328f4d63997f1fb87c414add3977e5f32",
     "mis-owner-read": "ccad72b54988270d026bc58c30511248238fee2b2c4a0bc01f4669364549d6e6",
     "keep.ts": "7f0858d2f5b1ea00d669123fd6fea2e4679732a7d9dc9fbe7016310f5177b411",
-    "mis-request.json": "5b6815aa856793421485c2798d495d77c258cdff35018257ea105d85a6128670",
+    "mis-request.json": "ff74bb0cc674270496e33c626c1b4e969f40b2879ed3a3b1ae080ea7324bfb6b",
 }
 STATES = ("draft", "pending", "in_progress", "completed", "returned", "withdrawn")
 NAME = re.compile(r"[A-Za-z_]\w{0,63}")
