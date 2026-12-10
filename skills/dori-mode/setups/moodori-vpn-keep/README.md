@@ -83,8 +83,8 @@ The vault's own grant (the owner's standing order 1580551105988005970: open whil
 without a root line. `keeper.open <minutes 1-60> <1 to 3 owner Discord message links, one space apart, as one argument>` (vault request, `keeper-open.ts`)
 writes `state/vpn-keep/vault-grant`, owned by dori-vault, mode 0600, one link, one expiry; calling it again extends to
 the later expiry. `keeper.close` removes it at once (ZzangDori calls it when the task is done). Minutes newly opened
-are capped at 600 per KST day, and `state/vpn-keep/vault-grant.jsonl` keeps time, minutes, expiry and links only. Each
-prints one category: `ok`, `refused`, `day_cap` or `unavailable`. The keeper honours it exactly like root's grant (only
+have no daily cap, and `state/vpn-keep/vault-grant.jsonl` keeps time, minutes, expiry and links only. Each
+prints one category: `ok`, `refused` or `unavailable`. The keeper honours it exactly like root's grant (only
 the window widens; a pause, STOP, maxFails and the MOTP-only login stay), once restarted on this `vault-edge.ts`.
 `setups/vault-request/root-vault-keeper-open.py --install` (files in `keeper-open.sha256`) registers both requests;
 `--rollback` takes them out.
