@@ -583,6 +583,40 @@ class MisStatus(unittest.TestCase):
             self.assertTrue(run(["Y"], tree={"menus": [], "calls": []}))
             self.assertNotIn("menu", json.loads(target.read_text()))
 
+    def test_indexq_opens_the_program_the_defaults_name_by_its_target_with_no_menu(self):
+        base = "https://mis.example.invalid/nxui/kimmis/indexQ.jsp"
+        tree = {"menus": [{"path": ["_p_all", "gds_pgm"], "rows": [
+            {"id": "act_2011M", "label": "대외활동", "form": "mis.act::act_2011M.xfdl"},
+            {"id": "pur_1010M", "label": "구매요청", "form": "mis.pur::pur_1010M.xfdl"},
+            {"id": "odd", "label": "구매 odd", "form": "mis.pur::odd.xfdl&targetParam=x"}]}], "calls": []}
+        target = INSTALL["indexq_target"]
+        # the defaults' form as the old menu table wrote it (no module prefix) still finds its program
+        self.assertEqual(target(base, tree, {"menu": {"form": "act::act_2011M.xfdl", "label": "대외활동"}}, None, lambda _: None),
+                         base + "?target=mis.act::act_2011M.xfdl")
+        self.assertEqual(target(base, tree, {"menu": {"label": "구매"}}, None, lambda _: None), base + "?target=mis.pur::pur_1010M.xfdl")
+        replies = iter(["", "1", "y"])
+        self.assertEqual(target(base, tree, {}, lambda _: next(replies), lambda _: None), base + "?target=mis.pur::pur_1010M.xfdl")
+        with self.assertRaisesRegex(RuntimeError, "program not confirmed"):
+            replies = iter(["", "0", "n"])
+            target(base, tree, None, lambda _: next(replies), lambda _: None)
+        # the installer probes that URL with no menu call and writes it as the list URL; index.jsp keeps its menu path
+        seen = []
+        def vault_json(args, stage, name, stdin=b""):
+            seen.append(args)
+            return tree if args[0] == "--menu-tree" else PROBE
+        def prefilled(t, probe, defaults, url, *rest):
+            seen.append((t, url, probe(None)))
+            return True
+        with patch.dict(INSTALL["probe_and_policy"].__globals__, wait_ready=lambda _: True, vault_json=vault_json, prefilled=prefilled,
+                        VAULT_UID=os.getuid()):
+            INSTALL["probe_and_policy"](base, Path("/nonexistent"), {"menu": {"form": "act::act_2011M.xfdl"}})
+            self.assertEqual(seen, [["--menu-tree", base], ["--probe", base + "?target=mis.act::act_2011M.xfdl"],
+                                    ({"menus": [], "calls": []}, base + "?target=mis.act::act_2011M.xfdl", PROBE)])
+            seen.clear()
+            old = "https://mis.example.invalid/nxui/kimmis/index.jsp"
+            INSTALL["probe_and_policy"](old, Path("/nonexistent"), {"menu": {"form": "act::act_2011M.xfdl"}})
+            self.assertEqual((seen[0], seen[2][0], seen[2][1]), (["--menu-tree", old], tree, old))
+
     def test_a_staged_search_is_run_only_when_the_opened_form_offers_it(self):
         d = {"guild": "2" * 19, "menu": {"form": "work::ext_list.xfdl", "search": "mainframe.form.fn_search"},
              "mapping": {"done": "completed"},

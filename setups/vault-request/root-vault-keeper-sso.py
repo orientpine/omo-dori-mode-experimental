@@ -13,16 +13,19 @@ import sys
 from pathlib import Path
 
 V2_NAME = "root-vault-mis-status-v2-1.py"
-V2_PIN = "8d451dc182efda97352c5384ff6a2b0b24011b591ed1d1b9a1a19b0d1171b710"
+V2_PIN = "49656475dc665b07f6713a1854a09d1129e292516e6deec1bfb051ea90fb4c08"
 PINS = {
     "keeper-sso.ts": "d973a58c5b0573627a7578af2c071400bd49e3ac5a503585e64e7eb5f08a4745",
     "keeper-sso-request.json": "452398449bccada37260b1a8e51264576013867047c84d253e67eb9171eeafea",
 }
-# MIS v2.1 installers from before the keeper.sso guard that pin the same keeper files (#629's)
-PRIOR_V2 = frozenset({"64aef2eab2b94fb2a26c6d168bc042655843a60791f5ef58014c3721a34cf53e"})
+# MIS v2.1 installers from before the keeper.sso guard that pin the same keeper files: none since the indexQ release
+# changed mis-status.ts
+PRIOR_V2 = frozenset()
 # Earlier MIS v2.1 installers that leave keeper.sso's files alone: each one's rollback first checks the installed keeper
-# files against its own pins, which are not this release's, or it has no rollback (from 464e0429 back to d14696b3)
+# files against its own pins, which are not this release's, or it has no rollback (from 9dd1ffc9 back to d14696b3)
 OLDER_V2 = frozenset({
+    "8d451dc182efda97352c5384ff6a2b0b24011b591ed1d1b9a1a19b0d1171b710",
+    "64aef2eab2b94fb2a26c6d168bc042655843a60791f5ef58014c3721a34cf53e",
     "7de68e955aef09ddeb0fa183ae4db8f5a7289b3583e091d19f008048a573c790",
     "f510a37368e3431e98036dfcfa81b1ad1550b0be622c827eabbd2c5edfd18683",
     "e40bf77334083256c343108d411666435001d04fee8d647ae81bb75ed871fe37",

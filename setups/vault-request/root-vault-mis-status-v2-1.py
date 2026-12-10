@@ -42,7 +42,7 @@ BASE_CHECKER = "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a
 FILES = ("vault-edge.ts", "mis-status.ts", "mis-owner-read", "keep.ts")
 PINS = {
     "vault-edge.ts": "697ec69fd001f16be30faf86a2409d0e266becb312784e4e85134b500002fbd7",
-    "mis-status.ts": "90cd8a910681c4b2b1151460330aaea9a259fc53e8438e32b771aa35d7351a80",
+    "mis-status.ts": "26ac1df0be158cc3add9758471d41d6047025b7a420e9603b0b8a95044f03a56",
     "mis-owner-read": "ccad72b54988270d026bc58c30511248238fee2b2c4a0bc01f4669364549d6e6",
     "keep.ts": "7f0858d2f5b1ea00d669123fd6fea2e4679732a7d9dc9fbe7016310f5177b411",
     "mis-request.json": "0e8357702e54980d57b0cc03967ff06ae38dc523a8c4d10672356a6913d2d655",
@@ -296,19 +296,24 @@ def index(text, n, what):
     return int(text)
 
 
-def choose_menu(tree, ask, say):
-    rows = [r for m in tree["menus"] for r in m["rows"]]
-    if not rows:
-        say("no menu table found: the list must load with the page itself")
-        return None
+def choose_row(rows, ask, say):
+    """The owner's pick of one menu row by label text and number; None for none."""
     want = ask("menu label contains (empty = list all): ").strip()
     shown = [r for r in rows if want in r["label"]]
     for i, r in enumerate(shown):
         say(f"[{i}] {r['label']}  id={r['id']}  form={r['form']}")
     pick = ask("menu number (empty = no menu): ").strip()
-    if not pick:
+    return shown[index(pick, len(shown), "menu number")] if pick else None
+
+
+def choose_menu(tree, ask, say):
+    rows = [r for m in tree["menus"] for r in m["rows"]]
+    if not rows:
+        say("no menu table found: the list must load with the page itself")
         return None
-    row = shown[index(pick, len(shown), "menu number")]
+    row = choose_row(rows, ask, say)
+    if row is None:
+        return None
     calls = tree["calls"]
     need(calls, "the menu tree offers no call that opens a menu")
     for i, c in enumerate(calls):
@@ -350,16 +355,39 @@ def load_defaults(stage, name, uid):
     return data
 
 
-def prefill_menu(tree, defaults):
-    """The one menu row the defaults name (form path first, else label text) and the one
-    call that opens it; None when either is missing or ambiguous."""
+def pick_row(rows, defaults):
+    """The one row the defaults' menu names: form path first (indexQ's program table prefixes the module, as in
+    mis.act::act_2011M.xfdl for act::act_2011M.xfdl), else label text; None when missing or ambiguous."""
     want = defaults.get("menu") or {}
-    rows = [r for m in tree["menus"] for r in m["rows"]]
-    hit = ([r for r in rows if want.get("form") and r["form"] == want["form"]]
+    form = want.get("form")
+    hit = ([r for r in rows if form and (r["form"] == form or r["form"].endswith("." + form))]
            or [r for r in rows if want.get("label") and want["label"] in r["label"]])
-    if len({(r["id"], r["form"]) for r in hit}) != 1:
+    return hit[0] if len({(r["id"], r["form"]) for r in hit}) == 1 else None
+
+
+INDEXQ = re.compile(r"https://[^\s@/?#]+/[^\s?#]*/indexQ\.jsp")
+FORM = re.compile(r"[\w.]+::[\w.]+\.xfdl")
+
+
+def indexq_target(url, tree, defaults, ask, say):
+    """MIS through indexQ.jsp (2026-12-10: index.jsp answers a portal-launched session with an alert and leaves MIS):
+    its app opens a form only from its own target parameter, and its program table lists them. The program the
+    defaults name, else the owner's confirmed pick, gives the list URL; the read then needs no menu call."""
+    rows = [r for m in tree["menus"] for r in m["rows"] if FORM.fullmatch(r["form"])]
+    row = pick_row(rows, defaults) if defaults is not None else None
+    if row is None:
+        row = choose_row(rows, ask, say)
+        need(row is not None, "indexQ.jsp opens a list only by its program: pick one")
+        if ask(f"use program {row['label']} ({row['form']})? [y/N] ").strip() != "y":
+            raise RuntimeError("program not confirmed; policy not written")
+    return f"{url}?target={row['form']}"
+
+
+def prefill_menu(tree, defaults):
+    """The one menu row the defaults name and the one call that opens it; None when either is missing or ambiguous."""
+    row = pick_row([r for m in tree["menus"] for r in m["rows"]], defaults)
+    if row is None:
         return None
-    row = hit[0]
     by_form = [c for c in tree["calls"] if c[-1] == "set_formurl"]
     by_id = [c for c in tree["calls"] if c[-1] != "set_formurl"]
     if row["form"] and len(by_form) == 1:
@@ -651,6 +679,9 @@ def probe_and_policy(url, stage, defaults=None):
         sys.exit("INSTALLED; probe deferred: keeper not ready (outside the keep window or VPN down). Later run "
                  "the MIS v2.1 probe line")
     tree = vault_json(["--menu-tree", url], stage, "mis-menu-tree.json")
+    if INDEXQ.fullmatch(url):
+        url, tree = indexq_target(url, tree, defaults, input, print), {"menus": [], "calls": []}
+        print(f"list URL {url} (no menu call)", flush=True)
     group = pwd.getpwuid(VAULT_UID).pw_gid
     def probe(menu):
         args = [".".join(menu["call"]), menu["arg"], *([".".join(menu["search"])] if "search" in menu else [])] if menu else []

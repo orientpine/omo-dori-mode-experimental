@@ -130,8 +130,8 @@ only as the vault UID (the request allowlist admits only a 32-hex reference firs
 a lane cannot reach them). Under the same lock each opens its own tab and loads the
 URL with the same sign-in refusal.
 
-`--menu-tree` prints the app's menu: the rows of tables that have a menu id, a menu
-label (column named like `MENU_NM`/`MNU_NAME`) and a form column with unique ids,
+`--menu-tree` prints the app's menu: the rows (5000 at most) of tables that have a menu or program id, a
+label (column named like `MENU_NM`/`MNU_NAME`/`PGM_NM`) and another form column with unique ids,
 keeping only rows whose form value names a Nexacro form (labels are UI names), and the property paths that can open a form: frames with
 `set_formurl` and app functions named like open/menu/move/goto/link (write-named ones
 dropped). Root picks the list's row and how to open it from this output.
@@ -152,6 +152,16 @@ structure with 0 rows.
 Property names that are not identifiers or contain five or more digits are dropped,
 and the output is rebuilt outside the page from those shapes only. No cell value,
 name, document ID or URL is printed.
+
+**MIS app URL: `https://mis.kimm.re.kr/nxui/kimmis/indexQ.jsp`** (2026-12-10). With the session the
+portal's launch sets, `index.jsp` raises "잘못된 접근 경로입니다." and leaves MIS for the portal, so its
+probe always ends `owner_auth_required`. `indexQ.jsp` loads the app with that session in any tab of
+our own, but its menu tables are empty: its program table (`gds_pgm`: `PGM_ID`, `PGM_NM`,
+`LINK_PATH`) lists the forms, and the app opens one only from its own `target` parameter. So for an
+`indexQ.jsp` URL the installer picks the program (the defaults' `menu.form`, also as
+`mis.<form>`, else `menu.label`, else the owner's confirmed pick) and uses
+`indexQ.jsp?target=<form>` as the list URL with no menu call; the read loads that URL and nothing
+else. Other URLs keep the menu path above.
 
 ## Owner root line
 
@@ -247,7 +257,7 @@ was not, or none is staged, the owner value is the one typed answer (hidden). `n
 below, unchanged.
 
 Re-run the probe and policy writer alone (pins of the installed files are checked):
-`/usr/bin/python3 -I ./root-vault-mis-status-v2-1.py --probe --url "<exact MIS app or list URL>"`
+`/usr/bin/python3 -I ./root-vault-mis-status-v2-1.py --probe --url "https://mis.kimm.re.kr/nxui/kimmis/indexQ.jsp"`
 from the same stage. After installation the first operator check should select the
 owner's specified external-activity application in private; do not paste the real
 ID/result into the PR.
