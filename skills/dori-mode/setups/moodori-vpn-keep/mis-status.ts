@@ -35,7 +35,7 @@ export type Load = { sleep: (ms: number) => Promise<void>; end: number };
 // clipped to that end and refused after it, so past it only the tab close (2 s)
 // remains. A read that meets MIS's sign-in gets one READ_MS for the portal's MIS launch
 // (and one more if it first asks the keeper's SSO login) and one for the second read;
-// the request's timeout (200 s) covers them and that wait (vault-edge.ts SSO_WAIT_MS).
+// the request's timeout (210 s) covers them and that wait (vault-edge.ts SSO_WAIT_MS).
 const READ_MS = 20_000;
 
 const AUTH = "owner_auth_required";
@@ -386,7 +386,7 @@ async function closeTab(sock: string, id: string) {
 
 // Opens a new tab of our own, uses only that target and always closes it. A
 // read whose tab cannot be closed fails rather than leave a tab behind.
-export async function ownTab<T>(sock: string, end: number, use: (tab: Tab) => Promise<T>, maxFrame = 1 << 20): Promise<T> {
+export async function ownTab<T>(sock: string, end: number, use: (tab: Tab, id: string) => Promise<T>, maxFrame = 1 << 20): Promise<T> {
   if (Date.now() >= end) fail();
   const res = await fetch("http://localhost/json/new?about:blank", { method: "PUT", unix: sock, redirect: "error",
     signal: AbortSignal.timeout(Math.max(1, Math.min(2000, end - Date.now()))) });
@@ -401,7 +401,7 @@ export async function ownTab<T>(sock: string, end: number, use: (tab: Tab) => Pr
     if (t.type !== "page" || typeof t.webSocketDebuggerUrl !== "string"
         || new URL(t.webSocketDebuggerUrl).pathname !== `/devtools/page/${id}`) fail();
     const tab = await attach(pageSocket(t.webSocketDebuggerUrl as string, sock), maxFrame, end);
-    try { result = await use(tab); } finally { tab.close(); }
+    try { result = await use(tab, id); } finally { tab.close(); }
   } catch (e) {
     await closeTab(sock, id).catch(() => undefined); // the original failure is the answer
     throw e;
@@ -579,52 +579,91 @@ export async function probeRead(url: string, sock: string, o: Load, menu?: Menu,
 // link opens a new window through MIS's SSO hand-off (passni5/sso/ssoLogin.jsp ->
 // nxui/kimmis/...), which sets it. In a tab of our own: the portal main page (the
 // keeper's SSO session), one click on that link, then that window must reach
-// /nxui/kimmis/. Every window it opened is closed. Answers a category only:
+// /nxui/kimmis/ with the MIS app loaded. Windows are ours only by their opener (our
+// tab), never by host or timing: an owner's MIS tab is never counted or closed, and
+// every window our tab opened is closed, whatever its URL. Answers a category only:
 // "ok", "auth" (the portal itself asks for a sign-in; nothing was clicked) or
 // "none".
 const MIS_HOST = "mis.kimm.re.kr";
 const PORTAL_STATE = `(()=>document.readyState!=='complete'?'wait':document.querySelector('input[type=password]')?'auth':/님 환영합니다/.test(document.body?document.body.innerText:'')?'ready':'wait')()`;
-const MIS_LINK = `(()=>{const e=[...document.querySelectorAll('a,span,li,div')].filter(e=>e.offsetParent&&(e.innerText||'').trim()==='통합지급신청서');const x=e[e.length-1];if(!x)return null;const b=x.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()`;
-const LAUNCH_RESERVE_MS = 2500;
+// the link scrolled into view; its centre only when it has a size and lies inside the viewport
+const MIS_LINK = `(()=>{const e=[...document.querySelectorAll('a,span,li,div')].filter(e=>e.offsetParent&&(e.innerText||'').trim()==='통합지급신청서');const x=e[e.length-1];if(!x)return null;x.scrollIntoView({block:'center',inline:'center'});const b=x.getBoundingClientRect(),cx=b.x+b.width/2,cy=b.y+b.height/2;return b.width>0&&b.height>0&&cx>=0&&cy>=0&&cx<=innerWidth&&cy<=innerHeight?{x:cx,y:cy}:null})()`;
+const MIS_READY = `document.readyState==='complete'&&!!(window.nexacro&&nexacro.getApplication&&nexacro.getApplication())`;
+// closing our tab and each window it opened (2 s each) and one look at the app fit in it
+const LAUNCH_RESERVE_MS = 6000;
+const TARGET_ID = /^[A-Za-z0-9-]{1,80}$/;
 
-async function targets(sock: string): Promise<{ id: string; url: string }[]> {
-  const res = await fetch("http://localhost/json/list", { unix: sock, redirect: "error", signal: AbortSignal.timeout(2000) });
-  if (!res.ok) fail();
-  const all = await res.json() as { id?: unknown; type?: unknown; url?: unknown }[];
-  return all.flatMap(t => t.type === "page" && typeof t.id === "string" && /^[A-Za-z0-9-]{1,80}$/.test(t.id) && typeof t.url === "string"
-    ? [{ id: t.id, url: t.url }] : []);
+// The page targets our tab opened, from our tab's own session.
+async function openedBy(tab: Tab, own: string): Promise<{ id: string; url: string }[]> {
+  const infos = (await tab.call("Target.getTargets") as { targetInfos?: unknown }).targetInfos;
+  if (!Array.isArray(infos)) return [];
+  return infos.flatMap((t: { type?: unknown; targetId?: unknown; openerId?: unknown; url?: unknown }) =>
+    t.type === "page" && t.openerId === own && typeof t.targetId === "string" && TARGET_ID.test(t.targetId) && typeof t.url === "string"
+      ? [{ id: t.targetId, url: t.url }] : []);
 }
-const onMis = (url: string) => { try { return new URL(url).host === MIS_HOST; } catch { return false; } };
+// The same from a fresh session on our tab (its own one may have died on a dialog): no Page.enable, so a pending
+// dialog cannot end it.
+async function openedVia(sock: string, own: string): Promise<{ id: string; url: string }[]> {
+  const res = await fetch("http://localhost/json/list", { unix: sock, redirect: "error", signal: AbortSignal.timeout(2000) });
+  const t = (await res.json() as { id?: unknown; webSocketDebuggerUrl?: unknown }[]).find(x => x.id === own);
+  if (typeof t?.webSocketDebuggerUrl !== "string") return [];
+  const w = await attach(pageSocket(t.webSocketDebuggerUrl, sock), 1 << 20, Date.now() + 3000);
+  try { return await openedBy(w, own); } finally { w.close(); }
+}
+const onMisApp = (url: string) => { try { const u = new URL(url); return u.host === MIS_HOST && u.pathname.startsWith("/nxui/kimmis/"); } catch { return false; } };
+
+// One look into the MIS window: its app has loaded (the session is set by then).
+async function appReady(sock: string, id: string, end: number): Promise<boolean> {
+  try {
+    const res = await fetch("http://localhost/json/list", { unix: sock, redirect: "error", signal: AbortSignal.timeout(2000) });
+    const t = (await res.json() as { id?: unknown; webSocketDebuggerUrl?: unknown }[]).find(x => x.id === id);
+    if (typeof t?.webSocketDebuggerUrl !== "string") return false;
+    const w = await attach(pageSocket(t.webSocketDebuggerUrl, sock), 1 << 20, end);
+    try { return await evaluate(w, MIS_READY) === true; } finally { w.close(); }
+  } catch { return false; }
+}
 
 export async function misLaunch(sock: string, o: Load): Promise<"ok" | "auth" | "none"> {
-  const before = new Set((await targets(sock)).map(t => t.id));
   const opened = new Set<string>();
+  let clicked = false;
   try {
-    return await ownTab(sock, o.end, async tab => {
+    return await ownTab(sock, o.end, async (tab, own) => {
       await tab.call("Page.enable");
       if ((await tab.call("Page.navigate", { url: PORTAL_MAIN }, 8000)).errorText) return "none";
+      await tab.call("Page.bringToFront");
+      // the link can render after the greeting: wait for both within the budget
+      let at: { x: number; y: number } | undefined;
       for (;;) {
         const st = await evaluate(tab, PORTAL_STATE);
         if (st === "auth") return "auth";
-        if (st === "ready") break;
+        if (st === "ready") {
+          const p = await evaluate(tab, MIS_LINK) as { x?: unknown; y?: unknown } | null;
+          if (typeof p?.x === "number" && typeof p.y === "number") { at = { x: p.x, y: p.y }; break; }
+        }
         if (Date.now() > o.end - LAUNCH_RESERVE_MS) return "none";
         await o.sleep(250);
       }
-      const at = await evaluate(tab, MIS_LINK) as { x?: unknown; y?: unknown } | null;
-      if (typeof at?.x !== "number" || typeof at.y !== "number") return "none";
-      await tab.call("Page.bringToFront");
-      for (const type of ["mousePressed", "mouseReleased"])
-        await tab.call("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1 });
-      for (;;) {
-        const mis = (await targets(sock)).filter(t => !before.has(t.id) && onMis(t.url));
-        for (const t of mis) opened.add(t.id);
-        if (mis.some(t => new URL(t.url).pathname.startsWith("/nxui/kimmis/"))) return "ok";
-        if (Date.now() > o.end - LAUNCH_RESERVE_MS) return "none";
-        await o.sleep(250);
+      try {
+        clicked = true;
+        for (const type of ["mousePressed", "mouseReleased"])
+          await tab.call("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1 });
+        for (;;) {
+          const mine = await openedBy(tab, own);
+          for (const t of mine) opened.add(t.id);
+          const app = mine.find(t => onMisApp(t.url));
+          if (app && await appReady(sock, app.id, o.end - LAUNCH_RESERVE_MS)) return "ok";
+          if (Date.now() > o.end - LAUNCH_RESERVE_MS) return "none";
+          await o.sleep(250);
+        }
+      } finally {
+        // a window opened since the last look is ours too
+        const last = await openedBy(tab, own).catch(() => openedVia(sock, own).catch(() => []));
+        for (const t of last) opened.add(t.id);
       }
     });
   } catch (e) {
-    if (e instanceof Error && e.message === AUTH) return "auth";
+    // "auth" means nothing was clicked: a sign-in dialog after the click is no reason for a second one
+    if (e instanceof Error && e.message === AUTH && !clicked) return "auth";
     return "none";
   } finally {
     for (const id of opened) await closeTab(sock, id).catch(() => undefined);
