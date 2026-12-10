@@ -187,9 +187,11 @@ function structure(owner: string | null) {
 }
 
 // Serialized into our own tab for the one-time menu-tree probe. Emits the rows of
-// tables that look like the app's menu (a menu id, label and form column, and only
-// rows whose form value names a Nexacro form), plus property paths of navigation
-// functions and of frames that can load a form. Menu labels are UI names.
+// tables that look like the app's menu (a menu or program id, label and form column,
+// and only rows whose form value names a Nexacro form; indexQ.jsp's menu table is
+// empty and its program table, 3250 rows on 2026-12-10, lists the forms), plus
+// property paths of navigation functions and of frames that can load a form. Menu
+// labels are UI names.
 function menuTree() {
   const g = globalThis as unknown as { nexacro: { getApplication(): object } };
   const name = /^[A-Za-z_]\w{0,63}$/;
@@ -210,10 +212,11 @@ function menuTree() {
         if (typeof c === "string") ids.push(c);
       }
       const col = (re: RegExp) => ids.find(c => re.test(c));
-      const id = col(/(MENU|MNU).*(ID|CD)/i), label = col(/(MENU|MNU).*(NM|NAME)/i), form = col(/URL|PATH|PGM|FORM|SCRN/i);
+      const id = col(/(MENU|MNU|PGM).*(ID|CD)/i), label = col(/(MENU|MNU|PGM).*(NM|NAME)/i);
+      const form = ids.find(c => c !== id && c !== label && /URL|PATH|PGM|FORM|SCRN/i.test(c));
       if (!id || !label || !form) return;
       const rows = [];
-      for (let r = 0; r < Math.min(d.getRowCount(), 3000); ++r) {
+      for (let r = 0; r < Math.min(d.getRowCount(), 5000); ++r) {
         const f = d.getColumn(r, form);
         if (typeof f === "string" && /::|\.xfdl\b/i.test(f)) rows.push({ id: String(d.getColumn(r, id)), label: String(d.getColumn(r, label)), form: f });
       }
@@ -322,7 +325,7 @@ export function cleanMenuTree(raw: unknown): MenuTree {
     menus: r.menus.slice(0, 8).flatMap((m: { path?: unknown; rows?: unknown }) => {
       const p = cleanPath(m?.path);
       if (!p || !Array.isArray(m.rows)) return [];
-      const rows = m.rows.slice(0, 3000).flatMap((x: { id?: unknown; label?: unknown; form?: unknown } | null) => {
+      const rows = m.rows.slice(0, 5000).flatMap((x: { id?: unknown; label?: unknown; form?: unknown } | null) => {
         const id = text(x?.id, 100), label = text(x?.label, 100), form = text(x?.form, 300);
         return id && label && form && /^[\w:/.\-?=&]+$/.test(form) ? [{ id, label, form }] : [];
       });
