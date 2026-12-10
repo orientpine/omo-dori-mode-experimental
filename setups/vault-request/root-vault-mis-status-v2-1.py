@@ -227,9 +227,10 @@ PORTAL_V3 = ("portal.iris.lookup", "portal.company.lookup")
 
 def without_mis(conf):
     """The request config as it is now minus portal.mis.status: every key another line added
-    since the install stays. Refused while portal v3's lookups, which need MIS v2.1, remain."""
+    since the install stays. Refused while portal v3's lookups or keeper.sso, which need MIS v2.1, remain."""
     need(isinstance(conf.get("requests"), dict), "dori-vault.json must hold a requests object")
     need(not set(PORTAL_V3) & set(conf["requests"]), "portal reads v3 is still registered: run its rollback first")
+    need("keeper.sso" not in conf["requests"], "keeper.sso is still registered: run root-vault-keeper-sso.py --rollback first")
     return {**conf, "requests": {k: v for k, v in conf["requests"].items() if k != "portal.mis.status"}}
 
 

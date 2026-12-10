@@ -55,6 +55,12 @@ class KeeperSso(unittest.TestCase):
             self.assertEqual((target.read_bytes(), stat.S_IMODE(target.stat().st_mode)), ((KEEP_SRC / "keeper-sso.ts").read_bytes(), 0o644))
             with self.assertRaises(ValueError):
                 INST["apply"](root, stage, uid, base)
+            # MIS v2.1's rollback refuses while keeper.sso needs its files; keeper.sso's own rollback goes first
+            with self.assertRaisesRegex(ValueError, "^keeper.sso is still registered"):
+                base["without_mis"]({**json.loads(cfg.read_text()), "requests": {**conf["requests"], "keeper.sso": {}}})
+            INST["remove"](root, uid, base)
+            self.assertEqual((json.loads(cfg.read_text()), target.exists()), (existing, False))
+            base["without_mis"](json.loads(cfg.read_text()))
 
     def test_pins_match_the_release_files(self):
         listed = {n: h for h, n in (line.split("  ") for line in (HERE / "keeper-sso.sha256").read_text().splitlines())}

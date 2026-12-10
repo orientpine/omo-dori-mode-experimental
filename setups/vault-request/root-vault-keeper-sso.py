@@ -1,7 +1,8 @@
 #!/usr/bin/python3 -I
-"""Owner root line step for keeper.sso: publish keeper-sso.ts next to the keeper's files and register the request.
-Needs MIS v2.1's installed keeper files (keeper-sso.ts imports vault-edge.ts) and loads that pinned installer. No keeper
-restart: the keeper never loads the new file."""
+"""Owner root line step for keeper.sso: publish keeper-sso.ts next to the keeper's files and register the request;
+--rollback takes both out again. Needs MIS v2.1's installed keeper files (keeper-sso.ts imports vault-edge.ts) and
+loads that pinned installer; MIS v2.1's own rollback refuses while keeper.sso is registered. No keeper restart: the
+keeper never loads the new file."""
 import hashlib
 import json
 import os
@@ -12,7 +13,7 @@ import sys
 from pathlib import Path
 
 V2_NAME = "root-vault-mis-status-v2-1.py"
-V2_PIN = "64aef2eab2b94fb2a26c6d168bc042655843a60791f5ef58014c3721a34cf53e"
+V2_PIN = "8d451dc182efda97352c5384ff6a2b0b24011b591ed1d1b9a1a19b0d1171b710"
 PINS = {
     "keeper-sso.ts": "4ecc4404bd661f6edc205fff5281063527701c780e8f18f1a6eb24a90f3a6b12",
     "keeper-sso-request.json": "452398449bccada37260b1a8e51264576013867047c84d253e67eb9171eeafea",
@@ -59,9 +60,24 @@ def apply(root, stage, uid, base):
         raise
 
 
+def remove(root, uid, base):
+    """The rollback: the request first, then the file, only while that file is still this release's."""
+    need, regular, replace = base["need"], base["regular"], base["replace"]
+    target, cfg = root / base["KEEP"] / "keeper-sso.ts", root / base["CFG"]
+    base["root_dirs"](root, uid, {"keeper-sso.ts": target}, cfg)
+    need(base["digest"](regular(target, uid)) == PINS["keeper-sso.ts"], "installed keeper-sso.ts must be this release's")
+    original = regular(cfg, uid)
+    conf = json.loads(original)
+    need(NAME in conf["requests"], "keeper.sso is not registered")
+    del conf["requests"][NAME]
+    st = cfg.stat()
+    replace(cfg, (json.dumps(conf, indent=2) + "\n").encode(), stat.S_IMODE(st.st_mode), st.st_gid)
+    target.unlink()
+
+
 def main(argv):
-    if argv != ["--install"]:
-        raise ValueError("arguments must be --install")
+    if argv not in (["--install"], ["--rollback"]):
+        raise ValueError("arguments must be --install or --rollback")
     stage = Path.cwd()
     if not (os.geteuid() == 0 and stage.parent == Path("/root") and stage.stat().st_uid == 0
             and stat.S_IMODE(stage.stat().st_mode) == 0o700):
@@ -70,6 +86,11 @@ def main(argv):
     with base["step"]("preflight"):
         vault = pwd.getpwnam("dori-vault")
         base["need"](vault.pw_uid == 994 and vault.pw_dir == "/var/lib/dori-vault", "dori-vault must be uid 994 with home /var/lib/dori-vault")
+    if argv == ["--rollback"]:
+        with base["step"]("rollback"):
+            remove(Path("/"), 0, base)
+        print("ROLLED BACK; keeper.sso and keeper-sso.ts removed", flush=True)
+        return
     with base["step"]("apply"):
         apply(Path("/"), stage, 0, base)
     print("INSTALLED; keeper.sso registered", flush=True)
