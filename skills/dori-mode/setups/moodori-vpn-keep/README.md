@@ -40,7 +40,8 @@ Every minute inside the window (`days`, `hours`, `timeZone`):
    start or stop line is an `Initialization Sequence Completed` written at or after the round began (the log's times
    are the PC's local time, read with the PC's UTC offset) and the portal's port 443 (`vpnUrl`'s host) opens from the
    PC. Once the login button was clicked (the portal has the account) this is checked every
-   5 s for 30 s, else once. A connected round whose portal flow said otherwise logs
+   5 s for 30 s, else once; a `FAIL`, `no cert` or `no otp field` after the click with no portal dialog (a wrong
+   password or code answers with one) is checked for 120 s instead before any stop. A connected round whose portal flow said otherwise logs
    `RELOGIN OK connected <UTC time of the Completed line> (portal flow: FAIL)`; a bookmark page without that
    connection is a failed round (`RELOGIN OK portal, VPN still down after 30 s (<why>)`). A failed round is tried
    again at the next check (`DOWN` again), and a next check that finds the VPN up logs `UP after N failed rounds`;
@@ -102,7 +103,7 @@ its own: each login answers one read's request.
 
 Log lines (`~/.dori/vpn-keep.log`): `VPN_KEEP_ON ...` at start, `DOWN` / `NOLOG`, `AGENT_RESTART`, `VPN_EDGE_RESTART`,
 `RELOGIN_DIRECT OK|FAIL` (result of the direct path; `OK` requires a verified tunnel), `PC_UNREACHABLE` / `PC_REACHABLE`,
-`RELOGIN OK|OK connected ...|OK portal, VPN still down ...|FAIL|no cert|no otp field|ERR ...`, `STOP the account was sent and the VPN did not come up; no login until <pauseFile> is removed`, `STOP_NOT_SAVED <pauseFile> (<why>): ... no login until this keep is restarted`, `GIVEUP after 3 fails, resting 15 min`, `UP after N failed rounds`, `ERR ...`, `SSO_LOGIN OK|OK already|FAIL|FAIL locked|FAIL captcha|FAIL dialog|no login page|ERR ...`, `STOP the SSO login failed; no login until <pauseFile> is removed`. `VPN_KEEP_OFF` (exit 0)
+`RELOGIN OK|OK connected ...|OK portal, VPN still down ...|FAIL|no cert|no otp field|ERR ...`, `RELOGIN_DIAG dialogs=<n> frames=<login.jsp|flag3_cert|bookmark|about:blank|other joined by +, or none> page=<s> account=<s> cert=<s> code=<s> end=<s>` (one line per VPN login that did not end OK: seconds from its start to each step, `-` when not reached; never a dialog's text or a URL), `STOP the account was sent and the VPN did not come up; no login until <pauseFile> is removed`, `STOP_NOT_SAVED <pauseFile> (<why>): ... no login until this keep is restarted`, `GIVEUP after 3 fails, resting 15 min`, `UP after N failed rounds`, `ERR ...`, `SSO_LOGIN OK|OK already|FAIL|FAIL locked|FAIL captcha|FAIL dialog|no login page|ERR ...`, `STOP the SSO login failed; no login until <pauseFile> is removed`. `VPN_KEEP_OFF` (exit 0)
 when off, `VPN_KEEP_CONFIG_BAD` (exit 2) for an enabled config with a missing or wrong value. Neither the account nor
 the MOTP key or code is ever printed.
 
