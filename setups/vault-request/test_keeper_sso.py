@@ -62,6 +62,53 @@ class KeeperSso(unittest.TestCase):
             self.assertEqual((json.loads(cfg.read_text()), target.exists()), (existing, False))
             base["without_mis"](json.loads(cfg.read_text()))
 
+    def test_install_over_an_existing_mis_refreshes_its_rollback_stage_so_that_rollback_waits_for_keeper_sso(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, stage = Path(temp) / "root", Path(temp) / "stage"
+            stage.mkdir()
+            cfg = root / V2["CFG"]
+            for d in (root / V2["KEEP"], root / V2["LIB"], cfg.parent):
+                d.mkdir(parents=True)
+            for n, p in V2["paths"](root).items():
+                p.write_bytes(((HERE if n == "mis-owner-read" else KEEP_SRC) / n).read_bytes())
+            cfg.write_text(json.dumps({"requests": {}}))
+            for n in (*INST["PINS"], INST["V2_NAME"]):
+                (stage / n).write_bytes(((KEEP_SRC if n.endswith(".ts") else HERE) / n).read_bytes())
+            # the MIS install's own stage, its installer from before the keeper.sso guard, and its keep.ts snapshot
+            guarded = (HERE / INST["V2_NAME"]).read_text()
+            mis = root / "root" / "mis-status.abc"
+            (mis / "before-mis-status").mkdir(parents=True)
+            (mis / "before-mis-status" / "keep.ts").write_bytes(b"the #605 keeper")
+            old = "".join(l for l in guarded.splitlines(keepends=True) if "keeper.sso is still registered" not in l)
+            (mis / INST["V2_NAME"]).write_text(old)
+            other = root / "root" / "mis-status.old"
+            for f in [root, *root.rglob("*"), *stage.iterdir()]:
+                f.chmod(0o755 if f.is_dir() else 0o600)
+            for d in (root / "root", mis):
+                d.chmod(0o700)
+            uid = os.geteuid()
+            base = INST["v2"](stage, uid)
+            # a stage of another release (other pins) refuses the install with nothing written
+            (other / "before-mis-status").mkdir(parents=True, mode=0o700)
+            other.chmod(0o700)
+            (other / INST["V2_NAME"]).write_text(old.replace(V2["PINS"]["keep.ts"], "0" * 64))
+            (other / INST["V2_NAME"]).chmod(0o600)
+            with self.assertRaisesRegex(ValueError, "another release"):
+                INST["apply"](root, stage, uid, base)
+            self.assertEqual(((mis / INST["V2_NAME"]).read_text(), json.loads(cfg.read_text())), (old, {"requests": {}}))
+            (other / INST["V2_NAME"]).unlink()
+            (other / "before-mis-status").rmdir()
+            other.rmdir()
+            (stage / INST["BACKUP"] / "requests.json").unlink(missing_ok=True)
+            if (stage / INST["BACKUP"]).exists():
+                (stage / INST["BACKUP"]).rmdir()
+            INST["apply"](root, stage, uid, base)
+            self.assertEqual((mis / INST["V2_NAME"]).read_text(), guarded)
+            self.assertEqual((mis / "before-mis-status" / "keep.ts").read_bytes(), b"the #605 keeper")
+            refreshed = runpy.run_path(str(mis / INST["V2_NAME"]))
+            with self.assertRaisesRegex(ValueError, "^keeper.sso is still registered"):
+                refreshed["without_mis"](json.loads(cfg.read_text()))
+
     def test_pins_match_the_release_files(self):
         listed = {n: h for h, n in (line.split("  ") for line in (HERE / "keeper-sso.sha256").read_text().splitlines())}
         for name, pin in INST["PINS"].items():

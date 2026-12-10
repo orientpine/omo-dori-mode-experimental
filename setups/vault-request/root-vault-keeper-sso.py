@@ -31,6 +31,23 @@ def v2(stage, uid):
     return runpy.run_path(str(p))
 
 
+def mis_stages(root, uid, base, guarded):
+    """Each MIS v2.1 install stage (a /root stage holding its rollback snapshot) whose installer is not the guarded one
+    staged here: its installer path and bytes. Its rollback runs that copy, so it is refreshed to wait for keeper.sso;
+    one that pins other keeper files than this release refuses the install."""
+    found = []
+    for snap in sorted((root / "root").glob("*/before-mis-status")):
+        st = snap.parent.lstat()
+        base["need"](stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o077, "an MIS stage must be a root-owned 0700 directory")
+        inst = snap.parent / V2_NAME
+        old = base["regular"](inst, uid)
+        if old != guarded:
+            base["need"](runpy.run_path(str(inst)).get("PINS") == base["PINS"],
+                         f"MIS stage {snap.parent.name} is from another release: roll it back or remove it first")
+            found.append((inst, old))
+    return found
+
+
 def apply(root, stage, uid, base):
     """The request goes last; a failure puts back what this run changed."""
     need, regular, digest, replace = base["need"], base["regular"], base["digest"], base["replace"]
@@ -46,17 +63,23 @@ def apply(root, stage, uid, base):
     original = regular(cfg, uid)
     conf = json.loads(original)
     need(NAME not in conf["requests"] and not os.path.lexists(target), "keeper.sso or its file is already present")
+    guarded = regular(stage / V2_NAME, uid)
+    stages = mis_stages(root, uid, base, guarded)
     backup = stage / BACKUP
     backup.mkdir(mode=0o700)  # no overwriting the first snapshot on a retry
     replace(backup / "requests.json", original, 0o600)
     st = cfg.stat()
     try:
+        for inst, _ in stages:
+            replace(inst, guarded, stat.S_IMODE(inst.stat().st_mode))
         replace(target, data["keeper-sso.ts"], 0o644)
         conf["requests"].update(spec)
         replace(cfg, (json.dumps(conf, indent=2) + "\n").encode(), stat.S_IMODE(st.st_mode), st.st_gid)
     except BaseException:
         replace(cfg, original, stat.S_IMODE(st.st_mode), st.st_gid)
         target.unlink(missing_ok=True)
+        for inst, old in stages:
+            replace(inst, old, stat.S_IMODE(inst.stat().st_mode))
         raise
 
 
