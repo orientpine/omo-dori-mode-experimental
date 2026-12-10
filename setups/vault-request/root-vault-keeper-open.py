@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 V2_NAME = "root-vault-mis-status-v2-1.py"
-V2_PIN = "ccd51d43315abd5d1357e4d9f5634815c3a73fbfef7a66637350be2be21317be"
+V2_PIN = "b1666a7eeeacc384a0b92d345359bc3b7bff5e44e227564683c4d33837e9d701"
 PINS = {
     "keeper-open.ts": "24460f31323de06d8ad5bb70c6348e184efe4589b87b66eb0a2679adff9dc949",
     "keeper-open-request.json": "c5e953073a7285a0f51a7f3618c026b5f8813de6c131c0694936633de25273d7",

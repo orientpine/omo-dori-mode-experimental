@@ -23,8 +23,12 @@ type Query = { kind: "document" | "count"; key: string; status: State; from: str
 // called with `arg`; `search` is an optional no-argument search function of the
 // opened form. Both are chosen privately by root from the menu-tree probe.
 type Menu = { call: string[]; arg: string; search?: string[] };
+// `total` is optional: a list with no server total counts once its own load is seen (afterLoad). `ownerValue` is the
+// owner's value, or {session: [...dataset path, column]}: the one row of the app's session table, resolved in the page
+// at read time and never returned.
+type Owner = string | { session: string[] };
 type Site = {
-  url: string; dataset: string[]; total: string[]; ownerColumn: string; ownerValue: string;
+  url: string; dataset: string[]; total?: string[]; ownerColumn: string; ownerValue: Owner;
   idColumn: string; stateColumn: string; dateColumn: string; mapping: Record<string, State>;
   menu?: Menu; queries: Record<string, Query>;
 };
@@ -93,18 +97,18 @@ export function pageState(s: { url: string; dataset?: string[]; total?: string[]
 
 // Read specific columns, never serialize a row or page text. Fail closed if
 // the complete list cannot be checked against its server-reported total.
-function snapshot(s: Omit<Site, "queries">, q: Omit<Query, "owner_text">, now: number) {
+function snapshot(s: Omit<Site, "queries">, q: Omit<Query, "owner_text">, now: number, owner: string | null) {
   const { location, window } = globalThis as unknown as { location: { href: string }; window: { top: unknown } };
-  if (location.href !== s.url || window.top !== window) return null;
+  if (location.href !== s.url || window.top !== window || !owner) return null;
   type Data = { getRowCount(): number; getColumn(i: number, c: string): unknown };
   const app = (globalThis as unknown as { nexacro: { getApplication(): Record<string, unknown> } }).nexacro.getApplication();
   const at = (path: string[]) => path.reduce<unknown>((o, k) => (o as Record<string, unknown>)[k], app);
   const d = at(s.dataset) as Data;
-  const n = d.getRowCount(), total = at(s.total);
-  if (!Number.isSafeInteger(n) || n < 0 || n > 9999 || total !== n) return null;
+  const n = d.getRowCount();
+  if (!Number.isSafeInteger(n) || n < 0 || n > 9999 || (s.total && at(s.total) !== n)) return null;
   let count = 0, found;
   for (let i = 0; i < n; ++i) {
-    if (d.getColumn(i, s.ownerColumn) !== s.ownerValue) continue;
+    if (d.getColumn(i, s.ownerColumn) !== owner) continue;
     if (q.kind === "document" && d.getColumn(i, s.idColumn) !== q.key) continue;
     const val = d.getColumn(i, s.stateColumn), date = d.getColumn(i, s.dateColumn);
     if (typeof val !== "string" || !Object.hasOwn(s.mapping, val) || typeof date !== "string") return null;
@@ -118,6 +122,20 @@ function snapshot(s: Omit<Site, "queries">, q: Omit<Query, "owner_text">, now: n
   // The list was loaded by this read, so the observation date is today (UTC).
   return q.kind === "document" ? found ?? null : { count, date: new Date(now).toISOString().slice(0, 10) };
 }
+
+// Serialized: the owner value from the app's session table (the dataset at all but the last element of `path`, its
+// one row, the column named last), or null. Used only as an argument inside the page; never returned to us.
+function sessionValue(path: string[]) {
+  try {
+    const app = (globalThis as unknown as { nexacro: { getApplication(): Record<string, unknown> } }).nexacro.getApplication();
+    const d = path.slice(0, -1).reduce<unknown>((o, k) => o == null ? undefined : (o as Record<string, unknown>)[k], app) as
+      { getRowCount?: () => number; getColumn?: (r: number, c: string) => unknown } | undefined;
+    if (typeof d?.getRowCount !== "function" || typeof d.getColumn !== "function" || d.getRowCount() !== 1) return null;
+    const v = d.getColumn(0, path[path.length - 1]!);
+    return typeof v === "string" && v.length > 0 && v.length <= 200 ? v : null;
+  } catch { return null; }
+}
+const ownerIn = (v: Owner) => typeof v === "string" ? JSON.stringify(v) : `(${sessionValue.toString()})(${JSON.stringify(v.session)})`;
 
 // Serialized into our own tab for the one-time structure probe. Emits only
 // property paths, dataset column ids/declared types and, per column, the type
@@ -245,14 +263,14 @@ function menuTree() {
 // The first time it sees a dataset it also adds one Nexacro "onload" handler that
 // only counts loads (page-side WeakMap), so a load that refills the same object
 // with identical rows is still observed.
-function listSignal(s: { dataset: string[]; total: string[] }, mark: boolean) {
+function listSignal(s: { dataset: string[]; total?: string[] }, mark: boolean) {
   const g = globalThis as unknown as Record<symbol, unknown> & { nexacro: { getApplication(): object } };
   const seen = (g[Symbol.for("dori.mis.seen")] ??= new WeakSet<object>()) as WeakSet<object>;
   const loads = (g[Symbol.for("dori.mis.loads")] ??= new WeakMap<object, number>()) as WeakMap<object, number>;
   try {
     const at = (path: string[]) => path.reduce<unknown>((o, k) => o == null ? undefined : (o as Record<string, unknown>)[k], g.nexacro.getApplication());
     const d = at(s.dataset) as { getRowCount?: () => number; addEventHandler?: (e: string, f: () => void) => unknown } | undefined;
-    const total = at(s.total);
+    const total = s.total ? at(s.total) : null;
     if (!d || typeof d.getRowCount !== "function") return { has: false };
     if (!loads.has(d)) {
       loads.set(d, 0);
@@ -282,6 +300,10 @@ export type Probe = {
   grids: { path: string[]; binds: string }[];
   totals: { path: string[]; rows_of: number[] }[];
   calls: string[][];
+  // probe with a pinned list: its dataset's index and whether its load was seen (rows, or its own load with none);
+  // with a session owner: whether the session table gave one value
+  list?: { index: number; loaded: boolean };
+  session?: boolean;
 };
 const cleanName = (v: unknown) => typeof v === "string" && ident.test(v) && !/\d{5}/.test(v) ? v : null;
 const cleanPath = (p: unknown) => propPath(p) && p.every(k => cleanName(k)) ? [...p] : null;
@@ -290,7 +312,7 @@ const cleanCalls = (calls: unknown) => (Array.isArray(calls) ? calls : fail()).s
 // Rebuilt from scratch outside the page: only identifier-shaped names, small
 // integers and typeof names survive, whatever the page returned.
 export function cleanProbe(raw: unknown): Probe {
-  const r = raw as { datasets?: unknown; grids?: unknown; totals?: unknown; calls?: unknown } | null;
+  const r = raw as { datasets?: unknown; grids?: unknown; totals?: unknown; calls?: unknown; session?: unknown } | null;
   if (!r || typeof r !== "object" || !Array.isArray(r.datasets) || !Array.isArray(r.grids) || !Array.isArray(r.totals)) return fail();
   const name = cleanName, path = cleanPath;
   const int = (v: unknown, max: number) => Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= max ? v as number : null;
@@ -311,6 +333,7 @@ export function cleanProbe(raw: unknown): Probe {
     totals: r.totals.slice(0, 200).flatMap((t: { path: unknown; rows_of: unknown }) => !path(t.path) ? [] : [{ path: path(t.path)!,
       rows_of: (Array.isArray(t.rows_of) ? t.rows_of : fail()).slice(0, 64).map(i => int(i, 63) ?? fail()) }]),
     calls: cleanCalls(r.calls),
+    ...(typeof r.session === "boolean" ? { session: r.session } : {}),
   };
 }
 
@@ -450,19 +473,21 @@ async function call(tab: Tab, path: string[], arg: string | null) {
 }
 
 type Signal = { has: boolean; fresh?: boolean; n?: number; total?: number | null; loads?: number };
-const signal = async (tab: Tab, list: { dataset: string[]; total: string[] }, mark: boolean) =>
+const signal = async (tab: Tab, list: { dataset: string[]; total?: string[] }, mark: boolean) =>
   await evaluate(tab, `(${listSignal.toString()})(${JSON.stringify(list)},${mark})`) as Signal;
 
 // After a navigation or search the list may still show its pre-load state. A
 // "ready" list counts only once a load was observed (rows not matching the
 // total, or no total yet) or the list visibly changed (a new dataset object or a
 // different row count/total) since `before`; an empty list (0 rows, total 0)
-// only after an observed load.
-function afterLoad(tab: Tab, list: { dataset: string[]; total: string[] }, before: Signal) {
+// only after an observed load. A list with no server total counts once its own load was seen, or when a fresh
+// page first shows it with rows (MIS's indexQ forms fill their list from their own search on load).
+function afterLoad(tab: Tab, list: { dataset: string[]; total?: string[] }, before: Signal) {
   let sawLoad = false;
   return async () => {
     const s = await signal(tab, list, false);
     if (!s.has) return false;
+    if (!list.total) return (s.loads ?? 0) > (before.loads ?? 0) || (!before.has && (s.n ?? 0) > 0);
     if (s.total === null || s.n !== s.total) { sawLoad = true; return false; }
     const loaded = sawLoad || (s.loads ?? 0) > (before.loads ?? 0);
     if (s.n === 0) return loaded;
@@ -486,7 +511,7 @@ const stateCheck = (s: { url: string; dataset?: string[]; total?: string[] }) =>
 
 // Loads the page; in a single-page app opens the list form through the app's own
 // navigation and, when configured, its own search, then waits for the list.
-async function openList(tab: Tab, url: string, list: { dataset: string[]; total: string[] } | undefined, menu: Menu | undefined, o: Load) {
+async function openList(tab: Tab, url: string, list: { dataset: string[]; total?: string[] } | undefined, menu: Menu | undefined, o: Load) {
   if (!menu) return list ? load(tab, url, stateCheck({ url, ...list }), o, afterLoad(tab, list, { has: false }))
     : load(tab, url, stateCheck({ url }), o);
   await load(tab, url, stateCheck({ url }), o);
@@ -512,7 +537,9 @@ const httpsUrl = (url: string) => {
 
 function validSite(site: Site) {
   return httpsUrl(site.url) && (site.menu === undefined || validMenu(site.menu))
-    && propPath(site.dataset) && propPath(site.total) && !!site.ownerValue
+    && propPath(site.dataset) && (site.total === undefined || propPath(site.total))
+    && (typeof site.ownerValue === "string" ? site.ownerValue.length > 0
+      : propPath(site.ownerValue?.session) && site.ownerValue.session.length >= 2)
     && [site.ownerColumn, site.idColumn, site.stateColumn, site.dateColumn].every(c => typeof c === "string" && ident.test(c))
     && Object.values(site.mapping ?? {}).every(v => states.includes(v));
 }
@@ -541,9 +568,9 @@ export async function listRead(site: Site, q: Query, sock: string, o: Load): Pro
   const { kind, key, status, from, to } = q;
   begin(o);
   return ownTab(sock, o.end, async tab => {
-    await openList(tab, url, { dataset, total }, site.menu, o);
+    await openList(tab, url, { dataset, ...(total ? { total } : {}) }, site.menu, o);
     due(o);
-    const value = await evaluate(tab, `(${snapshot.toString()})(${JSON.stringify(s)},${JSON.stringify({ kind, key, status, from, to })},${Date.now()})`);
+    const value = await evaluate(tab, `(${snapshot.toString()})(${JSON.stringify(s)},${JSON.stringify({ kind, key, status, from, to })},${Date.now()},${ownerIn(ownerValue)})`);
     return project(value, q.kind);
   });
 }
@@ -562,16 +589,29 @@ export async function menuTreeRead(url: string, sock: string, o: Load): Promise<
   });
 }
 
-export async function probeRead(url: string, sock: string, o: Load, menu?: Menu, owner?: string): Promise<Probe> {
-  if (!httpsUrl(url) || (menu && !validMenu(menu))) return fail();
+// A pinned list: its full dotted path, or a last path segment that one dataset ends with.
+export type Pin = { list?: string; session?: string[] };
+const pinned = (path: string[], list: string) => list.includes(".") ? path.join(".") === list : path.at(-1) === list;
+
+export async function probeRead(url: string, sock: string, o: Load, menu?: Menu, owner?: string, pin: Pin = {}): Promise<Probe> {
+  if (!httpsUrl(url) || (menu && !validMenu(menu)) || (pin.session && !(propPath(pin.session) && pin.session.length >= 2))) return fail();
   begin(o);
+  const own = pin.session ? ownerIn({ session: pin.session }) : JSON.stringify(owner || null);
+  const scan = `((v)=>Object.assign((${structure.toString()})(v),${pin.session ? "{session:v!==null}" : "{}"}))(${own})`;
   return ownTab(sock, o.end, async tab => {
     await openList(tab, url, undefined, menu, o);
     if (menu?.search) await searchWhenReady(tab, menu.search, o);
-    // Forms load after the application: keep looking until a list has rows.
+    // Forms load after the application. Unpinned: keep looking until a list has rows. Pinned: until that one list
+    // has rows or its own load was seen (a code table filling first does not count).
     for (const end = o.end - SCAN_RESERVE_MS; ;) {
-      const p = cleanProbe(await evaluate(tab, `(${structure.toString()})(${JSON.stringify(owner || null)})`));
-      if (p.datasets.some(d => d.rows > 0) || Date.now() > end) return p;
+      const p = cleanProbe(await evaluate(tab, scan));
+      if (!pin.list) { if (p.datasets.some(d => d.rows > 0) || Date.now() > end) return p; }
+      else {
+        const hits = p.datasets.flatMap((d, i) => pinned(d.path, pin.list!) ? [i] : []);
+        const s = hits.length === 1 ? await signal(tab, { dataset: p.datasets[hits[0]!]!.path }, false) : { has: false };
+        const loaded = s.has && ((s.n ?? 0) > 0 || (s.loads ?? 0) > 0);
+        if (loaded || Date.now() > end) return hits.length === 1 ? { ...p, list: { index: hits[0]!, loaded } } : p;
+      }
       await o.sleep(250);
     }
   });
@@ -714,6 +754,14 @@ if (import.meta.main) {
     // `--probe` and `--menu-tree` are reachable only by root/vault directly: the
     // vault-request allowlist admits only a 32-hex reference in the first position.
     const probe = first === "--probe", tree = first === "--menu-tree";
+    // probe flags, last: --list <dataset path or last segment> and --owner-session <session dataset path.column>
+    const pin: Pin = {};
+    for (let f = extra.at(-2); probe && (f === "--list" || f === "--owner-session"); f = extra.at(-2)) {
+      const v = extra.splice(-2)[1]!;
+      if (f === "--list" && !pin.list && /^[A-Za-z_]\w{0,63}(\.[A-Za-z_]\w{0,63}){0,23}$/.test(v)) pin.list = v;
+      else if (f === "--owner-session" && !pin.session) pin.session = v.split(".");
+      else fail();
+    }
     if (process.geteuid?.() !== 994 || !first || !second || extra.length !== (probe && [2, 3].includes(extra.length) ? extra.length : 0)) fail();
     if (!probe && !tree && (!/^[a-f0-9]{32}$/.test(first!) || !/^[1-9]\d{16,19}\/[1-9]\d{16,19}$/.test(second!))) fail();
     let read: () => Promise<unknown>;
@@ -723,7 +771,7 @@ if (import.meta.main) {
       const owner = (await Bun.stdin.text()).trim();
       if (owner.length > 200) fail();
       read = () => probeRead(second!, socketPath, budget, extra.length
-        ? { call: extra[0]!.split("."), arg: extra[1]!, ...(extra[2] ? { search: extra[2].split(".") } : {}) } : undefined, owner);
+        ? { call: extra[0]!.split("."), arg: extra[1]!, ...(extra[2] ? { search: extra[2].split(".") } : {}) } : undefined, owner, pin);
     }
     else {
       const profile = readFileSync("/etc/dori-vault/mis-status.json");

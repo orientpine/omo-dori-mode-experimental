@@ -550,30 +550,24 @@ class MisStatus(unittest.TestCase):
         self.assertIsNone(fill(PROBE, {**d, "mapping": {"odd": "approved"}}, {}))
         self.assertIsNone(fill(PROBE, {**d, "guild": ""}, {}))
 
-    def test_one_y_writes_the_prefilled_policy_and_n_falls_back_to_field_prompts(self):
-        d = {"guild": "2" * 19, "menu": {"form": "work::ext_list.xfdl"}, "mapping": {"done": "completed"},
+    def test_the_defaults_write_the_policy_with_no_question_and_an_unsettled_field_writes_nothing(self):
+        d = {"guild": "2" * 19, "menu": {"form": "work::ext_list.xfdl"}, "mapping": {"done": "completed"}, "ownerValue": "self-value",
              "columns": {"ownerColumn": ["OWNER"], "idColumn": ["DOC"], "stateColumn": ["STAT"], "dateColumn": ["DAY"]}}
+        held = {**PROBE, "datasets": [{**PROBE["datasets"][0], "owner": ["OWNER"]}]}
         with tempfile.TemporaryDirectory() as temp:
             target = Path(temp) / "mis-status.json"
-            shown, asked, probed = [], [], []
+            shown, probed = [], []
 
-            def run(answers, defaults=d, tree=TREE):
-                replies = iter(answers)
+            def run(defaults=d, tree=TREE):
+                return INSTALL["prefilled"](tree, lambda m: probed.append(m) or held, defaults, "https://example.invalid/list",
+                                            target, shown.append, os.getgid())
 
-                def ask(q):
-                    asked.append(q)
-                    return next(replies)
-                return INSTALL["prefilled"](tree, lambda m: probed.append(m) or PROBE, defaults, "https://example.invalid/list",
-                                            target, ask, lambda _: "self-value", shown.append, os.getgid())
-
-            self.assertFalse(run(["n"]))
+            for bad in ({**d, "guild": ""}, {**d, "menu": {"form": "nope.xfdl"}}, {**d, "ownerValue": ""}):
+                with self.assertRaisesRegex(RuntimeError, "nothing written$"):
+                    run(bad)
             self.assertFalse(target.exists())
-            self.assertFalse(run([], defaults={**d, "guild": ""}))
-            self.assertFalse(run([], defaults={**d, "menu": {"form": "nope.xfdl"}}))
             self.assertEqual(len(probed), 2)
-            asked.clear()
-            self.assertTrue(run([""]))
-            self.assertEqual(asked, ["\uc774\ub300\ub85c? [Y/n] "])
+            run()
             self.assertEqual(probed[-1], {"call": ["mainframe", "frame", "set_formurl"], "arg": "work::ext_list.xfdl", "label": "ext list"})
             self.assertEqual(target.stat().st_mode & 0o777, 0o640)
             self.assertEqual(json.loads(target.read_text()), {
@@ -582,7 +576,7 @@ class MisStatus(unittest.TestCase):
                 "dateColumn": "DAY", "ownerValue": "self-value", "mapping": {"done": "completed"},
                 "menu": {"call": ["mainframe", "frame", "set_formurl"], "arg": "work::ext_list.xfdl"}, "queries": {}})
             self.assertFalse(any("self-value" in line for line in shown))
-            self.assertTrue(run(["Y"], tree={"menus": [], "calls": []}))
+            run(tree={"menus": [], "calls": []})
             self.assertNotIn("menu", json.loads(target.read_text()))
 
     def test_indexq_opens_the_program_the_defaults_name_by_its_target_with_no_menu(self):
@@ -597,7 +591,9 @@ class MisStatus(unittest.TestCase):
                          base + "?target=mis.act::act_2011M.xfdl")
         self.assertEqual(target(base, tree, {"menu": {"label": "구매"}}, None, lambda _: None), base + "?target=mis.pur::pur_1010M.xfdl")
         replies = iter(["", "1", "y"])
-        self.assertEqual(target(base, tree, {}, lambda _: next(replies), lambda _: None), base + "?target=mis.pur::pur_1010M.xfdl")
+        self.assertEqual(target(base, tree, None, lambda _: next(replies), lambda _: None), base + "?target=mis.pur::pur_1010M.xfdl")
+        with self.assertRaisesRegex(RuntimeError, "^the defaults name no one indexQ program; nothing written$"):
+            target(base, tree, {"menu": {"label": "none such"}}, None, lambda _: None)
         with self.assertRaisesRegex(RuntimeError, "program not confirmed"):
             replies = iter(["", "0", "n"])
             target(base, tree, None, lambda _: next(replies), lambda _: None)
@@ -621,7 +617,7 @@ class MisStatus(unittest.TestCase):
 
     def test_a_staged_search_is_run_only_when_the_opened_form_offers_it(self):
         d = {"guild": "2" * 19, "menu": {"form": "work::ext_list.xfdl", "search": "mainframe.form.fn_search"},
-             "mapping": {"done": "completed"},
+             "mapping": {"done": "completed"}, "ownerValue": "self-value",
              "columns": {"ownerColumn": ["OWNER"], "idColumn": ["DOC"], "stateColumn": ["STAT"], "dateColumn": ["DAY"]}}
         empty = {**PROBE, "datasets": [{**PROBE["datasets"][0], "rows": 0}]}
         with tempfile.TemporaryDirectory() as temp:
@@ -631,45 +627,105 @@ class MisStatus(unittest.TestCase):
             def run(defaults, opened=empty):
                 def probe(menu):
                     probed.append(menu)
-                    return PROBE if menu and "search" in menu else opened
-                return INSTALL["prefilled"](TREE, probe, defaults, "https://example.invalid/list", target,
-                                            lambda _: "", lambda _: "self-value", lambda _: None, os.getgid())
+                    return {**PROBE, "datasets": [{**PROBE["datasets"][0], "owner": ["OWNER"]}]} if menu and "search" in menu else opened
+                return INSTALL["prefilled"](TREE, probe, defaults, "https://example.invalid/list", target, lambda _: None, os.getgid())
 
-            self.assertTrue(run(d))
+            run(d)
             self.assertEqual(probed[-1]["search"], ["mainframe", "form", "fn_search"])
             self.assertEqual(json.loads(target.read_text())["menu"]["search"], ["mainframe", "form", "fn_search"])
             probed.clear()
-            self.assertFalse(run(d, opened={**empty, "calls": []}))
+            with self.assertRaisesRegex(RuntimeError, "nothing written$"):
+                run(d, opened={**empty, "calls": []})
             self.assertEqual(len(probed), 1)
-            self.assertFalse(run({**d, "menu": {"form": "work::ext_list.xfdl"}}))
+            with self.assertRaisesRegex(RuntimeError, "nothing written$"):
+                run({**d, "menu": {"form": "work::ext_list.xfdl"}})
 
-    def test_staged_owner_value_is_used_only_when_the_probe_found_it(self):
+    def test_staged_owner_value_is_used_only_when_the_probe_found_it_and_is_never_typed(self):
         d = {"guild": "2" * 19, "ownerValue": "Fiction Owner", "mapping": {"done": "completed"},
              "columns": {"ownerColumn": ["OWNER"], "idColumn": ["DOC"], "stateColumn": ["STAT"], "dateColumn": ["DAY"]}}
         held = {**PROBE, "datasets": [{**PROBE["datasets"][0], "owner": ["OWNER"]}]}
         with tempfile.TemporaryDirectory() as temp:
             target = Path(temp) / "mis-status.json"
-            shown, secrets = [], []
+            shown = []
 
             def run(probe):
-                def secret(q):
-                    secrets.append(q)
-                    return "typed-value"
                 return INSTALL["prefilled"]({"menus": [], "calls": []}, lambda m: probe, d, "https://example.invalid/list",
-                                            target, lambda _: "", secret, shown.append, os.getgid())
+                                            target, shown.append, os.getgid())
 
-            self.assertTrue(run(held))
-            self.assertEqual(secrets, [])
+            run(held)
             self.assertEqual(json.loads(target.read_text())["ownerValue"], "Fiction Owner")
-            self.assertTrue(run(PROBE))
-            self.assertEqual(len(secrets), 1)
-            self.assertEqual(json.loads(target.read_text())["ownerValue"], "typed-value")
-            self.assertIn("the staged owner value was not found in this list", shown)
-            self.assertFalse(any("Fiction Owner" in line or "typed-value" in line for line in shown))
+            target.unlink()
+            with self.assertRaisesRegex(RuntimeError, "^the staged owner value is not in the owner column; nothing written$"):
+                run(PROBE)
+            self.assertFalse(target.exists())
+            self.assertFalse(any("Fiction Owner" in line for line in shown))
             d["ownerValue"] = "  Fiction Owner "
             self.assertEqual(INSTALL["staged_owner"](d), "Fiction Owner")
-            self.assertTrue(run(held))
+            run(held)
             self.assertEqual(json.loads(target.read_text())["ownerValue"], "Fiction Owner")
+
+    def test_c3b_pinned_list_writes_its_policy_with_stdin_closed_and_any_mismatch_writes_nothing(self):
+        base = "https://mis.example.invalid/nxui/kimmis/indexQ.jsp"
+        url = base + "?target=mis.hrm::hrm_7071_008M.xfdl"
+        tree = {"menus": [{"path": ["_p_all", "gds_pgm"], "rows": [
+            {"id": "hrm_7071_008M", "label": "x", "form": "mis.hrm::hrm_7071_008M.xfdl"},
+            {"id": "act_2011M", "label": "y", "form": "mis.act::act_2011M.xfdl"}]}], "calls": []}
+        lst = ["_p_all", "mainframe", "_p_all", "ChildFrame", "_p_form", "_p_all", "ds_datagrid1"]
+        cols = ["RQST_NO", "RQST_DT", "RQST_EMP_NO", "EMP_NM", "APV_STAT_FG", "SRV_APV_STAT_FG", "GW_DOC_ID"]
+        codes = {"000-010-010": "draft", "000-010-030": "in_progress", "000-010-060": "in_progress", "000-010-070": "in_progress",
+                 "000-010-040": "completed", "000-010-050": "returned", "000-010-051": "returned", "000-010-080": "returned",
+                 "000-010-090": "returned", "000-010-100": "withdrawn", "000-010-110": "withdrawn"}
+        defaults = {"guild": "2" * 19, "menu": {"form": "mis.hrm::hrm_7071_008M.xfdl"}, "list": {"dataset": "ds_datagrid1"},
+                    "columns": {"ownerColumn": ["RQST_EMP_NO"], "idColumn": ["RQST_NO"], "stateColumn": ["APV_STAT_FG"],
+                                "dateColumn": ["RQST_DT"]},
+                    "ownerValue": {"session": "_p_all.gds_userInfo.SESS_EMP_NO"}, "mapping": codes}
+
+        def live(rows, **over):
+            return {"datasets": [
+                {"path": ["_p_all", "gds_userInfo"], "rows": 1, "columns": [{"id": "SESS_EMP_NO"}], "owner": ["SESS_EMP_NO"]},
+                {"path": lst[:-1] + ["ds_code"], "rows": 5, "columns": [{"id": "CD"}], "owner": []},
+                {"path": lst, "rows": rows, "columns": [{"id": c} for c in cols], "owner": ["RQST_EMP_NO"] if rows else []}],
+                "grids": [{"path": ["datagrid1"], "binds": "ds_datagrid1"}],
+                "totals": [{"path": lst[:-1] + ["datagrid1", "_rowcount"], "rows_of": [2]}] if rows else [],
+                "calls": [], "list": {"index": 2, "loaded": True}, "session": True, **over}
+
+        with tempfile.TemporaryDirectory() as temp:
+            policy = Path(temp) / "mis-status.json"
+            seen = []
+
+            def run(probe, d=defaults):
+                def vault_json(args, stage, name, stdin=b""):
+                    seen.append((args, stdin))
+                    return tree if args[0] == "--menu-tree" else probe
+                prompted = AssertionError("the MIS step asked a question")
+                with patch.dict(INSTALL["probe_and_policy"].__globals__, wait_ready=lambda _: True, vault_json=vault_json,
+                                VAULT_UID=os.getuid(), POLICY=str(policy)), \
+                        patch("builtins.input", side_effect=prompted), patch("getpass.getpass", side_effect=prompted), \
+                        patch("sys.stdin", open(os.devnull)):
+                    INSTALL["probe_and_policy"](base, Path(temp), d)
+
+            for rows in (12, 0):
+                seen.clear()
+                run(live(rows))
+                self.assertEqual(seen[-1], (["--probe", url, "--list", "ds_datagrid1", "--owner-session", "_p_all.gds_userInfo.SESS_EMP_NO"], b""))
+                self.assertEqual(json.loads(policy.read_text()), {
+                    "guild": "2" * 19, "url": url, "dataset": lst, "ownerColumn": "RQST_EMP_NO", "idColumn": "RQST_NO",
+                    "stateColumn": "APV_STAT_FG", "dateColumn": "RQST_DT",
+                    "ownerValue": {"session": ["_p_all", "gds_userInfo", "SESS_EMP_NO"]}, "mapping": codes, "queries": {}})
+                policy.unlink()
+            for probe, d, why in [
+                    (live(12, list={"index": 2, "loaded": False}), defaults, "the pinned list ds_datagrid1 did not load"),
+                    ({k: v for k, v in live(12).items() if k != "list"}, defaults, "the pinned list ds_datagrid1 is not one dataset"),
+                    (live(12, session=False), defaults, "the session table gave no owner value"),
+                    (live(12), {**defaults, "columns": {**defaults["columns"], "stateColumn": ["APV_STAT_FG_NM"]}}, "the list has no stateColumn"),
+                    (live(12, datasets=[*live(12)["datasets"][:2], {**live(12)["datasets"][2], "owner": []}]), defaults,
+                     "no row holds the session's owner value in RQST_EMP_NO"),
+                    (live(12), {**defaults, "mapping": {**codes, "000-010-999": "approved"}}, "every mapping state must be one of"),
+                    (live(12), {**defaults, "list": {"dataset": "ds_datagrid1", "total": "x.cnt"}}, "the pinned total x.cnt is not this list's"),
+                    (live(12), {**defaults, "ownerValue": {"session": "SESS_EMP_NO"}}, "ownerValue.session must be")]:
+                with self.subTest(why=why), self.assertRaisesRegex(RuntimeError, "^" + why + ".*; nothing written$"):
+                    run(probe, d)
+                self.assertFalse(policy.exists())
 
     def test_defaults_file_is_a_root_only_json_object_named_safely(self):
         with tempfile.TemporaryDirectory() as temp:

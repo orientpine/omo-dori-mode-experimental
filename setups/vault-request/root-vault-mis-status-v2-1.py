@@ -42,7 +42,7 @@ BASE_CHECKER = "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a
 FILES = ("vault-edge.ts", "mis-status.ts", "mis-owner-read", "keep.ts")
 PINS = {
     "vault-edge.ts": "23582206cc3c1aad258b4e6c733670b39fb98d7463b5abcaa39b2eff31c3e5c9",
-    "mis-status.ts": "26ac1df0be158cc3add9758471d41d6047025b7a420e9603b0b8a95044f03a56",
+    "mis-status.ts": "1baaf04c3f5cabc6106e9f2c22f0a6fc7f898c8f76729687b694efe4a0a23f04",
     "mis-owner-read": "ccad72b54988270d026bc58c30511248238fee2b2c4a0bc01f4669364549d6e6",
     "keep.ts": "7f0858d2f5b1ea00d669123fd6fea2e4679732a7d9dc9fbe7016310f5177b411",
     "mis-request.json": "0e8357702e54980d57b0cc03967ff06ae38dc523a8c4d10672356a6913d2d655",
@@ -373,10 +373,14 @@ FORM = re.compile(r"[\w.]+::[\w.]+\.xfdl")
 def indexq_target(url, tree, defaults, ask, say):
     """MIS through indexQ.jsp (2026-12-10: index.jsp answers a portal-launched session with an alert and leaves MIS):
     its app opens a form only from its own target parameter, and its program table lists them. The program the
-    defaults name, else the owner's confirmed pick, gives the list URL; the read then needs no menu call."""
+    defaults name (never a question then), else the owner's confirmed pick, gives the list URL; the read then needs no
+    menu call."""
     rows = [r for m in tree["menus"] for r in m["rows"] if FORM.fullmatch(r["form"])]
-    row = pick_row(rows, defaults) if defaults is not None else None
-    if row is None:
+    if defaults is not None:
+        row = pick_row(rows, defaults)
+        if row is None:
+            unsettled("the defaults name no one indexQ program")
+    else:
         row = choose_row(rows, ask, say)
         need(row is not None, "indexQ.jsp opens a list only by its program: pick one")
         if ask(f"use program {row['label']} ({row['form']})? [y/N] ").strip() != "y":
@@ -441,47 +445,123 @@ def staged_search(defaults, menu, opened):
     return want if menu and isinstance(want, list) and want in (opened.get("calls") or []) else None
 
 
-def prefilled(tree, probe, defaults, url, target, ask, secret, say, group):
-    """One Y for everything the probes and defaults settle. The staged owner value is used
-    only if the probe found it in the chosen owner column; otherwise that value is the only
-    typed answer (hidden). False means: ask field by field."""
+SESSION = re.compile(r"[A-Za-z_]\w{0,63}(\.[A-Za-z_]\w{0,63}){1,23}")
+DOTTED = re.compile(r"[A-Za-z_]\w{0,63}(\.[A-Za-z_]\w{0,63}){0,23}")
+
+
+def unsettled(reason):
+    raise RuntimeError(f"{reason}; nothing written")
+
+
+def owner_session(defaults):
+    """The defaults' ownerValue {"session": "<session dataset path>.<column>"} as a path, else None. The keeper resolves
+    it in the page at read time (the session table's one row), so no owner value is typed, staged or written."""
+    v = defaults.get("ownerValue")
+    if not isinstance(v, dict):
+        return None
+    if not (list(v) == ["session"] and isinstance(v["session"], str) and SESSION.fullmatch(v["session"])):
+        unsettled("ownerValue.session must be a dotted session dataset path and its column")
+    return v["session"].split(".")
+
+
+def pinned_list(defaults):
+    """The defaults' list {"dataset": <dotted path or last segment>, "total": <optional dotted path>}, else None."""
+    pin = defaults.get("list")
+    if pin is None:
+        return None
+    if not (isinstance(pin, dict) and set(pin) <= {"dataset", "total"} and isinstance(pin.get("dataset"), str)
+            and DOTTED.fullmatch(pin["dataset"]) and (pin.get("total") is None or isinstance(pin["total"], str) and DOTTED.fullmatch(pin["total"]))):
+        unsettled("list must name its dataset (and optionally its total) by dotted path")
+    return pin
+
+
+def pinned_policy(probe, defaults, old):
+    """The list the defaults pin, as the probe found it once it loaded (rows, or its own load with none): each role
+    column, the owner and the code mapping from the defaults, the total only if pinned. Any mismatch is its reason."""
+    pin, session = pinned_list(defaults), owner_session(defaults)
+    found = probe.get("list")
+    if not found:
+        unsettled(f"the pinned list {pin['dataset']} is not one dataset of the page")
+    if not found.get("loaded"):
+        unsettled(f"the pinned list {pin['dataset']} did not load before the probe's end")
+    i = found["index"]
+    d = probe["datasets"][i]
+    ids = [c["id"] for c in d["columns"] if c.get("id")]
+    names = defaults.get("columns") or {}
+    pick = {}
+    for k in ROLES:
+        pick[k] = next((c for c in names.get(k, []) if c in ids), None)
+        if not pick[k]:
+            unsettled(f"the list has no {k} of {names.get(k, [])}")
+    if len(set(pick.values())) != len(ROLES):
+        unsettled("the four role columns must differ")
+    held = d.get("owner") or []
+    if session:
+        if probe.get("session") is not True:
+            unsettled("the session table gave no owner value")
+        if d["rows"] > 0 and pick["ownerColumn"] not in held:
+            unsettled(f"no row holds the session's owner value in {pick['ownerColumn']}")
+        owner = {"session": session}
+    else:
+        owner = staged_owner(defaults)
+        if not owner:
+            unsettled("no owner value: pin ownerValue.session or stage one")
+        if d["rows"] > 0 and pick["ownerColumn"] not in held:
+            unsettled("the staged owner value is not in the owner column")
+    total = pin["total"].split(".") if pin.get("total") else None
+    if total and not any(t["path"] == total and i in t["rows_of"] for t in probe["totals"]):
+        unsettled(f"the pinned total {pin['total']} is not this list's")
+    mapping = defaults.get("mapping")
+    if not (isinstance(mapping, dict) and mapping
+            and all(isinstance(k, str) and 0 < len(k) <= 200 and v in STATES for k, v in mapping.items())):
+        unsettled(f"every mapping state must be one of {', '.join(STATES)}")
+    guild = old.get("guild") or defaults.get("guild") or ""
+    if not re.fullmatch(r"[1-9]\d{16,19}", guild):
+        unsettled("the guild id must be 17 to 20 digits")
+    return {"dataset": d["path"], **({"total": total} if total else {}), **pick, "ownerValue": owner, "mapping": mapping, "guild": guild}
+
+
+def prefilled(tree, probe, defaults, url, target, say, group):
+    """Everything from the probes and the staged defaults, with no question (the owner line asks nothing, owner
+    1580590281705783371): a pinned list (pinned_policy), else the one list the probe settles (prefill_policy) with
+    the staged owner value it found. Whatever they do not settle stops with its reason and nothing written."""
     old = json.loads(target.read_bytes()) if target.exists() else {}
     has_menu = any(m["rows"] for m in tree["menus"])
     menu = prefill_menu(tree, defaults) if has_menu else None
-    fill = None
-    if menu or not has_menu:
+    if has_menu and not menu:
+        unsettled("the defaults name no one menu row and one call that opens it")
+    opened = probe(menu)
+    search = staged_search(defaults, menu, opened)
+    if search:
+        menu = {**menu, "search": search}
         opened = probe(menu)
-        search = staged_search(defaults, menu, opened)
-        if search:
-            menu = {**menu, "search": search}
-            opened = probe(menu)
+    if pinned_list(defaults):
+        fill = pinned_policy(opened, defaults, old)
+    else:
         fill = prefill_policy(opened, defaults, old)
-    if not fill:
-        say("the defaults did not settle every field; asking field by field")
-        return False
+        if not fill:
+            unsettled("the defaults did not settle the list, its columns, its one server total, the states or the guild")
+        owner = staged_owner(defaults)
+        if not owner:
+            unsettled("no owner value: stage ownerValue, or pin list and ownerValue.session")
+        if not fill.pop("ownerMatched"):
+            unsettled("the staged owner value is not in the owner column")
+        fill["ownerValue"] = owner
     say("prefilled from the probes and the staged defaults (no list value is shown):")
     say(f"  menu     {menu['label']} -> {'.'.join(menu['call'])}({menu['arg']}), search "
         f"{'.'.join(menu['search']) if 'search' in menu else 'none'}" if menu else "  menu     none (the list loads with the page)")
-    say(f"  list     {'.'.join(fill['dataset'])}, total {'.'.join(fill['total'])}")
+    say(f"  list     {'.'.join(fill['dataset'])}, total "
+        + ('.'.join(fill['total']) if 'total' in fill else "none (the list's own load counts)"))
     say("  columns  " + ", ".join(f"{k}={fill[k]}" for k in ROLES))
-    staged = staged_owner(defaults) if fill["ownerMatched"] else ""
-    say("  owner    staged value (hidden), found in the owner column" if staged
-        else "  owner    value to type after Y (hidden)")
+    say(f"  owner    session {'.'.join(fill['ownerValue']['session'])} (resolved at read time)" if isinstance(fill["ownerValue"], dict)
+        else "  owner    staged value (hidden), found in the owner column")
     say("  states   " + ", ".join(f"{k}->{v}" for k, v in fill["mapping"].items()))
     say(f"  guild    {fill['guild']}")
-    if ask("이대로? [Y/n] ").strip().lower() not in ("", "y"):
-        say("not accepted; asking field by field")
-        return False
-    if not staged and staged_owner(defaults):
-        say("the staged owner value was not found in this list")
-    owner_value = staged or secret("your value in the owner column (not echoed): ")
-    need(owner_value and len(owner_value) <= 200, "owner value must be 1 to 200 characters")
-    policy = {"guild": fill["guild"], "url": url, "dataset": fill["dataset"], "total": fill["total"],
-              **{k: fill[k] for k in ROLES}, "ownerValue": owner_value, "mapping": fill["mapping"],
+    policy = {"guild": fill["guild"], "url": url, "dataset": fill["dataset"], **({"total": fill["total"]} if "total" in fill else {}),
+              **{k: fill[k] for k in ROLES}, "ownerValue": fill["ownerValue"], "mapping": fill["mapping"],
               **({"menu": {k: menu[k] for k in ("call", "arg", "search") if k in menu}} if menu else {}),
               "queries": old.get("queries", {})}
     save_policy(target, policy, say, group)
-    return True
 
 
 def save_policy(target, policy, say, group):
@@ -684,12 +764,16 @@ def probe_and_policy(url, stage, defaults=None):
         url, tree = indexq_target(url, tree, defaults, input, print), {"menus": [], "calls": []}
         print(f"list URL {url} (no menu call)", flush=True)
     group = pwd.getpwuid(VAULT_UID).pw_gid
+    pin, session = (pinned_list(defaults), owner_session(defaults)) if defaults is not None else (None, None)
+    flags = [*(["--list", pin["dataset"]] if pin else []), *(["--owner-session", ".".join(session)] if session else [])]
     def probe(menu):
         args = [".".join(menu["call"]), menu["arg"], *([".".join(menu["search"])] if "search" in menu else [])] if menu else []
-        return vault_json(["--probe", url, *args], stage, "mis-probe-search.json" if menu and "search" in menu else "mis-probe.json",
+        return vault_json(["--probe", url, *args, *flags], stage, "mis-probe-search.json" if menu and "search" in menu else "mis-probe.json",
                           staged_owner(defaults or {}).encode())
 
-    if defaults is not None and prefilled(tree, probe, defaults, url, Path("/") / POLICY, input, getpass.getpass, print, group):
+    # With defaults the step asks nothing; the field-by-field questions remain only for a run without --defaults.
+    if defaults is not None:
+        prefilled(tree, probe, defaults, url, Path("/") / POLICY, print, group)
         return
     menu = choose_menu(tree, input, print)
     opened = vault_json(["--probe", url, *([".".join(menu["call"]), menu["arg"]] if menu else [])], stage, "mis-probe.json")

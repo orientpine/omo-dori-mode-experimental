@@ -108,9 +108,13 @@ error text or browser session. Failures print `{"error": "keeper_busy" |
 `/etc/dori-vault/mis-status.json`, root:dori-vault 0640. It contains no password or
 key. Keys: `guild` (owner guild ID), `url` (exact HTTPS list URL as the address bar
 shows it after loading), `dataset` and `total` (arrays of property names from the
-Nexacro application to the list dataset and to its server-reported total),
-`ownerColumn`, `ownerValue`, `idColumn`, `stateColumn`, `dateColumn`, `mapping`
-(site state label to draft/pending/in_progress/completed/returned/withdrawn),
+Nexacro application to the list dataset and to its server-reported total; `total` is
+optional: without it the list counts once its own load was seen, or when a fresh page
+first shows it with rows), `ownerColumn`, `ownerValue` (the owner's value, or
+`{"session": [...session dataset path, column]}`: the one row of the app's session table,
+resolved in the page at read time and never returned), `idColumn`, `stateColumn`,
+`dateColumn`, `mapping` (site state label or code to
+draft/pending/in_progress/completed/returned/withdrawn),
 `menu` (optional, see above: `{"call": [...property path], "arg": "menu id or form
 path", "search": [...property path]}`), `queries` (map keyed by random references). For `kind:"document"`, set `key` to the
 exact request ID and `owner_text` to the expected owner instruction. For
@@ -125,7 +129,7 @@ identifiers or real fixtures in the fork.
 
 ### Structure probe (root/vault only)
 
-`mis-status.ts --menu-tree <url>` and `mis-status.ts --probe <url> [<call> <arg> [<search>]]` run
+`mis-status.ts --menu-tree <url>` and `mis-status.ts --probe <url> [<call> <arg> [<search>]] [--list <dataset>] [--owner-session <path>]` run
 only as the vault UID (the request allowlist admits only a 32-hex reference first, so
 a lane cannot reach them). Under the same lock each opens its own tab and loads the
 URL with the same sign-in refusal.
@@ -225,11 +229,14 @@ e.g. `... stopped at preflight: vault state dir must be owned by dori-vault with
 0750 with group dori-vault or oriclaw`. An unexpected OSError or JSON parse error shows its type and at
 most the first 80 characters of its message; any other shows its type only.
 
-### One Y with a defaults file
+### No question with a defaults file
 
 `--install --url U --defaults <name>.json` (and the same on `--probe`) reads a root-only
 JSON object staged next to the installer and pinned by the owner line. It keeps site data
-out of the release. Keys:
+out of the release. With it the MIS step asks nothing (owner 1580590281705783371: the
+screen is checked live before the line, and whatever is missing is pinned): every field
+comes from the defaults and the probes, and anything they do not settle stops the step
+with `<reason>; nothing written`. Keys:
 - `menu`: `{form, label, search?}`. `search` is a dot path, used only if the opened form
   offers that call (then the list is probed again after it).
 - `columns`: per role (`ownerColumn`, `idColumn`, `stateColumn`, `dateColumn`) a list of
@@ -238,10 +245,20 @@ out of the release. Keys:
 - `guild`.
 - `ownerValue` (optional): the owner's value in the owner column. The installer passes it
   to the list probe on stdin (never argv). The probe answers only which column ids hold it
-  in some row, never the value or a row.
+  in some row, never the value or a row. Or `{"session": "<session dataset path>.<column>"}`
+  (e.g. `_p_all.gds_userInfo.SESS_EMP_NO`): nothing is staged or typed; the probe
+  (`--owner-session`) and every read resolve it from the session table's one row inside
+  the page.
+- `list` (optional): `{"dataset": "<dotted path, or a last segment such as ds_datagrid1>",
+  "total": "<optional dotted path>"}`. The probe (`--list`) waits for that one dataset to
+  load (rows, or its own load with none; a code table filling first does not count) and
+  the installer takes it as the list: each role is the first of its candidates the list
+  has, the owner column must hold the owner value in some row (unless the list is empty),
+  the total is written only if pinned and must be one the probe matched to this list, and
+  every `mapping` state must be a listed state. An empty list is written too.
 
-After the menu-tree probe and the list probe, the installer settles each of these, or
-gives up when any is missing or ambiguous:
+Without `list`, after the menu-tree probe and the list probe, the installer settles each
+of these, or stops when any is missing or ambiguous:
 - the one menu row (form path first, else label) and the one call that opens it,
 - the one dataset that has rows and in which every role finds its own candidate id (four
   distinct columns). A list still empty after opening is never settled, since it may fill
@@ -250,11 +267,11 @@ gives up when any is missing or ambiguous:
 - that dataset's one server total,
 - the mapping and the guild (an existing policy's guild wins).
 
-It prints that summary (no list value) and asks once `이대로? [Y/n]`. Enter or `y` writes
-the policy. The owner column is the candidate the probe found holding `ownerValue` (or the
-one column that holds it). When the value was found there, nothing else is typed. When it
-was not, or none is staged, the owner value is the one typed answer (hidden). `n`, or anything unsettled, falls back to the field-by-field prompts
-below, unchanged.
+- a staged `ownerValue` that the probe found in the owner column (the candidate holding
+  it, or the one column that holds it).
+
+It prints that summary (no list value) and writes the policy. The field-by-field prompts
+below remain only for a run without `--defaults`.
 
 Re-run the probe and policy writer alone (pins of the installed files are checked):
 `/usr/bin/python3 -I ./root-vault-mis-status-v2-1.py --probe --url "https://mis.kimm.re.kr/nxui/kimmis/indexQ.jsp"`
