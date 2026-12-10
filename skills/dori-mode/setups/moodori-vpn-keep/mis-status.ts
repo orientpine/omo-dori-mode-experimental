@@ -587,7 +587,7 @@ export async function probeRead(url: string, sock: string, o: Load, menu?: Menu,
 const MIS_HOST = "mis.kimm.re.kr";
 const PORTAL_STATE = `(()=>document.readyState!=='complete'?'wait':document.querySelector('input[type=password]')?'auth':/님 환영합니다/.test(document.body?document.body.innerText:'')?'ready':'wait')()`;
 // the link scrolled into view; its centre only when it has a size and lies inside the viewport
-const MIS_LINK = `(()=>{const e=[...document.querySelectorAll('a,span,li,div')].filter(e=>e.offsetParent&&(e.innerText||'').trim()==='통합지급신청서');const x=e[e.length-1];if(!x)return null;x.scrollIntoView({block:'center',inline:'center'});const b=x.getBoundingClientRect(),cx=b.x+b.width/2,cy=b.y+b.height/2;return b.width>0&&b.height>0&&cx>=0&&cy>=0&&cx<=innerWidth&&cy<=innerHeight?{x:cx,y:cy}:null})()`;
+const MIS_LINK = `(()=>{const e=[...document.querySelectorAll('a,span,li,div')].filter(e=>e.offsetParent&&(e.innerText||'').trim()==='통합지급신청서');const x=e[e.length-1];if(!x)return null;x.scrollIntoView({block:'center',inline:'center',behavior:'instant'});const b=x.getBoundingClientRect(),cx=b.x+b.width/2,cy=b.y+b.height/2;return b.width>0&&b.height>0&&cx>=0&&cy>=0&&cx<=innerWidth&&cy<=innerHeight?{x:cx,y:cy}:null})()`;
 const MIS_READY = `document.readyState==='complete'&&!!(window.nexacro&&nexacro.getApplication&&nexacro.getApplication())`;
 // closing our tab and each window it opened (2 s each) and one look at the app fit in it
 const LAUNCH_RESERVE_MS = 6000;
@@ -610,7 +610,9 @@ async function openedVia(sock: string, own: string): Promise<{ id: string; url: 
   const w = await attach(pageSocket(t.webSocketDebuggerUrl, sock), 1 << 20, Date.now() + 3000);
   try { return await openedBy(w, own); } finally { w.close(); }
 }
-const onMisApp = (url: string) => { try { const u = new URL(url); return u.host === MIS_HOST && u.pathname.startsWith("/nxui/kimmis/"); } catch { return false; } };
+const onMisApp = (url: string) => { try { const u = new URL(url); return u.protocol === "https:" && u.host === MIS_HOST && u.pathname.startsWith("/nxui/kimmis/"); } catch { return false; } };
+// the least time left for the hand-off and the app to load, or the link is not clicked at all
+const LAUNCH_MIN_WAIT_MS = 4000;
 
 // One look into the MIS window: its app has loaded (the session is set by then).
 async function appReady(sock: string, id: string, end: number): Promise<boolean> {
@@ -643,6 +645,7 @@ export async function misLaunch(sock: string, o: Load): Promise<"ok" | "auth" | 
         if (Date.now() > o.end - LAUNCH_RESERVE_MS) return "none";
         await o.sleep(250);
       }
+      if (Date.now() > o.end - LAUNCH_RESERVE_MS - LAUNCH_MIN_WAIT_MS) return "none";
       try {
         clicked = true;
         for (const type of ["mousePressed", "mouseReleased"])

@@ -42,7 +42,7 @@ BASE_CHECKER = "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a
 FILES = ("vault-edge.ts", "mis-status.ts", "mis-owner-read", "keep.ts")
 PINS = {
     "vault-edge.ts": "697ec69fd001f16be30faf86a2409d0e266becb312784e4e85134b500002fbd7",
-    "mis-status.ts": "d08ca5dcba1295b4e85d0172264dd5817e5e23c84c55d66f0b3b970b15ca9357",
+    "mis-status.ts": "90cd8a910681c4b2b1151460330aaea9a259fc53e8438e32b771aa35d7351a80",
     "mis-owner-read": "ccad72b54988270d026bc58c30511248238fee2b2c4a0bc01f4669364549d6e6",
     "keep.ts": "7f0858d2f5b1ea00d669123fd6fea2e4679732a7d9dc9fbe7016310f5177b411",
     "mis-request.json": "0e8357702e54980d57b0cc03967ff06ae38dc523a8c4d10672356a6913d2d655",
