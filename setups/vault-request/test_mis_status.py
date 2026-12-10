@@ -607,7 +607,8 @@ class MisStatus(unittest.TestCase):
         def prefilled(t, probe, defaults, url, *rest):
             seen.append((t, url, probe(None)))
             return True
-        with patch.dict(INSTALL["probe_and_policy"].__globals__, wait_ready=lambda _: True, vault_json=vault_json, prefilled=prefilled):
+        with patch.dict(INSTALL["probe_and_policy"].__globals__, wait_ready=lambda _: True, vault_json=vault_json, prefilled=prefilled,
+                        VAULT_UID=os.getuid()):
             INSTALL["probe_and_policy"](base, Path("/nonexistent"), {"menu": {"form": "act::act_2011M.xfdl"}})
             self.assertEqual(seen, [["--menu-tree", base], ["--probe", base + "?target=mis.act::act_2011M.xfdl"],
                                     ({"menus": [], "calls": []}, base + "?target=mis.act::act_2011M.xfdl", PROBE)])
