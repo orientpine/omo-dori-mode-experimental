@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { keepConfig, keepTick, linkFrom, realDeps, typeInto, type KeepDeps, type KeepOptions, type Link } from "../../setups/moodori-vpn-keep/keep.ts";
+import { keepConfig, keepTick, linkFrom, loginFlow, realDeps, typeInto, type Cdp, type KeepDeps, type KeepOptions, type Link, type LoginDiag } from "../../setups/moodori-vpn-keep/keep.ts";
 
 const options = (): KeepOptions => {
   const c = keepConfig({ enabled: true, pcSsh: "user@pc.example", vpnUrl: "https://vpn.example.com/", credsCommand: ["creds"], motpFile: "/x/motp.json" });
@@ -73,6 +73,113 @@ test("a round that sent the account and did not connect stops: no second login, 
     links: 6,
     fails: 0,
   });
+});
+
+// vpn-keep.log 2026-12-10 02:37, 03:39 and 04:10Z: RELOGIN OK connected ... (portal flow: FAIL), the code sent, no
+// bookmark page and no dialog. A post-send ending without a dialog is checked for 120 s before any pause.
+// The link comes up upAt ms after the flow ended (never when undefined); the flow saw dialogs dialogs.
+const afterSend = (ending: string, dialogs: number, upAt?: number) => {
+  let t = 0;
+  const r = deps("DOWN", [ending], async () => (upAt !== undefined && t >= upAt ? { up: true, at: MON_10_KST.getTime() + upAt } : DOWN), true);
+  const diag: LoginDiag = { t0: 0, dialogs, frames: ["other"], at: { page: 4000, account: 12_000, cert: 14_000, code: 16_000, end: 46_000 } };
+  const d: KeepDeps = { ...r.d, wait: async (ms) => { t += ms; }, diag: () => diag };
+  const round = async () => {
+    await keepTick(options(), { fails: 0 }, d, MON_10_KST);
+    return {
+      logs: r.calls.filter((c) => c.startsWith("log:")),
+      logins: r.calls.filter((c) => c.startsWith("login:")).length,
+      stops: r.calls.filter((c) => c.startsWith("stop:")),
+      waited: t,
+    };
+  };
+  return round();
+};
+const DIAG = "log:RELOGIN_DIAG dialogs=0 frames=other page=4 account=12 cert=14 code=16 end=46";
+
+test("a post-send FAIL, no cert or no otp field with no dialog whose link comes up at 31, 60 or 120 s is RELOGIN OK and no pause", async () => {
+  const rounds = [];
+  for (const [ending, category] of [["FAIL ", "FAIL"], ["no cert ", "no cert"], ["no otp field", "no otp field"]] as const)
+    for (const upAt of [31_000, 60_000, 120_000]) rounds.push({ category, upAt, ...(await afterSend(ending, 0, upAt)) });
+  expect(rounds).toEqual(rounds.map(({ category, upAt }) => ({
+    category, upAt,
+    logs: ["log:DOWN", DIAG, "log:RELOGIN_DIRECT OK", `log:RELOGIN OK connected ${new Date(MON_10_KST.getTime() + upAt).toISOString()} (portal flow: ${category})`],
+    logins: 1,
+    stops: [],
+    waited: Math.ceil(upAt / 5000) * 5000,
+  })));
+});
+
+test("a post-send FAIL, no cert or no otp field with no dialog and no link through 120 s pauses, after one login", async () => {
+  const o = options();
+  const rounds = [];
+  for (const ending of ["FAIL ", "no cert ", "no otp field"]) rounds.push(await afterSend(ending, 0));
+  expect(rounds).toEqual(["FAIL", "no cert", "no otp field"].map((category) => ({
+    logs: ["log:DOWN", DIAG, "log:RELOGIN_DIRECT FAIL", `log:RELOGIN ${category}`, `log:STOP the account was sent and the VPN did not come up; no login until ${o.pauseFile} is removed`],
+    logins: 1,
+    stops: [`stop:RELOGIN ${category}`],
+    waited: 120_000,
+  })));
+});
+
+test("a post-send ending with a dialog keeps the 30 s window: a link up at 31 s is too late and the round pauses", async () => {
+  const rounds = [];
+  for (const ending of ["FAIL wrong password", "no cert locked"]) rounds.push(await afterSend(ending, 1, 31_000));
+  expect(rounds.map(({ logins, stops, waited }) => ({ logins, stops, waited }))).toEqual([
+    { logins: 1, stops: ["stop:RELOGIN FAIL"], waited: 30_000 },
+    { logins: 1, stops: ["stop:RELOGIN no cert"], waited: 30_000 },
+  ]);
+});
+
+// The Secuway portal in the keeper's Edge, its frames under URLs with a query and a dialog after the code: the code
+// went, no bookmark page came. Neither the dialog's text nor any URL part may reach the log or the stop.
+test("the diagnostics line holds only fixed tokens: a dialog's text and a frame URL's query never reach the log", async () => {
+  const CANARY_URL = "CANARYURL7731", CANARY_DIALOG = "CANARYDIALOG5519";
+  let t = 0, stage = "login";
+  const clock = { now: () => t, sleep: async (ms: number) => { t += ms; } };
+  const typed: Record<string, number> = {};
+  let focused = "";
+  const url = { login: `https://vpn.example.com/sslvpn/login.jsp?next=${CANARY_URL}`, cert: `https://vpn.example.com/sslvpn/flag3_cert.jsp?t=${CANARY_URL}`, after: `https://vpn.example.com/${CANARY_URL}/home?q=${CANARY_URL}` };
+  const V: Cdp = {
+    dialogs: [], close: () => {},
+    send: async (method, params = {}) => {
+      const out = (value: unknown) => ({ result: { result: { value } } });
+      if (method === "Page.getFrameTree") return { result: { frameTree: { frame: { id: "top", url: "about:blank" }, childFrames: [{ frame: { id: "f", url: url[stage as keyof typeof url] } }] } } };
+      if (method === "Page.createIsolatedWorld") return { result: { executionContextId: 7 } };
+      if (method === "Input.insertText") { typed[focused] = String(params["text"]).length; return {}; }
+      if (method !== "Runtime.evaluate") return { result: {} };
+      const x = String(params["expression"]);
+      if (x.includes("readyState")) return out("ready");
+      if (x.includes("e.focus()")) { focused = /\[name=(\w+)\]/.exec(x)?.[1] ?? ""; return out(true); }
+      if (x.includes("e.value.length")) return out(typed[/\[name=(\w+)\]/.exec(x)?.[1] ?? ""] ?? 0);
+      if (x.includes("go(")) { stage = "cert"; return out(true); }
+      if (x.includes("전송")) { stage = "after"; V.dialogs.push(`비밀번호 ${CANARY_DIALOG} 확인`); return out(true); }
+      return out(true); // the MOTP choice, its check, the code field
+    },
+  };
+  let sent = false, diag: LoginDiag | undefined;
+  const r = deps("DOWN", [], async () => DOWN, true);
+  const d: KeepDeps = {
+    ...r.d,
+    login: async (shortWait = false) => { const v = await loginFlow(V, url.login, async () => ["id", "pw"], () => "123456", clock, (s) => { sent = s; }, shortWait, diag = { t0: clock.now(), dialogs: 0, frames: [], at: {} }); r.calls.push("login"); return v; },
+    sent: () => sent,
+    diag: () => diag,
+  };
+  await keepTick(options(), { fails: 0 }, d, MON_10_KST);
+  const line = r.calls.find((c) => c.startsWith("log:RELOGIN_DIAG")) ?? "";
+  expect({
+    line: line.replace(/=\d+/g, "=N"),
+    tokens: /^log:RELOGIN_DIAG dialogs=\d+ frames=[a-z.:_3+]+ page=\d+ account=\d+ cert=\d+ code=\d+ end=\d+$/.test(line),
+    leaked: r.calls.filter((c) => c.includes(CANARY_URL) || c.includes(CANARY_DIALOG) || c.includes("vpn.example.com")),
+    logins: r.calls.filter((c) => c === "login").length,
+    stops: r.calls.filter((c) => c.startsWith("stop:")),
+  }).toEqual({
+    line: "log:RELOGIN_DIAG dialogs=N frames=about:blank+other page=N account=N cert=N code=N end=N",
+    tokens: true,
+    leaked: [],
+    logins: 1,
+    stops: ["stop:RELOGIN FAIL"],
+  });
+  expect(line).toContain("dialogs=1 ");
 });
 
 test("a round that failed before the login button stays failed, and the next check tries again or says the VPN came up", async () => {

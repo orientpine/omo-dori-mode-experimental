@@ -163,6 +163,7 @@ export type KeepDeps = {
   readonly ensureAgents: (mode?: "existing-edge" | "after-agent-restart") => Promise<void>;
   readonly login: (shortWait?: boolean) => Promise<string>; // "OK", "no login page", or why it failed
   readonly sent: () => boolean; // whether the last login got as far as the login button, so the portal has the account
+  readonly diag?: () => LoginDiag | undefined; // what the last login saw (counts, path classes, seconds only)
   readonly stop: (why: string) => Promise<void>; // writes pauseFile: no check logs in again until someone removes it
   readonly restartAgent: () => Promise<void>;
   readonly restartEdge: () => Promise<void>;
@@ -174,12 +175,16 @@ export type KeepDeps = {
 };
 
 // A round counts by the connection, whatever the portal page said: once the account was sent (the login button was
-// clicked, or the flow ended OK or FAIL) the link is checked every 5 s for 30 s, else once.
+// clicked, or the flow ended OK or FAIL) the link is checked every 5 s for 30 s, else once. A post-send ending with no
+// dialog (no bookmark page, cert page or code field) is no answer to a wrong password or code, which the portal gives
+// as a dialog; the link then gets 120 s before any pause (vpn-keep.log 2026-12-10: RELOGIN OK connected ... (portal
+// flow: FAIL) in 3 of 4 reconnects, the link up 15-21 s after the drop).
 export const UP_CHECKS = 6;
+export const QUIET_UP_CHECKS = 24;
 export const UP_EVERY_MS = 5000;
-const linkBack = async (d: KeepDeps, since: number, sent: boolean): Promise<Link> => {
+const linkBack = async (d: KeepDeps, since: number, sent: boolean, checks = UP_CHECKS): Promise<Link> => {
   let link: Link = { up: false, why: "not checked" };
-  for (let i = 0; i < (sent ? UP_CHECKS : 1); i++) {
+  for (let i = 0; i < (sent ? checks : 1); i++) {
     if (sent) await d.wait(UP_EVERY_MS);
     link = await d.link(since).catch(() => UNREACHABLE_LINK);
     if (link.up || "unreachable" in link) return link;
@@ -215,23 +220,31 @@ export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: D
   }
   const direct = state !== "NOLOG";
   d.log(state);
+  let dialogs: number | undefined; // the last login's dialog count; unknown keeps the 30 s window
   const attempt = async (prepare?: () => Promise<void>, shortWait = false): Promise<string> => {
+    dialogs = undefined;
     try {
       await prepare?.();
     } catch (error) {
       return loginError(error, "Windows preparation failed");
     }
+    let result: string;
     try {
-      const result = await d.login(shortWait);
+      const raw = await d.login(shortWait);
       // Portal dialogs can echo what was typed. Only carry their result category into logs and pauseFile.
-      return result.startsWith("FAIL ") ? "FAIL" : result.startsWith("no cert ") ? "no cert" : result;
+      result = raw.startsWith("FAIL ") ? "FAIL" : raw.startsWith("no cert ") ? "no cert" : raw;
     } catch (error) {
-      return loginError(error, "CDP/page failure");
+      result = loginError(error, "CDP/page failure");
     }
+    const seen = d.diag?.();
+    dialogs = seen?.dialogs;
+    if (result !== "OK" && seen) d.log(diagLine(seen));
+    return result;
   };
   let r = await attempt(() => d.ensureAgents(direct ? "existing-edge" : undefined), direct);
   let link: Link | undefined;
-  const verify = () => linkBack(d, now.getTime(), r === "OK" || r.startsWith("FAIL") || d.sent());
+  const quiet = () => d.sent() && dialogs === 0 && (r === "FAIL" || r === "no cert" || r === "no otp field");
+  const verify = () => linkBack(d, now.getTime(), r === "OK" || r.startsWith("FAIL") || d.sent(), quiet() ? QUIET_UP_CHECKS : UP_CHECKS);
   const canRetry = () => r !== "OK" && !d.sent();
   if (direct) {
     if (!canRetry()) link = await verify();
@@ -276,6 +289,26 @@ export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: D
   s.fails = 0;
   return o.restMs;
 }
+
+// What a VPN login saw, for one log line when it does not end OK: the dialog count, the path classes of the last frame
+// tree it read and the ms from its start to each step. Never a dialog's text, a URL or anything typed.
+export const FRAME_CLASSES = ["login.jsp", "flag3_cert", "bookmark", "about:blank", "other"] as const;
+export type FrameClass = (typeof FRAME_CLASSES)[number];
+const LOGIN_STEPS = ["page", "account", "cert", "code", "end"] as const;
+export type LoginDiag = { readonly t0: number; dialogs: number; frames: FrameClass[]; readonly at: Partial<Record<(typeof LOGIN_STEPS)[number], number>> };
+export const newDiag = (t0: number): LoginDiag => ({ t0, dialogs: 0, frames: [], at: {} });
+export const frameClass = (url: string): FrameClass => {
+  if (url === "about:blank") return "about:blank";
+  let path: string;
+  try { path = new URL(url).pathname; } catch { return "other"; }
+  return /login\.jsp/.test(path) ? "login.jsp" : /flag3_cert/.test(path) ? "flag3_cert" : /bookmark/.test(path) ? "bookmark" : "other";
+};
+// Built from fixed tokens only, whatever the record holds.
+export const diagLine = (g: LoginDiag): string => {
+  const frames = FRAME_CLASSES.filter((c) => g.frames.includes(c));
+  const secs = LOGIN_STEPS.map((s) => { const ms = g.at[s]; return `${s}=${typeof ms === "number" && Number.isFinite(ms) ? Math.round(ms / 1000) : "-"}`; });
+  return `RELOGIN_DIAG dialogs=${Number.isSafeInteger(g.dialogs) ? g.dialogs : "-"} frames=${frames.join("+") || "none"} ${secs.join(" ")}`;
+};
 
 export type Send = (method: string, params?: Record<string, unknown>) => Promise<any>;
 export type Cdp = { readonly send: Send; readonly dialogs: string[]; readonly close: () => void };
@@ -325,11 +358,22 @@ const loginPage = async (send: Send, frame: Frame, clock: Clock): Promise<number
 // bookmark page; "no login page" when the agent check page never moves on (the caller restarts the agent, then Edge).
 // onSend(true) runs right before the login button is clicked: from there on the portal has the account. Only a
 // login.jsp that surely has no button (onSend(false)) takes it back; any other error there still counts as sent.
-export async function loginFlow(V: Cdp, vpnUrl: string, creds: () => Promise<[string, string]>, motp: () => string, clock: Clock, onSend: (sent: boolean) => void = () => {}, shortWait = false): Promise<string> {
+// diag gets what the flow saw, however it ends.
+export async function loginFlow(V: Cdp, vpnUrl: string, creds: () => Promise<[string, string]>, motp: () => string, clock: Clock, onSend: (sent: boolean) => void = () => {}, shortWait = false, diag: LoginDiag = newDiag(clock.now())): Promise<string> {
+  try {
+    return await portalFlow(V, vpnUrl, creds, motp, clock, onSend, shortWait, diag);
+  } finally {
+    diag.dialogs = V.dialogs.length;
+    diag.at.end = clock.now() - diag.t0;
+  }
+}
+async function portalFlow(V: Cdp, vpnUrl: string, creds: () => Promise<[string, string]>, motp: () => string, clock: Clock, onSend: (sent: boolean) => void, shortWait: boolean, diag: LoginDiag): Promise<string> {
+  const mark = (step: "page" | "account" | "cert" | "code") => { diag.at[step] = clock.now() - diag.t0; };
   const frames = async (): Promise<Frame[]> => {
     const all: Frame[] = [];
     const walk = (f: any) => { all.push(f.frame); (f.childFrames || []).forEach(walk); };
     walk((await V.send("Page.getFrameTree")).result.frameTree);
+    diag.frames = all.map((f) => frameClass(String(f?.url ?? "")));
     return all;
   };
   const waitFrame = async (re: RegExp, tries: number, everyMs: number, skip: RegExp | null = null): Promise<Frame | undefined> => {
@@ -345,6 +389,7 @@ export async function loginFlow(V: Cdp, vpnUrl: string, creds: () => Promise<[st
   if (nav?.errorText) throw new Error(`navigate: ${nav.errorText}`);
   const fr = await waitFrame(/login\.jsp/, shortWait ? 8 : 45, 2000, /act=1/);
   if (!fr) return "no login page";
+  mark("page");
   const ctx = await loginPage(V.send, fr, clock);
   const otpChoice = await evalIn(V.send, ctx, `(()=>{const e=document.querySelector("input[name=vxs][value='2']");if(!e)return false;e.click();return e.checked===true})()`);
   if (otpChoice !== true) throw new KeeperLoginError("OTP login choice not found or not chosen");
@@ -360,8 +405,10 @@ export async function loginFlow(V: Cdp, vpnUrl: string, creds: () => Promise<[st
     if (e instanceof KeeperLoginError && e.message === "login button not found") onSend(false);
     throw e;
   });
+  mark("account");
   const cf = await waitFrame(/flag3_cert/, 40, 500);
   if (!cf) return `no cert ${V.dialogs.join("|")}`;
+  mark("cert");
   let c2 = 0;
   for (let i = 0; i < 20 && !c2; i++) {
     try {
@@ -373,6 +420,7 @@ export async function loginFlow(V: Cdp, vpnUrl: string, creds: () => Promise<[st
   if (!c2) return "no otp field";
   await typeInto(V.send, c2, "usersms", motp());
   await clickIn(V.send, c2, "OTP send button", `[...document.querySelectorAll('a')].find(a=>a.innerText.trim()==='전송')`);
+  mark("code");
   return (await waitFrame(/bookmark/, 15, 2000)) ? "OK" : `FAIL ${V.dialogs.join("|")}`;
 }
 // The company SSO (MooDori's kimm-cha-portal-login.js, ported): the login view with its OTP tab, the account and the
@@ -614,11 +662,13 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
     }
   };
   let sent = false;
+  let diag: LoginDiag | undefined;
   const login = async (shortWait = false): Promise<string> => {
     sent = false;
+    diag = undefined;
     const V = await cdp();
     try {
-      return await loginFlow(V, o.vpnUrl, creds, motp, clock, (v) => { sent = v; }, shortWait);
+      return await loginFlow(V, o.vpnUrl, creds, motp, clock, (v) => { sent = v; }, shortWait, diag = newDiag(clock.now()));
     } finally {
       V.close();
     }
@@ -630,6 +680,7 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
     ensureAgents,
     login,
     sent: () => sent,
+    diag: () => diag,
     ssoLogin,
     ssoSent: () => ssoSent,
     // The pause file, then one row the lead's inbox monitor sees whether or not the pause file was written (the kind of
