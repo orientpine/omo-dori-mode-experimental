@@ -1,0 +1,7 @@
+{
+  "main": "https://portal.kimm.re.kr/prt/main",
+  "hosts": ["portal.kimm.re.kr", "portal.kimm.re.kr:8443", "handy.kimm.re.kr"],
+  "boards": {
+    "kimmon": {"path": ["KIMM:ON"], "attach": ["AttView.jsp"]}
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "portal.main": {"kind": "read", "timeout": 200,
+    "args": [{"pattern": "[a-z][a-z0-9_]{0,31}", "max_length": 32}, {"pattern": "[1-9][0-9]{0,2}", "max_length": 3}],
+    "argv": ["/opt/dori-vault-keeper/bin/bun", "/opt/dori-vault-keeper/src/skills/dori-mode/setups/moodori-vpn-keep/portal-main.ts", "list", "{0}", "{1}"]},
+  "portal.main.find": {"kind": "read", "timeout": 290,
+    "args": [{"pattern": "[a-z][a-z0-9_]{0,31}", "max_length": 32}, {"pattern": "[^\\x00-\\x1f\\x7f]{1,60}", "max_length": 60}],
+    "argv": ["/opt/dori-vault-keeper/bin/bun", "/opt/dori-vault-keeper/src/skills/dori-mode/setups/moodori-vpn-keep/portal-main.ts", "find", "{0}", "{1}"]},
+  "portal.main.post": {"kind": "read", "timeout": 200,
+    "args": [{"pattern": "[a-z][a-z0-9_]{0,31}", "max_length": 32}, {"pattern": "[1-9][0-9]{0,2}", "max_length": 3},
+      {"pattern": "[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", "max_length": 64}],
+    "argv": ["/opt/dori-vault-keeper/bin/bun", "/opt/dori-vault-keeper/src/skills/dori-mode/setups/moodori-vpn-keep/portal-main.ts", "post", "{0}", "{1}", "{2}"]},
+  "portal.main.attach": {"kind": "read", "timeout": 410,
+    "args": [{"pattern": "[a-z][a-z0-9_]{0,31}", "max_length": 32}, {"pattern": "[1-9][0-9]{0,2}", "max_length": 3},
+      {"pattern": "[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", "max_length": 64}, {"pattern": "[1-9][0-9]?", "max_length": 2}],
+    "argv": ["/opt/dori-vault-keeper/bin/bun", "/opt/dori-vault-keeper/src/skills/dori-mode/setups/moodori-vpn-keep/portal-main.ts", "attach", "{0}", "{1}", "{2}", "{3}"]}
+}
