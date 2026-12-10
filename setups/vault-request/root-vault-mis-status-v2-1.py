@@ -7,6 +7,7 @@ confirmed with one Y; only the hidden owner-column value is typed. Read-only tow
 portal: no draft, no submit."""
 import contextlib
 import getpass
+import grp
 import hashlib
 import json
 import os
@@ -28,6 +29,9 @@ STATE = Path("var/lib/dori-vault/state/vpn-keep")
 UNIT = "dori-vault-vpn-keep.service"
 BUN = "/opt/dori-vault-keeper/bin/bun"
 VAULT_UID = 994
+# The vault-keeper lines make state/vpn-keep `install -d -o dori-vault -g oriclaw -m 0750`, for the keeper's
+# stop rows the lead reads (vpn-keep/inbox.jsonl).
+LEAD_GROUP = "oriclaw"
 # This release starts only from the #605 keeper (merge d0be5c89) that the combined
 # owner line of 2026-12-09 publishes: its keep.ts and its whole source tree. It never
 # performs the #597 -> #605 keeper jump itself.
@@ -160,24 +164,36 @@ def root_dirs(root, uid, files, cfg):
             d = d.parent
 
 
-def apply(root, stage, uid, vault_uid=VAULT_UID):
-    # Require rather than repair vault-owned storage as root; never follow a
-    # symlink into a different state directory or chmod an existing directory.
+def vault_state(root, uid, vault_uid):
+    """Require, never repair, the vault storage the pause marker goes into: no chmod or chgrp of an
+    existing directory, and no symlink followed into another one."""
     home = root / "var/lib/dori-vault"
     st = home.lstat()
+    # Exactly 0700: no other account passes through the vault home, which is what keeps the
+    # group bits of state/vpn-keep (below) usable by dori-vault alone.
     need(stat.S_ISDIR(st.st_mode) and st.st_uid == vault_uid and stat.S_IMODE(st.st_mode) == 0o700,
-         "vault home must be a directory owned by dori-vault with mode 0700")
+         "vault home must be a directory owned by dori-vault with mode 0700 (it keeps the state dir's group out)")
     st = (home / "state").lstat()
     need(stat.S_ISDIR(st.st_mode) and st.st_uid in (uid, vault_uid) and not st.st_mode & 0o022,
          "vault state parent must be a directory owned by root or dori-vault, not group- or other-writable")
-    # The keeper's state dir as the vault-keeper line makes it (install -d -m 0750) or 0700: only
-    # the vault uid writes, nobody else gets in, no special bits, and group read only for
-    # dori-vault's own group (its gid is not its uid on every host).
+    # The keeper's state dir: only the vault uid writes, no special bits, and group read only for
+    # dori-vault's own group (its gid is not its uid on every host) or the lead's (LEAD_GROUP).
     st = (root / STATE).lstat()
     mode = stat.S_IMODE(st.st_mode)
-    need(stat.S_ISDIR(st.st_mode) and st.st_uid == vault_uid
-         and (mode == 0o700 or mode == 0o750 and st.st_gid == pwd.getpwuid(vault_uid).pw_gid),
-         "vault state dir must be owned by dori-vault with mode 0700, or 0750 with dori-vault's own group")
+    gid_ok = st.st_gid == pwd.getpwuid(vault_uid).pw_gid
+    if mode == 0o750 and not gid_ok:
+        try:
+            lead_gid = grp.getgrnam(LEAD_GROUP).gr_gid
+        except KeyError:
+            lead_gid = None
+        need(lead_gid is not None, f"the {LEAD_GROUP} group must exist for a 0750 vault state dir outside dori-vault's group")
+        gid_ok = st.st_gid == lead_gid
+    need(stat.S_ISDIR(st.st_mode) and st.st_uid == vault_uid and (mode == 0o700 or mode == 0o750 and gid_ok),
+         f"vault state dir must be owned by dori-vault with mode 0700, or 0750 with group dori-vault or {LEAD_GROUP}")
+
+
+def apply(root, stage, uid, vault_uid=VAULT_UID):
+    vault_state(root, uid, vault_uid)
     files = paths(root)
     cfg = root / CFG
     root_dirs(root, uid, files, cfg)
@@ -534,9 +550,11 @@ def maintenance(pause):
             pause.unlink()
 
 
-def rollback(root, stage, uid, pause, interval):
+def rollback(root, stage, uid, pause, interval, vault_uid=VAULT_UID):
     """--rollback, from the install's stage: the install's marker and drain, remove(), then a
     verified restart of the keeper on #605."""
+    with step("preflight"):
+        vault_state(root, uid, vault_uid)
     with maintenance(pause):
         with step("drain"):
             ident = drain(pause, interval)
@@ -550,7 +568,10 @@ def rollback(root, stage, uid, pause, interval):
 
 
 def transaction(root, stage, uid, pause, interval, cdp_port, vault_uid=VAULT_UID):
-    """Marker, drain, install and verified restart."""
+    """Marker, drain, install and verified restart. The storage the marker goes into is checked
+    first, so a refused layout stops before the drain; apply() checks it again after."""
+    with step("preflight"):
+        vault_state(root, uid, vault_uid)
     with maintenance(pause):
         with step("drain"):
             ident = drain(pause, interval)

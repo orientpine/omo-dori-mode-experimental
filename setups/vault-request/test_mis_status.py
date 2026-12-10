@@ -188,31 +188,59 @@ class MisStatus(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in keep.iterdir()), ["keep.ts"])
             self.assertFalse((lib / "mis-owner-read").exists())
 
-    def test_state_dir_as_the_keeper_line_makes_it_installs_and_a_looser_one_is_refused_unrepaired(self):
-        """ori0a83 (2026-12-10): the vault-keeper line makes state/vpn-keep 0750, and dori-vault's
-        group is gid 981, not its uid 994. Owned by the vault uid with mode 0700, or 0750 with the
-        vault's own group: anything else (special bits included) is refused and left as it is."""
+    STATE_DIR = "^vault state dir must be owned by dori-vault with mode 0700, or 0750 with group dori-vault or oriclaw$"
+
+    def groups(self, dir_gid, vault, lead):
+        """pwd/grp stand-ins: dori-vault's own group and the oriclaw group, each the state dir's group or not
+        (lead None: no oriclaw group on the host)."""
+        def getgrnam(name):
+            self.assertEqual(name, "oriclaw")
+            if lead is None:
+                raise KeyError(name)
+            return SimpleNamespace(gr_gid=dir_gid if lead else dir_gid + 2)
+        return dict(pwd=SimpleNamespace(getpwuid=lambda u: SimpleNamespace(pw_gid=dir_gid if vault else dir_gid + 1)),
+                    grp=SimpleNamespace(getgrnam=getgrnam))
+
+    def test_state_dir_as_the_keeper_lines_make_it_installs_and_a_looser_one_is_refused_unrepaired(self):
+        """ori0a83 (2026-12-10, 형's root stat): state/vpn-keep is dori-vault:oriclaw 0750, as both vault-keeper
+        lines make it (install -d -o dori-vault -g oriclaw -m 0750), and dori-vault's own group is gid 981, not
+        994. Owned by the vault uid with mode 0700, or 0750 with group dori-vault or oriclaw: anything else
+        (another group, group-write, other bits, special bits) is refused and left as it is."""
         uid = os.geteuid()
-        for mode, own_group, ok in ((0o750, True, True), (0o700, False, True), (0o700, True, True), (0o750, False, False),
-                                    (0o770, True, False), (0o754, True, False), (0o751, True, False), (0o755, True, False),
-                                    (0o2750, True, False), (0o1700, True, False), (0o2700, False, False), (0o740, True, False)):
-            with self.subTest(mode=oct(mode), own_group=own_group), tempfile.TemporaryDirectory() as temp:
+        ok = True
+        cases = [(0o750, False, True, ok), (0o750, True, False, ok), (0o700, False, False, ok), (0o700, True, None, ok),
+                 (0o750, False, False, self.STATE_DIR), (0o750, False, None, "^the oriclaw group must exist for a 0750"),
+                 *[(m, True, True, self.STATE_DIR) for m in (0o770, 0o760, 0o754, 0o751, 0o755, 0o757, 0o740, 0o2750, 0o1700)]]
+        for mode, vault, lead, want in cases:
+            with self.subTest(mode=oct(mode), vault=vault, lead=lead), tempfile.TemporaryDirectory() as temp:
                 s = scratch(temp)
                 s.state.chmod(mode)
-                gid = s.state.stat().st_gid if own_group else s.state.stat().st_gid + 1
                 pinned = dict(OLD_KEEP=hashlib.sha256(s.old).hexdigest(), OLD_TREE=INSTALL["tree"](s.root / INSTALL["SRC"], uid),
-                              pwd=SimpleNamespace(getpwuid=lambda u: SimpleNamespace(pw_gid=gid)))
+                              **self.groups(s.state.stat().st_gid, vault, lead))
                 with patch.dict(INSTALL["apply"].__globals__, pinned):
-                    if ok:
+                    if want is ok:
                         INSTALL["apply"](s.root, s.stage, uid, uid)
                         self.assertIn("portal.mis.status", json.loads(s.cfg.read_text())["requests"])
                     else:
-                        with self.assertRaisesRegex(
-                                ValueError, "^vault state dir must be owned by dori-vault with mode 0700, or 0750 with dori-vault's own group$"):
+                        with self.assertRaisesRegex(ValueError, want):
                             INSTALL["apply"](s.root, s.stage, uid, uid)
                         self.assert_untouched(s)
                         self.assertFalse((s.stage / "before-mis-status").exists())
                 self.assertEqual(s.state.stat().st_mode & 0o7777, mode)
+
+    def test_a_vault_home_other_than_0700_is_refused_whatever_the_state_dir(self):
+        uid = os.geteuid()
+        for home_mode in (0o750, 0o710, 0o701, 0o755, 0o770):
+            with self.subTest(home=oct(home_mode)), tempfile.TemporaryDirectory() as temp:
+                s = scratch(temp)
+                s.state.chmod(0o750)
+                home = s.state.parents[1]
+                home.chmod(home_mode)
+                with patch.dict(INSTALL["apply"].__globals__, **self.groups(s.state.stat().st_gid, False, True)), \
+                        self.assertRaisesRegex(ValueError, "^vault home must be a directory owned by dori-vault with mode 0700"):
+                    INSTALL["apply"](s.root, s.stage, uid, uid)
+                self.assert_untouched(s)
+                self.assertEqual(home.stat().st_mode & 0o7777, home_mode)
 
     def test_rollback_removes_only_what_mis_added_and_waits_for_portal_v3(self):
         """Lines run in any order: a key another line adds after the MIS install (a kakao card
@@ -271,7 +299,20 @@ class MisStatus(unittest.TestCase):
         pinned = dict(OLD_KEEP=hashlib.sha256(s.old).hexdigest(), cmd=unit,
                       time=SimpleNamespace(sleep=lambda seconds: None, monotonic=lambda: 0.0))
         with patch.dict(INSTALL["rollback"].__globals__, pinned):
-            INSTALL["rollback"](s.root, s.stage, uid, s.state / "pause", 60)
+            INSTALL["rollback"](s.root, s.stage, uid, s.state / "pause", 60, uid)
+
+    def test_rollback_checks_the_state_dir_before_its_pause_marker(self):
+        with tempfile.TemporaryDirectory() as temp:
+            s = scratch(temp)
+            s.state.chmod(0o770)
+            unit = FakeUnit("RELOGIN OK connected after 1 agent restart", [True])
+            with self.assertRaises(INSTALL["Stopped"]) as stop:
+                self.run_rollback(s, unit)
+            self.assertEqual(stop.exception.step, "preflight")
+            self.assertRegex(str(stop.exception), "^preflight: vault state dir must be owned by dori-vault")
+            self.assertEqual(unit.calls, [])
+            self.assertFalse((s.state / "pause").exists())
+            self.assertEqual(s.state.stat().st_mode & 0o7777, 0o770)
 
     def test_rollback_drains_removes_and_restarts_and_a_busy_keeper_refuses_it(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -327,11 +368,12 @@ class MisStatus(unittest.TestCase):
             unit = FakeUnit("RELOGIN OK connected after 1 agent restart", [True])
             with self.assertRaises(INSTALL["Stopped"]) as stop:
                 self.run_transaction(s, unit)
+            # refused before the pause marker and the drain: no keeper call at all
             self.assertEqual(str(stop.exception),
-                             "apply: vault state dir must be owned by dori-vault with mode 0700, or 0750 with dori-vault's own group")
-            self.assertEqual(stop.exception.step, "apply")
+                             "preflight: vault state dir must be owned by dori-vault with mode 0700, or 0750 with group dori-vault or oriclaw")
+            self.assertEqual(stop.exception.step, "preflight")
             self.assertFalse((s.state / "pause").exists())
-            self.assertEqual(unit.restarted(), 0)
+            self.assertEqual(unit.calls, [])
             self.assert_untouched(s)
         # the entry point's own stop line (any user: the argument check fails first)
         run = subprocess.run([sys.executable, "-I", str(HERE / "root-vault-mis-status-v2-1.py"), "--install"],
