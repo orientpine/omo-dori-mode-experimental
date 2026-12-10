@@ -400,6 +400,19 @@ export async function ssoFlow(V: Cdp, creds: () => Promise<[string, string]>, mo
     return r.result?.value;
   };
   const pageText = async () => String(await inPage("((document.body&&document.body.innerText)||'').slice(0,2000)").catch(() => ""));
+  // Once the account went, an ending without a dialog (an error page, a slow or missed hand-off) is judged by the portal
+  // itself, reopened once: it greets the owner when the session is set. Only if it does not is it a post-send failure
+  // (a pause); a false pause calls on the owner's hand. A dialog (wrong password, lockout, captcha, any other) is
+  // judged at once, never reopened.
+  const settled = async (): Promise<string> => {
+    if (V.dialogs.length) return ssoFailure(V.dialogs);
+    await clock.sleep(15_000);
+    await V.send("Page.navigate", { url: PORTAL_MAIN });
+    await clock.sleep(7000);
+    if (V.dialogs.length) return ssoFailure(V.dialogs);
+    if ((await top()).url.startsWith(PORTAL_MAIN) && (await inPage(WELCOME).catch(() => false)) === true) return "OK";
+    return ssoFailure(V.dialogs, await pageText());
+  };
   await V.send("Page.enable");
   const nav = (await V.send("Page.navigate", { url: SSO_URL }))?.result;
   if (nav?.errorText) throw new Error(`navigate: ${nav.errorText}`);
@@ -441,26 +454,17 @@ export async function ssoFlow(V: Cdp, creds: () => Promise<[string, string]>, mo
     // the older two-step view shows the code field only after the account went
     let shown = false;
     for (let i = 0; i < 20 && !shown; i++) { await clock.sleep(700); shown = (await evalIn(V.send, ctx, OTP_SHOWN).catch(() => false)) === true; }
-    if (!shown) return ssoFailure(V.dialogs, await pageText());
+    if (!shown) return settled();
     await fresh();
     await typeInto(V.send, ctx, "otp_code", motp(), "#otp_code");
     await submit(false);
   }
-  let url = "";
   for (let i = 0; i < 25; i++) {
     await clock.sleep(1000);
-    url = (await top()).url;
-    if (url.startsWith(PORTAL_MAIN)) return "OK";
+    if ((await top()).url.startsWith(PORTAL_MAIN)) return "OK";
     if (V.dialogs.length) return ssoFailure(V.dialogs);
   }
-  // the SSO hand-off can end on an error page while the session is already set: look once at the portal itself
-  if (/chrome-error|goSsoLogin/.test(url)) {
-    await clock.sleep(15_000);
-    await V.send("Page.navigate", { url: PORTAL_MAIN });
-    await clock.sleep(7000);
-    if ((await top()).url.startsWith(PORTAL_MAIN) && (await inPage(WELCOME).catch(() => false)) === true) return "OK";
-  }
-  return ssoFailure(V.dialogs, await pageText());
+  return settled();
 }
 
 // One SSO login a read asked for, from the keeper's round. Never while paused or stopped, outside the window, with the
