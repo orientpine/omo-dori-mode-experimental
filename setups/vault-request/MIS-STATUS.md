@@ -161,9 +161,13 @@ sudo bash -c 'set -e; c=<merged commit>; g="git -c safe.directory=* -C /home/ori
 What it checks and does, in order:
 
 1. Root, a fresh 0700 stage under `/root`, vault UID 994 with home 0700, its keeper
-   state dir `state/vpn-keep` owned by the vault uid with mode 0700, or 0750 (as the
-   vault-keeper line makes it) with the vault user's own group, which is not gid 994 on
-   ori0a83; no special bits; never chmodded or repaired; and the
+   state dir `state/vpn-keep` owned by the vault uid with mode 0700, or 0750 with group
+   dori-vault (the vault user's own group, not gid 994 on ori0a83) or `oriclaw` (as both
+   vault-keeper lines make it, `install -d -o dori-vault -g oriclaw -m 0750`, for the stop rows
+   the lead reads; the group is looked up by name and a missing one is refused); no special
+   bits; never chmodded or repaired. The exact 0700 home is what keeps that group out. These
+   storage checks run before the pause marker is written, for `--install` and `--rollback`
+   alike; and the
    staged payloads against the SHA-256 pins embedded in the installer (all before any
    change). Order: the combined owner line of 2026-12-09 runs **first** and re-pins the
    keeper to #605 (merge d0be5c89); this installer never does that jump itself. It
@@ -192,8 +196,8 @@ What it checks and does, in order:
 
 A stop prints the step and the check, never a value:
 `mis-status v2.1 stopped at <arguments|preflight|pause|drain|apply|remove|restart|probe>: <check>`,
-e.g. `... stopped at apply: vault state dir must be owned by dori-vault with mode 0700, or 0750
-with dori-vault's own group`. An unexpected OSError or JSON parse error shows its type and at
+e.g. `... stopped at preflight: vault state dir must be owned by dori-vault with mode 0700, or
+0750 with group dori-vault or oriclaw`. An unexpected OSError or JSON parse error shows its type and at
 most the first 80 characters of its message; any other shows its type only.
 
 ### One Y with a defaults file
