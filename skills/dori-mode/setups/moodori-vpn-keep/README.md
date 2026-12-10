@@ -86,6 +86,13 @@ The owner's order (2026-12-10): the vault signs in to the company SSO by itself,
 writes `state/vpn-keep/sso-request` (a random id only) and waits; the keeper answers within about a second, under its
 edge lock, with one category in `sso-result` (`ok`, `failed`, `stopped`, `vpn_unavailable`, `outside_window`,
 `too_soon`, `unavailable`). Only the keeper reads the account (`credsCommand`) and the MOTP key; the read never does.
+ZzangDori, driving the keeper's signed-in Edge over CDP itself, asks the same way through the argument-free vault
+request `keeper.sso` (`keeper-sso.ts`, 130 s): one ask, the answer category on stdout (`timeout` when the keeper did
+not answer), exit 0 only on `ok`. `setups/vault-request/root-vault-keeper-sso.py --install` (files in `keeper-sso.sha256`)
+registers it and `--rollback` takes it out; MIS v2.1's keeper files must be installed, and MIS v2.1's own rollback
+refuses while `keeper.sso` is registered (the install refreshes each MIS v2.1 install stage's installer to that guarded
+version, keeping its snapshot; a known earlier release's stage, whose rollback cannot run on these keeper files, is
+left as it is, and an unknown one refuses the install).
 
 The login, in the keeper's own Edge: `https://sso.kimm.re.kr/sso/user/login/view` on its OTP tab (clicked only while
 the code field is hidden), the account and a fresh MOTP code typed only into their own focused fields (checked by

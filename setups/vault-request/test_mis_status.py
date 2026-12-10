@@ -272,6 +272,8 @@ class MisStatus(unittest.TestCase):
             for portal in ({"portal.iris.lookup": {"kind": "read"}}, {"portal.company.lookup": {"kind": "read"}}):
                 refused("^portal reads v3 is still registered: run its rollback first$",
                         {**conf, "requests": {**conf["requests"], **portal}})
+            refused("^keeper.sso is still registered: run root-vault-keeper-sso.py --rollback first$",
+                    {**conf, "requests": {**conf["requests"], "keeper.sso": {"kind": "read"}}})
             refused("^dori-vault.json must hold a requests object$", {**conf, "requests": []})
             # a keeper change after MIS v2.1 is never reverted, and only the #605 snapshot is restored
             installed = (s.keep / "keep.ts").read_bytes()
