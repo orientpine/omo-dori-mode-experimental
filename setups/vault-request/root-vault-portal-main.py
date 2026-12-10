@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Owner root line step for portal.main (PORTAL-MAIN.md): after one Y, publish the read, make the out folder, write
+"""Owner root line step for portal.main: after one Y, publish the read, make the out folder, write
 the board list and register the four reads. Needs MIS v2.1's installed keeper files and loads that pinned installer."""
 import grp
 import hashlib
@@ -14,7 +14,7 @@ from pathlib import Path
 V2_NAME = "root-vault-mis-status-v2-1.py"
 V2_PIN = "64aef2eab2b94fb2a26c6d168bc042655843a60791f5ef58014c3721a34cf53e"
 PINS = {
-    "portal-main.ts": "dcf98d24d9fc33114b2096e4410a7f88177ed060a15f512f4ad7540d55c30f51",
+    "portal-main.ts": "eb5dc20239a8be60ba0eb58461ccf0ea7d256bc4c2e4df74d04bacd1b6bdb7e0",
     "portal-main-request.json": "2bfb43041003c2e92ea229fdb76f21e7a09351bee9c8bd92b7f5d79b90d26227",
     "portal-main-defaults.json": "6129eb6a260bd02d61d057c7806cbeb4f4db1ae4f82fd3427815cce324ecc7ad",
 }
@@ -113,10 +113,8 @@ def main(argv, ask=input, say=print):
         lead_gid = grp.getgrnam(base["LEAD_GROUP"]).gr_gid
         files = staged(stage, 0, base)
     policy = files[2]
-    say(f"portal main {policy['main']}; links only to {', '.join(policy['hosts'])}")
-    for key, b in policy["boards"].items():
-        say(f"  board {key}: {' > '.join(b['path'])}; attachments by {', '.join(b['attach'])}")
-    say(f"attachments to /{OUT}/portal-main (dori-vault:oriclaw 2750), 200 files of 64 MiB at most")
+    boards = ", ".join(key + " (" + " > ".join(b["path"]) + ")" for key, b in policy["boards"].items())
+    say(f"portal.main: {policy['main']}, boards {boards}, attachments to /{OUT}/portal-main")
     if ask("이대로? [Y/n] ").strip().lower() not in ("", "y"):
         say("not accepted; nothing written")
         return False

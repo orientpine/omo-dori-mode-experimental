@@ -1,4 +1,4 @@
-// portal.main (PORTAL-MAIN.md): the portal main page and root's boards, by links only, in a tab of our own under the
+// portal.main: the portal main page and root's boards (/etc/dori-vault/portal-main.json), by links only, in a tab of our own under the
 // keeper's lock as mis-status.ts. No typing, form fill, submit, post, comment or like. A script-only link (the SSO
 // hand-off, the JS pager, the post opener) is clicked with window.open captured and the address navigated in our tab;
 // windows our tab opened are closed. Attachments are fetched in our tab (the Edge is on the owner's PC) into OUT_DIR.
@@ -30,7 +30,7 @@ const LABELS: Record<Field, string[]> = {
   date: ["등록일", "작성일", "게시일", "등록일자", "작성일자", "일자", "날짜"], attach: ["첨부", "파일", "첨부파일"],
 };
 const NEXT = ["다음", "다음 페이지", "다음페이지", "next", "Next", ">", "▶"];
-type Board = { path: string[]; attach: string[]; labels?: Partial<Record<Field, string[]>>; idArg?: number };
+type Board = { path: string[]; attach: string[]; idArg?: number };
 export type Policy = { main: string; hosts: string[]; boards: Record<string, Board> };
 export type Args = { op: "list"; board: string; page: number } | { op: "find"; board: string; text: string }
   | { op: "post"; board: string; page: number; id: string } | { op: "attach"; board: string; page: number; id: string; n: number };
@@ -53,8 +53,6 @@ function validPolicy(p: unknown): p is Policy {
   return boards.length > 0 && boards.length <= 32 && boards.every(([key, b]) => BOARD.test(key) && !!b && typeof b === "object"
     && words(b.path, 6) && Array.isArray(b.attach) && b.attach.length > 0 && b.attach.length <= 4
     && b.attach.every(f => typeof f === "string" && FRAGMENT.test(f))
-    && (b.labels === undefined || (!!b.labels && typeof b.labels === "object"
-      && Object.entries(b.labels).every(([f, l]) => (FIELDS as readonly string[]).includes(f) && words(l, 12))))
     && (b.idArg === undefined || (Number.isSafeInteger(b.idArg) && b.idArg >= 0 && b.idArg <= 9)));
 }
 
@@ -80,10 +78,10 @@ type Cmd = { kind: "state" | "settle" | "title" | "follow" | "list" | "post" | "
 // Serialized into our tab, synchronous (load() polls "state"), over every same-origin frame. Clicks only in
 // "follow", only an <a> found by its label, row id or pager number.
 function pm(c: Cmd): unknown {
-  type Q = { querySelector(q: string): Node | null };
+  type Q = { querySelector(q: string): Node | null; querySelectorAll(q: string): ArrayLike<Node> };
   type Node = Q & { textContent: string | null; href?: string; parentElement: Node | null; click(): void; getAttribute(n: string): string | null;
     rows?: ArrayLike<{ cells: ArrayLike<Node> }> };
-  type Win = { document: Q & { readyState: string; title: string; body: { innerText?: string } | null; querySelectorAll(q: string): ArrayLike<Node> };
+  type Win = { document: Q & { readyState: string; title: string; body: { innerText?: string } | null; };
     location: { href: string; assign(u: string): void }; frames: ArrayLike<Win>; name: string; open: unknown; __pmMark?: number };
   const top = globalThis as unknown as Win & { __pmOpened?: string; __pmFile?: Uint8Array };
   const norm = (v: string | null | undefined) => (v ?? "").replace(/\s+/g, " ").trim();
@@ -142,10 +140,18 @@ function pm(c: Cmd): unknown {
     }
     return null;
   };
+  // the pager's current page: a plain number beside numbered page links
+  const current = (w: Win) => {
+    for (const e of all(w, "strong,b,em,span")) {
+      const t = norm(e.textContent);
+      if (/^\d{1,3}$/.test(t) && !e.querySelector("a") && Array.from(e.parentElement?.querySelectorAll("a") ?? []).some(a => /^\d{1,3}$/.test(label(a)))) return Number(t);
+    }
+    return null;
+  };
   if (c.kind === "list") {
     if (signIn) return "auth";
     const l = list();
-    return l && { title: l.title, sig: l.rows.map(r => r.id).join(","), rows: l.rows.map(({ a: _, ...r }) => r) };
+    return l && { title: l.title, sig: l.rows.map(r => r.id).join(","), current: current(l.w), rows: l.rows.map(({ a: _, ...r }) => r) };
   }
   if (c.kind === "post") {
     const body = ws.map(w => w.document.body?.innerText ?? "").join("\n");
@@ -215,11 +221,11 @@ async function pmFetch(c: { href: string; hosts: string[]; max: number }) {
   return { bytes: n };
 }
 
-type List = { title: string; sig: string; rows: { id: string; title: string; author: string; date: string; attach: boolean }[] };
-type Ctx = { tab: Tab; own: string; sock: string; opened: Set<string>; p: Policy; b: Board; o: Load; labels: Record<Field, string[]> };
+type List = { title: string; sig: string; current: number | null; rows: { id: string; title: string; author: string; date: string; attach: boolean }[] };
+type Ctx = { tab: Tab; own: string; sock: string; opened: Set<string>; p: Policy; b: Board; o: Load };
 const js = (c: Partial<Cmd>) => `(${pm.toString()})(${JSON.stringify(c)})`;
 const due = (o: Load) => { if (Date.now() > o.end) fail(); };
-const page = (x: Ctx, c: Partial<Cmd>) => evaluate(x.tab, js({ hosts: x.p.hosts, labels: x.labels, idArg: x.b.idArg ?? null, ...c }));
+const page = (x: Ctx, c: Partial<Cmd>) => evaluate(x.tab, js({ hosts: x.p.hosts, labels: LABELS, idArg: x.b.idArg ?? null, ...c }));
 
 async function go(x: Ctx, url: string) {
   if (!allowed(url, x.p.hosts)) fail();
@@ -279,31 +285,31 @@ async function listOf(x: Ctx, once = false): Promise<List | null> {
   }
 }
 
-// The pager's number link, else its next-block link (taken to land on the block's first page); null if unreachable.
+// The pager's number link, else its next-block link; the page reached must be the pager's current one. Null when no
+// link leads there (past the last page).
 async function pageTo(x: Ctx, l: List, to: number): Promise<List | null> {
-  for (let hops = 0, via = ""; hops < MAX_HOPS; hops++) {
+  for (let hops = 0; hops < MAX_HOPS; hops++) {
+    if (l.current === to) return l;
     const r = await move(x, { page: to, next: NEXT }, "ok", l.sig);
-    if (r === "missing") return via === "next" ? l : null;
+    if (r === "missing") return null;
     l = await listOf(x);
-    if (r === "page") return l;
-    via = r;
+    if (r === "page") return l.current === null || l.current === to ? l : fail();
   }
   return null;
 }
 
 const text = (v: unknown, max = MAX_TEXT, lines = false) => typeof v === "string"
   ? v.replace(lines ? /(?!\n)[\p{Cc}\p{Cf}]/gu : /[\p{Cc}\p{Cf}]/gu, " ").trim().slice(0, max) : fail();
-const rows = (l: List) => l.rows.slice(0, MAX_ROWS).map(r => ID.test(r.id) && typeof r.attach === "boolean"
+const rows = (l: List, max = MAX_ROWS) => l.rows.slice(0, max).map(r => ID.test(r.id) && typeof r.attach === "boolean"
   ? { title: text(r.title), author: text(r.author, 100), date: text(r.date, 40), attach: r.attach, id: r.id } : fail());
 const capped = <T>(a: T): T => JSON.stringify(a).length <= MAX_ANSWER ? a : fail();
 
 export async function portalMain(p: Policy, args: Args, sock: string, o: Load, out = OUT_DIR): Promise<Record<string, unknown>> {
   if (!validPolicy(p) || !Object.hasOwn(p.boards, args.board)) fail("refused");
   const b = p.boards[args.board]!;
-  const labels = Object.fromEntries(FIELDS.map(f => [f, [...(b.labels?.[f] ?? []), ...LABELS[f]]])) as Record<Field, string[]>;
   if (o.end - Date.now() < 2000) fail();
   return capped(await ownTab(sock, o.end, async (tab, own) => {
-    const x: Ctx = { tab, own, sock, opened: new Set(), p, b, o, labels };
+    const x: Ctx = { tab, own, sock, opened: new Set(), p, b, o };
     try { return await walk(x, args, out); } finally { for (const id of x.opened) await shut(x, id); }
   }, 2 << 20));
 }
@@ -316,17 +322,18 @@ async function walk(x: Ctx, args: Args, out: string): Promise<Record<string, unk
   let l = await listOf(x);
   if (args.op === "find") {
     const want = args.text.toLowerCase(), hits: Record<string, unknown>[] = [];
-    let n = 1, complete = false;
+    let n = 1, last = false;
     for (;; n++) {
-      hits.push(...rows(l).filter(r => r.title.toLowerCase().includes(want)).map(r => ({ ...r, page: n })));
+      hits.push(...rows(l, l.rows.length).filter(r => r.title.toLowerCase().includes(want)).map(r => ({ ...r, page: n })));
       const next = n < FIND_PAGES ? await pageTo(x, l, n + 1) : null;
-      if (!next) { complete = n < FIND_PAGES; break; }
+      if (!next) { last = n < FIND_PAGES; break; }
       l = next;
     }
-    return { main, title: text(l.title), rows: hits.slice(0, MAX_ROWS), pages: n, complete };
+    // complete: the last page was reached and no match was cut
+    return { main, title: text(l.title), rows: hits.slice(0, MAX_ROWS), count: hits.length, pages: n, complete: last && hits.length <= MAX_ROWS };
   }
   if (args.page !== 1) l = await pageTo(x, l, args.page) ?? fail("not_found");
-  if (args.op === "list") return { main, title: text(l.title), page: args.page, rows: rows(l) };
+  if (args.op === "list") return { main, title: text(l.title), page: args.page, rows: rows(l), more: l.rows.length > MAX_ROWS };
   if (!l.rows.some(r => r.id === args.id)) fail("not_found");
   await move(x, { id: args.id }, "not_found");
   const post = await page(x, { kind: "post", attach: b.attach }) as { title?: unknown; body?: unknown; files?: { name: string; size: string | null; href: string }[] } | null;

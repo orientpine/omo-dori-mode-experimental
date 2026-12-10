@@ -17,7 +17,7 @@ export const FILE = new Uint8Array(300_000).map((_, i) => (i * 7) & 255);
 type Log = { created: string[]; closed: string[]; listed: number; lockHeld: boolean[]; cmds: string[]; navs: string[];
   clicks: { tag: string; label: string }[]; popups: number; submits: number; fetches: number };
 // savedOpen: the portal menu opens its window through its own reference to window.open (the capture misses it).
-export type Site = { session: boolean; hugeFile?: boolean; htmlFile?: boolean; savedOpen?: boolean };
+export type Site = { session: boolean; hugeFile?: boolean; htmlFile?: boolean; savedOpen?: boolean; pages?: number; many?: boolean };
 
 type El = { tagName: string; textContent: string; attrs: Record<string, string>; parentElement: El | null; kids: El[];
   rows?: { cells: El[] }[]; base: string; onClick?: () => void };
@@ -35,6 +35,7 @@ export function fakeEdge(lock: string, site: Site) {
     getAttribute: (n: string) => e.attrs[n] ?? null,
     get parentElement() { return e.parentElement ? node(e.parentElement, win) : null; },
     querySelector: (q: string) => { const k = e.kids.find(x => x.tagName === q); return k ? node(k, win) : null; },
+    querySelectorAll: (q: string) => e.kids.filter(x => q.split(",").includes(x.tagName)).map(k => node(k, win)),
     get rows() { return e.rows?.map(r => ({ cells: r.cells.map(c => node(c, win)) })); },
     click: () => { log.clicks.push({ tag: e.tagName, label: e.textContent }); e.onClick?.(); },
     submit: () => { log.submits++; },
@@ -46,7 +47,7 @@ export function fakeEdge(lock: string, site: Site) {
       for (const k of [...e.kids, ...(e.rows ?? []).flatMap(r => r.cells)]) walk(k, e);
     };
     for (const e of els) walk(e, null);
-    const pick = (q: string) => flat.filter(e => q === "input[type=password]" ? e.tagName === "input" && e.attrs["type"] === "password" : e.tagName === q);
+    const pick = (q: string) => flat.filter(e => q === "input[type=password]" ? e.tagName === "input" && e.attrs["type"] === "password" : q.split(",").includes(e.tagName));
     win.location = { href, assign: (u: string) => { log.navs.push(u); go(win, u); } };
     win["document"] = { readyState: "complete", title, body: { innerText: text || flat.map(e => e.textContent).join(" ") },
       querySelectorAll: (q: string) => pick(q).map(e => node(e, win)), querySelector: (q: string) => pick(q).map(e => node(e, win))[0] ?? null };
@@ -68,13 +69,18 @@ export function fakeEdge(lock: string, site: Site) {
   const listPage = (top: Win, page: number): Win => {
     const f = win(); f["name"] = "main";
     const me = () => top.frames[0]!;
-    const rows = page === 1 ? [row(3, "BM1003", "Winter notice", false, me), row(2, "BM1002", "Lab schedule", true, me)]
-      : [row(1, "BM2002", "AX-MVP 발표자료 (1등, 2등)", true, me)];
-    const pager = [1, 2].map(n => Object.assign(el("a", String(n), { href: `javascript:bbslistGotoPage(${n})` }),
-      { onClick: () => { top.frames[0] = listPage(top, n); } }));
+    const rows = site.many ? Array.from({ length: 30 }, (_, i) => row(i, `BM${page}${i + 10}`, `AX item ${page}-${i}`, false, me))
+      : page === 1 ? [row(3, "BM1003", "Winter notice", false, me), row(2, "BM1002", "Lab schedule", true, me)]
+      : page === 2 ? [row(1, "BM2002", "AX-MVP 발표자료 (1등, 2등)", true, me)] : [row(1, `BM${page}01`, "Notice", false, me)];
+    // pages in blocks of ten: the current one is plain text, the next block a 다음 link
+    const total = site.pages ?? 2, block = page - 1 - ((page - 1) % 10);
+    const link = (label: string, n: number) => Object.assign(el("a", label, { href: `javascript:bbslistGotoPage(${n})` }),
+      { onClick: () => { top.frames[0] = listPage(top, n); } });
+    const pager = el("div", "", {}, [...Array.from({ length: Math.min(10, total - block) }, (_, i) => block + i + 1)
+      .map(n => n === page ? el("strong", String(n)) : link(String(n), n)), ...(block + 10 < total ? [link("다음", block + 11)] : [])]);
     doc(f, `${GW}/jsp/bbs/list.jsp`, "KIMM:ON board", [
       Object.assign(el("table"), { rows: [{ cells: ["번호", "제목", "첨부", "작성자", "등록일"].map(h => el("th", h)) }, ...rows] }),
-      ...pager, el("form")]);
+      pager, el("form")]);
     return f;
   };
   const go = (w: Win, url: string) => {
@@ -87,7 +93,7 @@ export function fakeEdge(lock: string, site: Site) {
       const handOff = `${GW}/custom/sso/index.jsp?pni_token=${SECRET.token}&BRDID=7`;
       const menu = Object.assign(el("a", "KIMM:ON", { href: "javascript:void(0)", onclick: "goMenu('kimmon')" }),
         { onClick: () => site.savedOpen ? popup(w, `${GW}/jsp/user/frame.jsp`) : (w["open"] as (u: string) => void)(handOff) });
-      return doc(w, MAIN, "Portal Main", [menu, el("a", "Mail", { href: "/mail" }), el("form")]);
+      return doc(w, MAIN, "Portal Main", [menu, el("form")]);
     }
     if (u.origin === GW && (u.pathname === "/custom/sso/index.jsp" || u.pathname === "/jsp/user/frame.jsp")) {
       doc(w, `${GW}/jsp/user/frame.jsp`, "KIMM Groupware", []);

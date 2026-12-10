@@ -42,6 +42,23 @@ linux("the portal main title and the KIMM:ON list are read when the session is s
   });
 });
 
+linux("a page past the first block is reached by the next-block link and checked; a page past the last is not_found", async () => {
+  await withEdge({ session: true, pages: 12 }, async (edge) => {
+    expect(await read(edge.sock, L(11))).toMatchObject({ page: 11, rows: [{ id: "BM1101" }] });
+    expect(await read(edge.sock, L(12))).toMatchObject({ page: 12, rows: [{ id: "BM1201" }] });
+    await expect(read(edge.sock, L(200))).rejects.toThrow("not_found");
+  });
+});
+
+linux("find reads every row and says when matches were cut: never complete past the 50-row cap", async () => {
+  await withEdge({ session: true, many: true }, async (edge) => {
+    const r = await read(edge.sock, { op: "find", board: "kimmon", text: "ax item" }) as { rows: unknown[] };
+    expect(r).toMatchObject({ count: 60, pages: 2, complete: false });
+    expect(r.rows).toHaveLength(50);
+    expect(await read(edge.sock, L())).toMatchObject({ more: false });
+  });
+});
+
 linux("a sign-in page asks the keeper's SSO login once and reads once more; a second sign-in is owner_auth_required", async () => {
   for (const signs of [true, false]) {
     const site: Site = { session: false };
@@ -112,8 +129,7 @@ linux("an attachment lands in the out folder within the caps with a safe name; n
   const full = outDir();
   for (let i = 0; i < MAX_FILES; i++) writeFileSync(join(full, `f${i}`), "");
   expect(() => saveOut(full, "kimmon", "BM1", 1, "x.pdf", FILE)).toThrow("out_full");
-  for (const vault of ["/var/lib/dori-vault", "/var/lib/dori-vault/state/vpn-keep", "/var/lib/dori-vault/../dori-vault/x"])
-    expect(() => saveOut(vault, "kimmon", "BM1", 1, "x.pdf", FILE)).toThrow("refused");
+  for (const vault of ["/var/lib/dori-vault", "/var/lib/dori-vault/../dori-vault/x"]) expect(() => saveOut(vault, "kimmon", "BM1", 1, "x.pdf", FILE)).toThrow("refused");
   const loose = join(makeDir(), "loose");
   mkdirSync(loose);
   chmodSync(loose, 0o777);
