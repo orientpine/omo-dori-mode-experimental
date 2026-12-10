@@ -19,11 +19,11 @@ from pathlib import Path
 
 V2_NAME = "root-vault-mis-status-v2-1.py"
 # MIS v2.1's installer (#609). Its PINS are the installed state this release requires.
-V2_PIN = "324227f6b87afce939994c78a4de0002dcd238be524000249efb2c01501b550f"
+V2_PIN = "22b3094bd8d201024dfd434cd9c43880c5f42753f9c59b88bf8eb3fa1921521a"
 PINS = {
-    "portal-read.ts": "daa9213b565af201503bd90c0eda2ca0b58a8abd3c3819bd0edef37f04810a7f",
+    "portal-read.ts": "3c5cc389944096d8f5233c8aaa2846fb3087cca5cfd001c24707230cb29c4a3f",
     "portal-owner-read": "651a9bc88f3527dd508fab43ea8fe8791c12f38ef031e988179449307773647d",
-    "portal-request.json": "b5c3bc0abc90aff771ff35f848799803f1354682fd2cf1f3ba0f5849e5fea917",
+    "portal-request.json": "43bc9f9f78ddaf615b2584ad15a95e704c937543aa280d2672fc74c3246359ba",
 }
 FILES = ("portal-read.ts", "portal-owner-read")
 POLICY = Path("etc/dori-vault/portal-sources.json")

@@ -1,6 +1,7 @@
 // Phase-2 named reads on the MIS status pattern: IRIS project status and company
-// board / library / education lists. Read-only: no login, draft, submit, detail
-// view of a document body, caller URL/selector or free search text. Each read
+// board / library / education lists. Read-only: no login of its own (one met
+// sign-in asks the keeper's SSO login once, as mis-status.ts does), draft,
+// submit, detail view of a document body, caller URL/selector or free search text. Each read
 // opens its own tab in the keeper's Edge under the keeper's lock, loads the
 // fixed page from the root-only private policy, reads configured columns and
 // closes that tab. The owner's other tabs are never listed, attached or closed.
@@ -10,7 +11,7 @@ import { createHash } from "node:crypto";
 import { run } from "../../scripts/src/run.ts";
 import { keepConfig, realDeps, stopTunnel, type Tunnel, vaultReadAllowed } from "./keep.ts";
 import { evaluate, guardedRead, type Load, load, ownTab, pageState, type Probe, probeRead } from "./mis-status.ts";
-import { lockPath, socketPath } from "./vault-edge.ts";
+import { askKeeperSso, lockPath, readWithSso, socketPath, SSO_WAIT_MS } from "./vault-edge.ts";
 
 export const requests = { iris: "portal.iris.lookup", company: "portal.company.lookup" } as const;
 type Group = keyof typeof requests;
@@ -50,8 +51,9 @@ export type Answer =
   | { fields: Record<string, string | number>; as_of: string }
   | { rows: { title: string; date: string }[]; count: number; complete: boolean; as_of: string };
 // The same per-read budget as mis-status.ts (its READ_MS, begin() and SCAN_RESERVE_MS,
-// not exported: that file is pinned byte-for-byte). vault-request SIGKILLs the helper
-// 30 s after start, so the read ends by 20 s and only the tab close remains after it.
+// not exported: that file is pinned byte-for-byte). Each read ends by 20 s after it
+// starts; the request's vault-request timeout covers one read, the keeper's SSO
+// login wait and one read more.
 const READ_MS = 20_000, MIN_START_MS = 2000, SCAN_RESERVE_MS = 3000;
 const begin = (o: Load) => { if (o.end - Date.now() < MIN_START_MS) fail(); };
 
@@ -389,12 +391,12 @@ if (import.meta.main) {
     const tunnel: Tunnel = {};
     const d = realDeps(c.options, (args, opts) => run(args, { ...opts, timeoutMs: 3500 }), undefined, tunnel, undefined, socketPath);
     const allowed = () => vaultReadAllowed(c.options, new Date());
-    const answer = await guardedRead(lockPath, allowed, d.state, async () => {
+    const answer = await readWithSso(() => guardedRead(lockPath, allowed, d.state, async () => {
       try {
         await d.ensureAgents("existing-edge"); // tunnel only; never launch Edge, submit credentials or retry login
         return await read();
       } finally { await stopTunnel(tunnel); }
-    });
+    }), () => askKeeperSso((ms) => Bun.sleep(ms), SSO_WAIT_MS), () => { budget.end = Date.now() + READ_MS; });
     console.log(JSON.stringify(answer));
   } catch (err) {
     const reason = err instanceof Error && ["keeper_busy", "vpn_unavailable", AUTH, "not_found"].includes(err.message) ? err.message : "unavailable";

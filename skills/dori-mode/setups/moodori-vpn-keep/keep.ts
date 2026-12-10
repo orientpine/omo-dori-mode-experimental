@@ -5,7 +5,7 @@
 // Secrets never pass through here as text to print: the account comes from credsCommand's stdout, the MOTP key from a file.
 import { createHmac } from "node:crypto";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { granted, lockPath, pageSocket, readyPath, socketPath, tryEdgeLock } from "./vault-edge.ts";
+import { answerSso, granted, lockPath, pageSocket, readyPath, socketPath, ssoRequestPath, ssoRequestWaiting, ssoResultPath, tryEdgeLock } from "./vault-edge.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { envFilePath, loadEnvFile } from "../../scripts/src/config.ts";
@@ -154,7 +154,8 @@ export const credsFrom = (out: string): [string, string] | null => {
 };
 
 // stopped: a stop whose pauseFile could not be written; it holds for as long as this keep runs (review 1 of #519)
-export type KeepState = { fails: number; stopped?: boolean; pcUnreachable?: boolean };
+// ssoFails: SSO logins that failed before the account was sent, in a row; ssoLast: when the last SSO login began
+export type KeepState = { fails: number; stopped?: boolean; pcUnreachable?: boolean; ssoFails?: number; ssoLast?: number };
 export type KeepDeps = {
   readonly paused: () => Promise<boolean>;
   readonly state: () => Promise<VpnState>;
@@ -168,6 +169,8 @@ export type KeepDeps = {
   readonly wait: (ms: number) => Promise<void>;
   readonly log: (line: string) => void;
   readonly granted?: (nowMs: number) => boolean; // root's window grant (default: vault-edge.ts granted)
+  readonly ssoLogin?: () => Promise<string>; // one company SSO login in the keeper's Edge: "OK", "OK already", or why not
+  readonly ssoSent?: () => boolean; // whether that login got as far as submitting the account
 };
 
 // A round counts by the connection, whatever the portal page said: once the account was sent (the login button was
@@ -291,11 +294,11 @@ const world = async (send: Send, frame: Frame): Promise<number> => {
 };
 // Types text only into the named field once it is found, emptied and focused, then checks the field holds that many
 // characters; any miss throws before (or right after) typing, so a secret never goes into another field or the next step.
-export const typeInto = async (send: Send, contextId: number, name: string, text: string): Promise<void> => {
-  const focused = await evalIn(send, contextId, `(()=>{const e=document.querySelector('[name=${name}]');if(!e)return false;e.value='';e.focus();return document.activeElement===e&&e.value===''})()`);
+export const typeInto = async (send: Send, contextId: number, name: string, text: string, selector = `[name=${name}]`): Promise<void> => {
+  const focused = await evalIn(send, contextId, `(()=>{const e=document.querySelector('${selector}');if(!e)return false;e.value='';e.focus();return document.activeElement===e&&e.value===''})()`);
   if (focused !== true) throw new KeeperLoginError(`${name} field not found or not focused`);
   await send("Input.insertText", { text });
-  const length = await evalIn(send, contextId, `(()=>{const e=document.querySelector('[name=${name}]');return e&&document.activeElement===e?e.value.length:-1})()`);
+  const length = await evalIn(send, contextId, `(()=>{const e=document.querySelector('${selector}');return e&&document.activeElement===e?e.value.length:-1})()`);
   // no length in the message: the log would keep the secret's length (and a field cut short at its maxlength, nearly it)
   if (length === -1) throw new KeeperLoginError(`${name} field lost focus while typing`);
   if (length !== text.length) throw new KeeperLoginError(`${name} field holds other text than was typed`);
@@ -372,6 +375,129 @@ export async function loginFlow(V: Cdp, vpnUrl: string, creds: () => Promise<[st
   await clickIn(V.send, c2, "OTP send button", `[...document.querySelectorAll('a')].find(a=>a.innerText.trim()==='전송')`);
   return (await waitFrame(/bookmark/, 15, 2000)) ? "OK" : `FAIL ${V.dialogs.join("|")}`;
 }
+// The company SSO (MooDori's kimm-cha-portal-login.js, ported): the login view with its OTP tab, the account and the
+// MOTP code typed only into their own focused fields, the page's loginProc(), then the portal main page. "OK" only
+// there ("OK already" when the session still holds); "no login page" when the view never shows its form. A lockout,
+// captcha or any other dialog ends it with that category only: a dialog's text may echo what was typed.
+export const SSO_URL = "https://sso.kimm.re.kr/sso/user/login/view";
+export const PORTAL_MAIN = "https://portal.kimm.re.kr/prt/main";
+const SSO_HOSTS = [new URL(SSO_URL).host, new URL(PORTAL_MAIN).host];
+const SSO_READY = `(()=>{const t=(document.body&&document.body.innerText)||'';if(/보안문자|자동입력 방지|captcha/i.test(t)||document.querySelector('[class*=captcha i],[id*=captcha i]'))return "captcha";return document.readyState==="complete"&&document.querySelector('#login_id')&&document.querySelector('#login_pwd')?"ready":"wait"})()`;
+const OTP_SHOWN = "!!(document.querySelector('#otp_code')&&document.querySelector('#otp_code').offsetParent)";
+const OTP_TAB = "[...document.querySelectorAll('a,button,li,span,div')].filter(e=>e.offsetParent&&(e.innerText||'').trim()==='OTP로그인').pop()";
+const WELCOME = "/님 환영합니다/.test((document.body&&document.body.innerText)||'')";
+export const ssoFailure = (dialogs: readonly string[], page = ""): string => {
+  const text = `${dialogs.join("\n")}\n${page}`;
+  if (/잠금|잠김|잠겼|잠긴|locked|lock out/i.test(text)) return "FAIL locked";
+  if (/보안문자|자동입력 방지|captcha/i.test(text)) return "FAIL captcha";
+  return dialogs.length ? "FAIL dialog" : "FAIL";
+};
+export async function ssoFlow(V: Cdp, creds: () => Promise<[string, string]>, motp: () => string, clock: Clock, onSend: (sent: boolean) => void = () => {}): Promise<string> {
+  const top = async (): Promise<Frame> => (await V.send("Page.getFrameTree")).result.frameTree.frame;
+  // loginProc() is the page's own function: it runs in the page's world, not the isolated one the fields are typed in
+  const inPage = async (expression: string): Promise<unknown> => {
+    const r = (await V.send("Runtime.evaluate", { expression, returnByValue: true }))?.result;
+    if (!r || r.exceptionDetails) throw new KeeperLoginError("page script failed on the SSO page");
+    return r.result?.value;
+  };
+  const pageText = async () => String(await inPage("((document.body&&document.body.innerText)||'').slice(0,2000)").catch(() => ""));
+  await V.send("Page.enable");
+  const nav = (await V.send("Page.navigate", { url: SSO_URL }))?.result;
+  if (nav?.errorText) throw new Error(`navigate: ${nav.errorText}`);
+  let ctx = 0;
+  let state: unknown = "wait";
+  for (let i = 0; i < 30 && state === "wait"; i++) {
+    await clock.sleep(500);
+    const f = await top();
+    if (f.url.startsWith(PORTAL_MAIN)) return "OK already";
+    ctx = await world(V.send, f);
+    state = await evalIn(V.send, ctx, SSO_READY);
+  }
+  if (state === "captcha") return "FAIL captcha";
+  if (state !== "ready") return "no login page";
+  // Since 2026-12-04 the view opens on its OTP tab and one loginProc() sends account and code; the tab is clicked only
+  // while the code field is hidden, since clicking it again resets the fields
+  if ((await evalIn(V.send, ctx, OTP_SHOWN)) !== true) {
+    await clickIn(V.send, ctx, "OTP login tab", OTP_TAB);
+    for (let i = 0; i < 6 && (await evalIn(V.send, ctx, OTP_SHOWN)) !== true; i++) await clock.sleep(500);
+  }
+  const oneStep = (await evalIn(V.send, ctx, OTP_SHOWN)) === true;
+  const [id, pw] = await creds();
+  await typeInto(V.send, ctx, "login_id", id, "#login_id");
+  await typeInto(V.send, ctx, "login_pwd", pw, "#login_pwd");
+  const fresh = async () => { const left = 30 - (Math.floor(clock.now() / 1000) % 30); if (left < 8) await clock.sleep(left * 1000 + 500); };
+  if (oneStep) { await fresh(); await typeInto(V.send, ctx, "otp_code", motp(), "#otp_code"); }
+  const submit = async () => {
+    if ((await inPage("typeof loginProc==='function'&&(setTimeout(()=>loginProc(),0),true)")) !== true) {
+      onSend(false);
+      throw new KeeperLoginError("the SSO login function is missing");
+    }
+  };
+  onSend(true);
+  await submit();
+  if (!oneStep) {
+    // the older two-step view shows the code field only after the account went
+    let shown = false;
+    for (let i = 0; i < 20 && !shown; i++) { await clock.sleep(700); shown = (await evalIn(V.send, ctx, OTP_SHOWN).catch(() => false)) === true; }
+    if (!shown) return ssoFailure(V.dialogs, await pageText());
+    await fresh();
+    await typeInto(V.send, ctx, "otp_code", motp(), "#otp_code");
+    await submit();
+  }
+  let url = "";
+  for (let i = 0; i < 25; i++) {
+    await clock.sleep(1000);
+    url = (await top()).url;
+    if (url.startsWith(PORTAL_MAIN)) return "OK";
+    if (V.dialogs.length) return ssoFailure(V.dialogs);
+  }
+  // the SSO hand-off can end on an error page while the session is already set: look once at the portal itself
+  if (/chrome-error|goSsoLogin/.test(url)) {
+    await clock.sleep(15_000);
+    await V.send("Page.navigate", { url: PORTAL_MAIN });
+    await clock.sleep(7000);
+    if ((await top()).url.startsWith(PORTAL_MAIN) && (await inPage(WELCOME).catch(() => false)) === true) return "OK";
+  }
+  return ssoFailure(V.dialogs, await pageText());
+}
+
+// One SSO login a read asked for, from the keeper's round. Never while paused or stopped, outside the window, with the
+// VPN down, or within SSO_GAP_MS of the last one. A failure once the account was sent, a lockout, captcha or dialog
+// stops the keeper as a VPN login failure does (pauseFile; no login of either kind until a human removes it); a
+// failure before that counts, and maxFails of them in a row stop it too. Answers one category the read can act on.
+export const SSO_GAP_MS = 120_000;
+export async function ssoTurn(o: KeepOptions, s: KeepState, d: KeepDeps, now: Date): Promise<string> {
+  if (!d.ssoLogin) return "unavailable";
+  if (!inWindowOrGranted(now, o, d.granted)) return "outside_window";
+  if (s.stopped || (await d.paused())) return "stopped";
+  if ((await d.state()) !== "UP") return "vpn_unavailable";
+  if (s.ssoLast !== undefined && now.getTime() - s.ssoLast < SSO_GAP_MS) return "too_soon";
+  s.ssoLast = now.getTime();
+  let r: string;
+  try {
+    await d.ensureAgents("existing-edge");
+    r = await d.ssoLogin();
+  } catch (error) {
+    r = loginError(error, "CDP/page failure");
+  }
+  d.log(`SSO_LOGIN ${r}`);
+  if (r === "OK" || r === "OK already") {
+    s.ssoFails = 0;
+    return "ok";
+  }
+  s.ssoFails = (s.ssoFails ?? 0) + 1;
+  const hard = d.ssoSent?.() === true || /^FAIL (locked|captcha|dialog)$/.test(r);
+  if (!hard && s.ssoFails < o.maxFails) return "failed";
+  const why = hard ? `SSO ${r}` : `SSO ${r} (${s.ssoFails} in a row)`;
+  const unsaved = await d.stop(why).then(() => "", (e: unknown) => (e instanceof Error ? e.message : String(e)));
+  if (unsaved) {
+    s.stopped = true;
+    d.log(`STOP_NOT_SAVED ${o.pauseFile} (${unsaved}): the SSO login failed; no login until this keep is restarted`);
+  } else d.log(`STOP the SSO login failed; no login until ${o.pauseFile} is removed`);
+  s.ssoFails = 0;
+  return "stopped";
+}
+
 const timeout = <T>(p: Promise<T>, ms: number, what: string, clock: Clock): Promise<T> =>
   Promise.race([p, clock.sleep(ms).then((): never => { throw new Error(`timeout ${what}`); })]);
 
@@ -433,11 +559,11 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
     if (typeof secret !== "string" || !secret) throw new KeeperLoginError("motpFile has no secret");
     return totp(secret, clock.now());
   };
-  const cdp = async (): Promise<Cdp> => {
-    const host = new URL(o.vpnUrl).host;
+  // a page of the keeper's Edge on one of hosts, else a new one opened at url
+  const cdp = async (url = o.vpnUrl, hosts = [new URL(url).host]): Promise<Cdp> => {
     const pages = (await (await http(`${base}/json/list`)).json()) as { type: string; url: string; webSocketDebuggerUrl: string }[];
-    const t = pages.find((x) => x.type === "page" && new URL(x.url || "about:blank").host === host)
-      ?? ((await (await http(`${base}/json/new?${o.vpnUrl}`, { method: "PUT" })).json()) as { webSocketDebuggerUrl: string });
+    const t = pages.find((x) => x.type === "page" && hosts.includes(new URL(x.url || "about:blank").host))
+      ?? ((await (await http(`${base}/json/new?${url}`, { method: "PUT" })).json()) as { webSocketDebuggerUrl: string });
     const ws = new WebSocket(sock ? pageSocket(t.webSocketDebuggerUrl, sock) : t.webSocketDebuggerUrl.replace(`127.0.0.1:${o.edgePort}`, `127.0.0.1:${o.cdpPort}`));
     let n = 0;
     const waiting = new Map<number, (m: any) => void>();
@@ -459,6 +585,16 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
       }), 10_000, method, clock);
     return { send, dialogs, close: () => ws.close() };
   };
+  let ssoSent = false;
+  const ssoLogin = async (): Promise<string> => {
+    ssoSent = false;
+    const V = await cdp(SSO_URL, SSO_HOSTS);
+    try {
+      return await ssoFlow(V, creds, motp, clock, (v) => { ssoSent = v; });
+    } finally {
+      V.close();
+    }
+  };
   let sent = false;
   const login = async (shortWait = false): Promise<string> => {
     sent = false;
@@ -476,6 +612,8 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
     ensureAgents,
     login,
     sent: () => sent,
+    ssoLogin,
+    ssoSent: () => ssoSent,
     // The pause file, then one row the lead's inbox monitor sees whether or not the pause file was written (the kind of
     // failure only, never the portal's text). An inbox that cannot be written is logged and
     // changes nothing; only an unwritten pause file rejects, so keepTick holds the stop in memory (STOP_NOT_SAVED).
@@ -483,10 +621,14 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
       const ts = new Date(clock.now()).toISOString();
       const unsaved = await Bun.write(o.pauseFile, `${ts} ${why}\n`).then(() => "", (e: unknown) => (e instanceof Error ? e.message : String(e)));
       // only the kind of failure goes out: FAIL and no cert carry the portal's dialog text, which may echo what was typed
-      const reason = `RELOGIN ${/^RELOGIN (FAIL|no cert|no otp field|ERR)\b/.exec(why)?.[1] ?? "other"}`;
+      const sso = why.startsWith("SSO ");
+      const reason = sso
+        ? `SSO ${/^SSO (FAIL locked|FAIL captcha|FAIL dialog|FAIL|no login page|ERR)\b/.exec(why)?.[1] ?? "other"}`
+        : `RELOGIN ${/^RELOGIN (FAIL|no cert|no otp field|ERR)\b/.exec(why)?.[1] ?? "other"}`;
       const until = unsaved ? `${o.pauseFile} could not be written, so no login until the keep is restarted` : `no login until ${o.pauseFile} is removed`;
+      const what = sso ? "the company SSO login failed" : "the account was sent and the VPN did not come up";
       try {
-        appendInboxRow(o.inbox, { ts, id: `vpn-keep-stop-${ts}`, kind: "vpn-keep-stop", reason, pauseFile: o.pauseFile, ...(unsaved ? { pauseNotSaved: unsaved } : {}), content: `VPN keep stopped (${reason}): the account was sent and the VPN did not come up; ${until}` });
+        appendInboxRow(o.inbox, { ts, id: `vpn-keep-stop-${ts}`, kind: "vpn-keep-stop", reason, pauseFile: o.pauseFile, ...(unsaved ? { pauseNotSaved: unsaved } : {}), content: `VPN keep stopped (${reason}): ${what}; ${until}` });
       } catch (e) {
         console.log(`${ts} STOP_NOTICE_FAILED ${o.inbox} (${e instanceof Error ? e.message : String(e)})`);
       }
@@ -530,7 +672,8 @@ export type KeepRunOptions = {
   readonly sleep: (ms: number) => Promise<void>;
   readonly now: () => Date;
   readonly print: (line: string) => void;
-  readonly vaultRound?: { lock: string; ready: string };
+  // ssoRequest/ssoResult: where a read asks for one SSO login and gets the answer (vault-edge.ts)
+  readonly vaultRound?: { lock: string; ready: string; ssoRequest?: string; ssoResult?: string };
 };
 
 // The config file is read again before every check, so "enabled": false (or a changed value) takes effect while it
@@ -577,6 +720,9 @@ export async function keepRun(path: string, r: KeepRunOptions): Promise<number> 
         wait = await keepTick(o, state, deps, r.now(), () => { healthy = true; });
         if (v && healthy && inWindowOrGranted(r.now(), o, deps.granted) && !(await deps.paused()))
           writeFileSync(v.ready, String(process.pid), { mode: 0o600 });
+        const ask = v?.ssoRequest, answer = v?.ssoResult;
+        const asked = ask && answer ? ssoRequestWaiting(ask) : undefined;
+        if (asked && ask && answer) answerSso(asked, await ssoTurn(o, state, deps, r.now()), ask, answer);
       } else wait = 1000;
     } catch (e) { deps.log(`ERR ${e instanceof Error ? e.message : String(e)}`); }
     finally { release?.(); }
@@ -584,7 +730,9 @@ export async function keepRun(path: string, r: KeepRunOptions): Promise<number> 
       await stopTunnel(tunnel);
       return 0;
     }
-    await r.sleep(wait);
+    // a read waiting for an SSO login is answered within about a second, not at the next round
+    if (v?.ssoRequest) for (let left = wait; left > 0 && !ssoRequestWaiting(v.ssoRequest); left -= 1000) await r.sleep(Math.min(1000, left));
+    else await r.sleep(wait);
   }
 }
 
@@ -601,7 +749,7 @@ if (import.meta.main) {
   process.exit(await keepRun(configPath(process.env), {
     once: process.argv.includes("--once"),
     makeDeps: (o, tunnel) => realDeps(o, run, realClock, tunnel, spawnTunnel, isolated ? socketPath : undefined),
-    ...(isolated ? { vaultRound: { lock: lockPath, ready: readyPath } } : {}),
+    ...(isolated ? { vaultRound: { lock: lockPath, ready: readyPath, ssoRequest: ssoRequestPath, ssoResult: ssoResultPath } } : {}),
     sleep: (ms) => Bun.sleep(ms),
     now: () => new Date(),
     print: (line) => console.log(`${new Date().toISOString()} ${line}`),

@@ -1,5 +1,6 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 
 // Both binaries run as the vault uid. The directory (0700) is provisioned by
 // root. Never unlink the lock: two open inodes would mean two owners.
@@ -7,6 +8,77 @@ export const vaultDir = "/var/lib/dori-vault/state/vpn-keep";
 export const lockPath = `${vaultDir}/edge.lock`;
 export const socketPath = `${vaultDir}/edge.sock`;
 export const readyPath = `${vaultDir}/portal-ready`;
+// A read that met the company sign-in asks the keeper for one SSO login: it writes ssoRequestPath (a 16-hex id), the
+// keeper answers in ssoResultPath (that id and a result category). Only the keeper holds the account; nothing else
+// crosses these files.
+export const ssoRequestPath = `${vaultDir}/sso-request`;
+export const ssoResultPath = `${vaultDir}/sso-result`;
+const SSO_ID = /^[0-9a-f]{16}$/;
+// How long a read waits for the keeper's SSO login (it wakes within a second; the login itself takes up to about a
+// minute). With one read before and one after, a request's vault-request timeout must cover 20 s + this + 20 s.
+export const SSO_WAIT_MS = 100_000;
+const readSmall = (path: string): string | undefined => {
+  let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return undefined; }
+  try {
+    const st = fstatSync(fd);
+    return st.isFile() && st.uid === process.geteuid?.() && st.size <= 256 ? readFileSync(fd, "utf8") : undefined;
+  } catch { return undefined; } finally { closeSync(fd); }
+};
+
+// Reader side: ask (or join a request already waiting) and wait up to waitMs for the keeper's answer to that id.
+// "timeout" when the keeper did not answer; a request of ours still there then is taken back.
+export async function askKeeperSso(sleep: (ms: number) => Promise<void>, waitMs: number, now: () => number = Date.now,
+  request = ssoRequestPath, result = ssoResultPath): Promise<string> {
+  let id = randomBytes(8).toString("hex");
+  let ours = true;
+  try {
+    const fd = openSync(request, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    try { writeSync(fd, `${id}\n`); } finally { closeSync(fd); }
+  } catch {
+    const waiting = readSmall(request)?.trim() ?? "";
+    if (!SSO_ID.test(waiting)) return "unavailable";
+    id = waiting;
+    ours = false;
+  }
+  for (const end = now() + waitMs; now() < end;) {
+    await sleep(500);
+    const answer = /^([0-9a-f]{16}) ([a-z_]+)\n?$/.exec(readSmall(result) ?? "");
+    if (answer?.[1] === id) return answer[2]!;
+  }
+  if (ours && readSmall(request)?.trim() === id) rmSync(request, { force: true });
+  return "timeout";
+}
+
+// Keeper side: the id of a waiting request, if one is there and well formed (a malformed one is removed).
+export function ssoRequestWaiting(request = ssoRequestPath): string | undefined {
+  const text = readSmall(request);
+  if (text === undefined) return undefined;
+  const id = text.trim();
+  if (SSO_ID.test(id)) return id;
+  rmSync(request, { force: true });
+  return undefined;
+}
+
+// Keeper side: the answer to that id (written whole, then renamed over the last one), then the request goes.
+export function answerSso(id: string, category: string, request = ssoRequestPath, result = ssoResultPath): void {
+  const tmp = `${result}.${process.pid}`;
+  const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o600);
+  try { writeSync(fd, `${id} ${category}\n`); } finally { closeSync(fd); }
+  renameSync(tmp, result);
+  if (readSmall(request)?.trim() === id) rmSync(request, { force: true });
+}
+
+// A read that met the sign-in asks the keeper once and, only on "ok", reads once more on a fresh budget. Any other
+// answer, or the sign-in again, stays owner_auth_required. The read never sees the account.
+export async function readWithSso<T>(attempt: () => Promise<T>, ask: () => Promise<string>, fresh: () => void): Promise<T> {
+  try { return await attempt(); }
+  catch (e) {
+    if (!(e instanceof Error && e.message === "owner_auth_required") || (await ask()) !== "ok") throw e;
+  }
+  fresh();
+  return await attempt();
+}
 
 // Root's one-shot permission to work outside the keep window: one expiry (epoch ms) in a regular file owned by root
 // and the vault group, mode 0640. Missing, expired, malformed, otherwise owned or moded, or more than GRANT_MAX_MS

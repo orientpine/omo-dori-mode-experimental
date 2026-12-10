@@ -1,5 +1,7 @@
-// No portal login, submission, detail view, arbitrary command or caller-provided
-// URL/selector. Each read opens its own tab in the keeper's Edge, loads the
+// No portal login of its own, submission, detail view, arbitrary command or
+// caller-provided URL/selector. A read that meets the company sign-in asks the
+// keeper once for its SSO login (vault-edge.ts) and reads once more; it never
+// sees the account. Each read opens its own tab in the keeper's Edge, loads the
 // fixed MIS list from the private site policy, reads it and closes that tab.
 // The owner's other tabs are never listed, attached to or closed.
 import { readFileSync } from "node:fs";
@@ -7,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { run } from "../../scripts/src/run.ts";
 import { keepConfig, realDeps, stopTunnel, type Tunnel, vaultReadAllowed } from "./keep.ts";
-import { lockPath, pageSocket, socketPath, tryEdgeLock } from "./vault-edge.ts";
+import { askKeeperSso, lockPath, pageSocket, readWithSso, socketPath, SSO_WAIT_MS, tryEdgeLock } from "./vault-edge.ts";
 
 const states = ["draft", "pending", "in_progress", "completed", "returned", "withdrawn"] as const;
 type State = typeof states[number];
@@ -25,10 +27,11 @@ type Site = {
 };
 // One absolute end time per read: every wait and every CDP call is clipped to it.
 export type Load = { sleep: (ms: number) => Promise<void>; end: number };
-// vault-request's capture() SIGKILLs a helper 30 s after starting it. The read (tab
-// open, page, menu, list) must end by READ_MS after the helper started: every CDP
-// call is clipped to that end and refused after it, so past it only the tab close
-// (2 s) remains and the helper ends near 22 s with its tab closed before the kill.
+// vault-request's capture() SIGKILLs a helper at its request's timeout. Each read (tab
+// open, page, menu, list) must end by READ_MS after it started: every CDP call is
+// clipped to that end and refused after it, so past it only the tab close (2 s)
+// remains. A read that asks the keeper's SSO login gets one more READ_MS after it, and
+// the request's timeout covers both reads and that wait (vault-edge.ts SSO_WAIT_MS).
 const READ_MS = 20_000;
 
 const AUTH = "owner_auth_required";
@@ -609,12 +612,12 @@ if (import.meta.main) {
     const tunnel: Tunnel = {};
     const d = realDeps(c.options, (args, opts) => run(args, { ...opts, timeoutMs: 3500 }), undefined, tunnel, undefined, socketPath);
     const allowed = () => vaultReadAllowed(c.options, new Date());
-    const answer = await guardedRead(lockPath, allowed, d.state, async () => {
+    const answer = await readWithSso(() => guardedRead(lockPath, allowed, d.state, async () => {
       try {
         await d.ensureAgents("existing-edge"); // tunnel only; never launch Edge, submit credentials or retry login
         return await read();
       } finally { await stopTunnel(tunnel); }
-    });
+    }), () => askKeeperSso((ms) => Bun.sleep(ms), SSO_WAIT_MS), () => { budget.end = Date.now() + READ_MS; });
     console.log(JSON.stringify(answer));
   } catch (err) {
     const reason = err instanceof Error && ["keeper_busy", "vpn_unavailable", AUTH].includes(err.message) ? err.message : "unavailable";

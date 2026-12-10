@@ -78,9 +78,29 @@ owner's STOP, `maxFails` -> `GIVEUP`, one check a minute and the MOTP-only login
 as inside the window. The keeper never disconnects the VPN; after a grant it is simply no longer kept, and the reads
 refuse again.
 
+### Company SSO login (vault keeper)
+
+The owner's order (2026-12-10): the vault signs in to the company SSO by itself, as MooDori's
+`kimm-cha-portal-login.js` did, and he never has to. A vault read (MIS status, portal reads) that meets the sign-in
+writes `state/vpn-keep/sso-request` (a random id only) and waits; the keeper answers within about a second, under its
+edge lock, with one category in `sso-result` (`ok`, `failed`, `stopped`, `vpn_unavailable`, `outside_window`,
+`too_soon`, `unavailable`). Only the keeper reads the account (`credsCommand`) and the MOTP key; the read never does.
+
+The login, in the keeper's own Edge: `https://sso.kimm.re.kr/sso/user/login/view` on its OTP tab (clicked only while
+the code field is hidden), the account and a fresh MOTP code typed only into their own focused fields (checked by
+length, never by value), the page's `loginProc()`, then `https://portal.kimm.re.kr/prt/main`. The older two-step view
+(the code field after the first `loginProc()`) works too; a session that still holds ends `OK already`.
+
+Safety, as for the VPN login: no SSO login while paused or stopped, outside the window (or grant), with the VPN down,
+or within 2 minutes of the last one. A failure once the account was submitted, a lockout, a captcha or any other
+dialog stops the keeper at once: the pause file and one inbox row naming only the category (`SSO FAIL`, `SSO FAIL
+locked`, `SSO FAIL captcha`, `SSO FAIL dialog`, ...), and no login of either kind until a human removes the pause
+file. A failure before the account went counts; `maxFails` of them in a row stop it the same way. Nothing retries on
+its own: each login answers one read's request.
+
 Log lines (`~/.dori/vpn-keep.log`): `VPN_KEEP_ON ...` at start, `DOWN` / `NOLOG`, `AGENT_RESTART`, `VPN_EDGE_RESTART`,
 `RELOGIN_DIRECT OK|FAIL` (result of the direct path; `OK` requires a verified tunnel), `PC_UNREACHABLE` / `PC_REACHABLE`,
-`RELOGIN OK|OK connected ...|OK portal, VPN still down ...|FAIL|no cert|no otp field|ERR ...`, `STOP the account was sent and the VPN did not come up; no login until <pauseFile> is removed`, `STOP_NOT_SAVED <pauseFile> (<why>): ... no login until this keep is restarted`, `GIVEUP after 3 fails, resting 15 min`, `UP after N failed rounds`, `ERR ...`. `VPN_KEEP_OFF` (exit 0)
+`RELOGIN OK|OK connected ...|OK portal, VPN still down ...|FAIL|no cert|no otp field|ERR ...`, `STOP the account was sent and the VPN did not come up; no login until <pauseFile> is removed`, `STOP_NOT_SAVED <pauseFile> (<why>): ... no login until this keep is restarted`, `GIVEUP after 3 fails, resting 15 min`, `UP after N failed rounds`, `ERR ...`, `SSO_LOGIN OK|OK already|FAIL|FAIL locked|FAIL captcha|FAIL dialog|no login page|ERR ...`, `STOP the SSO login failed; no login until <pauseFile> is removed`. `VPN_KEEP_OFF` (exit 0)
 when off, `VPN_KEEP_CONFIG_BAD` (exit 2) for an enabled config with a missing or wrong value. Neither the account nor
 the MOTP key or code is ever printed.
 
