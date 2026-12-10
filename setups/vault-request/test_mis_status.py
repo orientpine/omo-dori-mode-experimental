@@ -266,6 +266,60 @@ class MisStatus(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in s.keep.iterdir()), ["keep.ts"])
             self.assertFalse((s.lib / "mis-owner-read").exists())
 
+    def run_rollback(self, s, unit):
+        uid = os.geteuid()
+        pinned = dict(OLD_KEEP=hashlib.sha256(s.old).hexdigest(), cmd=unit,
+                      time=SimpleNamespace(sleep=lambda seconds: None, monotonic=lambda: 0.0))
+        with patch.dict(INSTALL["rollback"].__globals__, pinned):
+            INSTALL["rollback"](s.root, s.stage, uid, s.state / "pause", 60)
+
+    def test_rollback_drains_removes_and_restarts_and_a_busy_keeper_refuses_it(self):
+        with tempfile.TemporaryDirectory() as temp:
+            s = scratch(temp)
+            self.run_transaction(s, FakeUnit("RELOGIN OK connected after 1 agent restart", [True]))
+            conf = json.loads(s.cfg.read_text())
+            later = {"kakao.discord_card": {"kind": "card"}}
+            s.cfg.write_text(json.dumps({**conf, "requests": {**conf["requests"], **later}}))
+            installed = s.cfg.read_bytes()
+            busy = FakeUnit("DOWN", [])
+            with self.assertRaisesRegex(INSTALL["Stopped"], "^drain: keeper is not idle"):
+                self.run_rollback(s, busy)
+            self.assertEqual((busy.restarted(), s.cfg.read_bytes()), (0, installed))
+            self.assertEqual((s.keep / "keep.ts").read_bytes(), (SRC / "keep.ts").read_bytes())
+            self.assertFalse((s.state / "pause").exists())
+            idle = FakeUnit("VPN_KEEP_ON cfg", [True])
+            self.run_rollback(s, idle)
+            self.assertEqual(idle.restarted(), 1)
+            self.assertFalse((s.state / "pause").exists())
+            self.assertEqual(json.loads(s.cfg.read_text()), {**s.existing, "requests": {**s.existing["requests"], **later}})
+            self.assertEqual((s.keep / "keep.ts").read_bytes(), s.old)
+            self.assertFalse((s.lib / "mis-owner-read").exists())
+
+    def test_a_failed_remove_puts_back_what_it_changed(self):
+        uid = os.geteuid()
+        with tempfile.TemporaryDirectory() as temp:
+            s = scratch(temp)
+            pinned = dict(OLD_KEEP=hashlib.sha256(s.old).hexdigest(), OLD_TREE=INSTALL["tree"](s.root / INSTALL["SRC"], uid))
+            with patch.dict(INSTALL["apply"].__globals__, pinned):
+                INSTALL["apply"](s.root, s.stage, uid, uid)
+            installed = s.cfg.read_bytes()
+            real = INSTALL["replace"]
+
+            def failing(p, data, mode, group=None):
+                if p.name == "keep.ts" and data == s.old:
+                    raise OSError("disk full")
+                return real(p, data, mode, group)
+
+            with patch.dict(INSTALL["remove"].__globals__, replace=failing, OLD_KEEP=pinned["OLD_KEEP"]), \
+                    self.assertRaisesRegex(OSError, "disk full"):
+                INSTALL["remove"](s.root, s.stage, uid)
+            self.assertEqual(s.cfg.read_bytes(), installed)
+            self.assertEqual((s.keep / "keep.ts").read_bytes(), (SRC / "keep.ts").read_bytes())
+            self.assertTrue((s.lib / "mis-owner-read").exists())
+            with patch.dict(INSTALL["remove"].__globals__, OLD_KEEP=pinned["OLD_KEEP"]):
+                INSTALL["remove"](s.root, s.stage, uid)
+            self.assertEqual((s.keep / "keep.ts").read_bytes(), s.old)
+
     def test_a_failed_check_stops_naming_its_step_and_check_without_values(self):
         with tempfile.TemporaryDirectory() as temp:
             s = scratch(temp)
@@ -284,14 +338,17 @@ class MisStatus(unittest.TestCase):
                              capture_output=True, text=True, timeout=60)
         self.assertEqual((run.returncode, run.stdout), (1, ""))
         self.assertEqual(run.stderr, "mis-status v2.1 stopped at arguments: "
-                                     "run as root with --install|--probe --url <URL> [--defaults <file>]\n")
+                                     "run as root with --install|--probe --url <URL> [--defaults <file>], or --rollback\n")
 
-    def test_an_unexpected_error_shows_its_type_and_at_most_80_characters(self):
+    def test_an_unexpected_error_shows_its_type_and_only_a_path_or_parse_message(self):
         reason = INSTALL["reason"]
         self.assertEqual(reason(INSTALL["Precondition"]("a named check")), "a named check")
         self.assertEqual(reason(RuntimeError("keeper is not idle")), "keeper is not idle")
         self.assertEqual(reason(OSError("x" * 70 + "\n  " + "y" * 70)), "OSError: " + "x" * 70 + " " + "y" * 9)
-        self.assertEqual(reason(KeyError()), "KeyError")
+        # messages Python builds from input stay out
+        self.assertEqual(reason(KeyError("Fiction Owner")), "KeyError")
+        self.assertEqual(reason(ValueError("invalid literal for int() with base 10: 'Fiction Owner'")), "ValueError")
+        self.assertEqual(reason(subprocess.TimeoutExpired(["bun", "Fiction Owner"], 120)), "TimeoutExpired")
         self.assertEqual(str(INSTALL["Stopped"]("drain", json.JSONDecodeError("Expecting value", "", 0))),
                          "drain: JSONDecodeError: Expecting value: line 1 column 1 (char 0)")
 

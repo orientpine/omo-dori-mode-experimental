@@ -191,10 +191,10 @@ What it checks and does, in order:
    vault user, saved 0600) and the policy writer.
 
 A stop prints the step and the check, never a value:
-`mis-status v2.1 stopped at <arguments|preflight|pause|drain|apply|restart|probe>: <check>`,
-e.g. `... stopped at apply: vault state dir must be owned by dori-vault with no group-write or
-other access`. An unexpected error shows its type and at most the first 80 characters of
-its message; the owner value travels on stdin and getpass only, never in an exception.
+`mis-status v2.1 stopped at <arguments|preflight|pause|drain|apply|remove|restart|probe>: <check>`,
+e.g. `... stopped at apply: vault state dir must be owned by dori-vault with mode 0700, or 0750
+with dori-vault's own group`. An unexpected OSError or JSON parse error shows its type and at
+most the first 80 characters of its message; any other shows its type only.
 
 ### One Y with a defaults file
 
@@ -233,13 +233,16 @@ from the same stage. After installation the first operator check should select t
 owner's specified external-activity application in private; do not paste the real
 ID/result into the PR.
 
-Rollback (keeper drained the same way, `remove()`): refuses while portal reads v3's
+Rollback: `/usr/bin/python3 -I ./root-vault-mis-status-v2-1.py --rollback` from the install's
+stage. Same pause marker and drain as the install, then `remove()`, then a verified restart
+on #605. It refuses while portal reads v3's
 lookups are registered (roll portal v3 back first), when an installed file is no longer
 this release's (a later keeper change is never reverted) or the stage snapshot is not the
 #605 `keep.ts`, all before its first write; removes only `portal.mis.status` from
 the config as it is now, so every key another line added after the install stays;
-restores `before-mis-status/keep.ts`, removes `vault-edge.ts`, `mis-status.ts` and
-`mis-owner-read`, restarts the unit; delete `/etc/dori-vault/mis-status.json` if the
+restores `before-mis-status/keep.ts` and removes `vault-edge.ts`, `mis-status.ts` and
+`mis-owner-read`, putting all of it back if one of those writes fails; delete
+`/etc/dori-vault/mis-status.json` if the
 read should stop entirely. The saved `before-mis-status/requests.json` is only the
 installer's own in-run undo. Preserve all pause/approval state; never undo or restart
 someone else's transaction.

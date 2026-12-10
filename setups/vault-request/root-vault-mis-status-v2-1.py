@@ -61,12 +61,12 @@ def need(ok, what):
 
 def reason(e):
     """Why a step stopped, with no value in it: a precondition's label or this installer's own
-    RuntimeError text; anything else as its type and at most the first 80 characters of its
-    message. The owner value and the policy travel on stdin, getpass and files only, never in
-    an exception."""
+    RuntimeError text; an OSError or a JSON parse error as its type and at most the first 80
+    characters of its message (a path and an errno, or a parse position); anything else as its
+    type only, since Python puts input into other messages (KeyError, int(), command errors)."""
     if isinstance(e, (Precondition, RuntimeError)):
         return str(e)
-    text = " ".join(str(e).split())[:80]
+    text = " ".join(str(e).split())[:80] if isinstance(e, (OSError, json.JSONDecodeError)) else ""
     return f"{type(e).__name__}: {text}" if text else type(e).__name__
 
 
@@ -225,16 +225,25 @@ def remove(root, stage, uid):
     restore of the snapshot taken moments before in the same run."""
     files, cfg = paths(root), root / CFG
     root_dirs(root, uid, files, cfg)
-    for n, p in files.items():
-        need(digest(regular(p, uid)) == PINS[n], f"installed {n} must be MIS v2.1's: a later change is not rolled back")
+    current = {n: regular(p, uid) for n, p in files.items()}
+    for n, data in current.items():
+        need(digest(data) == PINS[n], f"installed {n} must be MIS v2.1's: a later change is not rolled back")
     old = regular(stage / "before-mis-status/keep.ts", uid)
     need(digest(old) == OLD_KEEP, "the stage's keep.ts snapshot must be the #605 keeper")
-    conf = without_mis(json.loads(regular(cfg, uid)))
+    original = regular(cfg, uid)
+    conf = without_mis(json.loads(original))
     st = cfg.stat()
-    replace(cfg, (json.dumps(conf, indent=2) + "\n").encode(), stat.S_IMODE(st.st_mode), st.st_gid)
-    replace(files["keep.ts"], old, 0o644)
-    for n in FILES[:-1]:
-        files[n].unlink(missing_ok=True)
+    try:
+        replace(cfg, (json.dumps(conf, indent=2) + "\n").encode(), stat.S_IMODE(st.st_mode), st.st_gid)
+        replace(files["keep.ts"], old, 0o644)
+        for n in FILES[:-1]:
+            files[n].unlink(missing_ok=True)
+    except BaseException:
+        # put back what this call changed, so a re-run starts from the same checked state
+        replace(cfg, original, stat.S_IMODE(st.st_mode), st.st_gid)
+        for n, data in current.items():
+            replace(files[n], data, 0o755 if n == "mis-owner-read" else 0o644)
+        raise
 
 
 def undo(root, stage):
@@ -504,9 +513,11 @@ def drain(pause, interval):
     return ident
 
 
-def transaction(root, stage, uid, pause, interval, cdp_port, vault_uid=VAULT_UID):
-    """Marker, drain, install and verified restart. The marker is ours only if we
-    created it, and it is removed on every outcome while it still holds our bytes."""
+@contextlib.contextmanager
+def maintenance(pause):
+    """Our pause marker fences the keeper for the body. An existing pause (STOP or another
+    maintenance) refuses; the marker is ours only if we created it, and it is removed on every
+    outcome while it still holds our bytes."""
     with step("pause"):
         if os.path.lexists(pause):
             raise RuntimeError("keeper pause file exists (STOP or another maintenance); it is never cleared here")
@@ -517,6 +528,30 @@ def transaction(root, stage, uid, pause, interval, cdp_port, vault_uid=VAULT_UID
         finally:
             os.close(fd)
     try:
+        yield
+    finally:
+        if pause.exists() and pause.read_bytes() == MARKER:
+            pause.unlink()
+
+
+def rollback(root, stage, uid, pause, interval):
+    """--rollback, from the install's stage: the install's marker and drain, remove(), then a
+    verified restart of the keeper on #605."""
+    with maintenance(pause):
+        with step("drain"):
+            ident = drain(pause, interval)
+        with step("remove"):
+            remove(root, stage, uid)
+        with step("restart"):
+            try:
+                restart(ident)
+            except Exception as e:
+                raise RuntimeError(f"MIS v2.1 removed; keeper restart FAILED ({reason(e)}); run: systemctl restart {UNIT}") from e
+
+
+def transaction(root, stage, uid, pause, interval, cdp_port, vault_uid=VAULT_UID):
+    """Marker, drain, install and verified restart."""
+    with maintenance(pause):
         with step("drain"):
             ident = drain(pause, interval)
         with step("apply"):
@@ -533,9 +568,6 @@ def transaction(root, stage, uid, pause, interval, cdp_port, vault_uid=VAULT_UID
                 except Exception as again:
                     back = f"FAILED ({reason(again)}); run: systemctl restart {UNIT}"
                 raise RuntimeError(f"install failed: {reason(e)}; files restored; previous keeper restart: {back}") from e
-    finally:
-        if pause.exists() and pause.read_bytes() == MARKER:
-            pause.unlink()
 
 
 def restart(previous):
@@ -615,14 +647,17 @@ def probe_and_policy(url, stage, defaults=None):
 
 def main(argv):
     with step("arguments"):
-        need(os.geteuid() == 0 and len(argv) in (3, 5) and argv[0] in ("--install", "--probe") and argv[1] == "--url"
-             and argv[3:4] in ([], ["--defaults"]), "run as root with --install|--probe --url <URL> [--defaults <file>]")
-        url = argv[2]
-        need(URL.fullmatch(url), "the URL must be one https address")
+        back = argv == ["--rollback"]
+        need(os.geteuid() == 0 and (back or len(argv) in (3, 5) and argv[0] in ("--install", "--probe") and argv[1] == "--url"
+                                    and argv[3:4] in ([], ["--defaults"])),
+             "run as root with --install|--probe --url <URL> [--defaults <file>], or --rollback")
         stage = Path.cwd()
         need(stage.parent == Path("/root") and stage.stat().st_uid == 0 and stat.S_IMODE(stage.stat().st_mode) == 0o700,
-             "run from a fresh root-owned 0700 stage under /root")
-        defaults = load_defaults(stage, argv[4] if len(argv) == 5 else None, 0)
+             "run from a root-owned 0700 stage under /root")
+        if not back:
+            url = argv[2]
+            need(URL.fullmatch(url), "the URL must be one https address")
+            defaults = load_defaults(stage, argv[4] if len(argv) == 5 else None, 0)
     with step("preflight"):
         vault = pwd.getpwnam("dori-vault")
         need(vault.pw_uid == VAULT_UID and vault.pw_dir == "/var/lib/dori-vault", "dori-vault must be uid 994 with home /var/lib/dori-vault")
@@ -630,8 +665,13 @@ def main(argv):
             for n, p in paths(Path("/")).items():
                 need(digest(regular(p, 0)) == PINS[n], f"installed {n} must be the MIS v2.1 pin")
         else:
-            staged(stage, 0)
-            keeper_pinned(Path("/"), 0)
+            if back:
+                need((stage / "before-mis-status").is_dir(), "--rollback runs from the MIS v2.1 install's stage")
+                # refused before the drain too; remove() checks everything again after it
+                without_mis(json.loads(regular(Path("/") / CFG, 0)))
+            else:
+                staged(stage, 0)
+                keeper_pinned(Path("/"), 0)
             for prop, wanted in [("LoadState", "loaded"), ("ActiveState", "active"), ("User", "dori-vault")]:
                 need(cmd("/usr/bin/systemctl", "show", "-p", prop, "--value", UNIT) == wanted, f"keeper unit {prop} must be {wanted}")
             keep = json.loads(regular(Path("/etc/dori-vault/vpn-keep.json"), 0))
@@ -639,6 +679,11 @@ def main(argv):
             need(pause.parent == Path("/") / STATE, "vpn-keep.json pauseFile must be in the vault state dir")
             interval = keep.get("intervalMs", 60000) / 1000
             need(0 < interval <= 300, "vpn-keep.json intervalMs must be above 0 and at most 300000")
+    if back:
+        rollback(Path("/"), stage, 0, pause, interval)
+        print("ROLLED BACK: keeper restarted on #605; portal.mis.status removed; "
+              "/etc/dori-vault/mis-status.json kept (delete it to drop the site policy too)", flush=True)
+        return
     if argv[0] == "--install":
         transaction(Path("/"), stage, 0, pause, interval, keep.get("cdpPort", 9224))
         print("INSTALLED; keeper restarted on the new release", flush=True)
