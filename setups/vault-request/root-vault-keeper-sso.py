@@ -20,6 +20,18 @@ PINS = {
 }
 # MIS v2.1 installers from before the keeper.sso guard that pin the same keeper files (#629's)
 PRIOR_V2 = frozenset({"64aef2eab2b94fb2a26c6d168bc042655843a60791f5ef58014c3721a34cf53e"})
+# Earlier MIS v2.1 installers that leave keeper.sso's files alone: each one's rollback first checks the installed keeper
+# files against its own pins, which are not this release's, or it has no rollback (from 464e0429 back to d14696b3)
+OLDER_V2 = frozenset({
+    "7de68e955aef09ddeb0fa183ae4db8f5a7289b3583e091d19f008048a573c790",
+    "f510a37368e3431e98036dfcfa81b1ad1550b0be622c827eabbd2c5edfd18683",
+    "e40bf77334083256c343108d411666435001d04fee8d647ae81bb75ed871fe37",
+    "324227f6b87afce939994c78a4de0002dcd238be524000249efb2c01501b550f",
+    "2629f5fdc43fc2dfb913b8267abdced9256325f19ad32cfbf066e07ebe873398",
+    "784cab60b01594a6b5c77b25ee047e33922ef71f9654eefca829d41ce334d9a7",
+    "ec3138e6e9a5aceec4a74e043c06dada2578e3bfc063a0dd9e1de60695804ed2",
+    "e55f5f38069c411dd9746c895b7a43e6cf2e3ca538a423449637c6b28158759a",
+})
 NAME = "keeper.sso"
 BACKUP = "before-keeper-sso"
 
@@ -36,14 +48,14 @@ def v2(stage, uid):
 def mis_stages(root, uid, base, guarded):
     """Each MIS v2.1 install stage (a /root stage holding its rollback snapshot) whose installer is not the guarded one
     staged here: its installer path and bytes. Its rollback runs that copy, so it is refreshed to wait for keeper.sso.
-    Only a known earlier installer (PRIOR_V2, by sha256; never executed) is refreshed; any other refuses the install."""
+    By sha256 only, never executed: PRIOR_V2 is refreshed, OLDER_V2 left as it is, any other refuses the install."""
     found = []
     for snap in sorted((root / "root").glob("*/before-mis-status")):
         st = snap.parent.lstat()
         base["need"](stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o077, "an MIS stage must be a root-owned 0700 directory")
         inst = snap.parent / V2_NAME
         old = base["regular"](inst, uid)
-        if old != guarded:
+        if old != guarded and base["digest"](old) not in OLDER_V2:
             base["need"](base["digest"](old) in PRIOR_V2, f"MIS stage {snap.parent.name} is from another release: roll it back or remove it first")
             found.append((inst, old))
     return found

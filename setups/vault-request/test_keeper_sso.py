@@ -89,7 +89,14 @@ class KeeperSso(unittest.TestCase):
                 d.chmod(0o700)
             uid = os.geteuid()
             base = INST["v2"](stage, uid)
-            known = patch.dict(INST["mis_stages"].__globals__, PRIOR_V2=frozenset({V2["digest"](old.encode())}))
+            # an earlier release's stage (r2) whose own rollback refuses on these keeper files is left as it is
+            r2 = root / "root" / "mis-status.r2"
+            (r2 / "before-mis-status").mkdir(parents=True, mode=0o700)
+            r2.chmod(0o700)
+            (r2 / INST["V2_NAME"]).write_text("# an earlier MIS v2.1 installer\n")
+            (r2 / INST["V2_NAME"]).chmod(0o600)
+            known = patch.dict(INST["mis_stages"].__globals__, PRIOR_V2=frozenset({V2["digest"](old.encode())}),
+                               OLDER_V2=frozenset({V2["digest"](b"# an earlier MIS v2.1 installer\n")}))
             # a stage installer that is neither the guarded one nor a known earlier one refuses the install, unexecuted
             (other / "before-mis-status").mkdir(parents=True, mode=0o700)
             other.chmod(0o700)
@@ -106,7 +113,7 @@ class KeeperSso(unittest.TestCase):
                 (stage / INST["BACKUP"]).rmdir()
             with known:
                 INST["apply"](root, stage, uid, base)
-            self.assertEqual((mis / INST["V2_NAME"]).read_text(), guarded)
+            self.assertEqual(((mis / INST["V2_NAME"]).read_text(), (r2 / INST["V2_NAME"]).read_text()), (guarded, "# an earlier MIS v2.1 installer\n"))
             self.assertEqual((mis / "before-mis-status" / "keep.ts").read_bytes(), b"the #605 keeper")
             refreshed = runpy.run_path(str(mis / INST["V2_NAME"]))
             with self.assertRaisesRegex(ValueError, "^keeper.sso is still registered"):
@@ -151,6 +158,8 @@ class KeeperSso(unittest.TestCase):
     def test_the_installer_is_executable_and_knows_the_prior_mis_installer(self):
         self.assertTrue(os.access(HERE / "root-vault-keeper-sso.py", os.X_OK))
         self.assertEqual(INST["PRIOR_V2"], frozenset({"64aef2eab2b94fb2a26c6d168bc042655843a60791f5ef58014c3721a34cf53e"}))
+        self.assertEqual(len(INST["OLDER_V2"]), 8)
+        self.assertFalse(INST["OLDER_V2"] & (INST["PRIOR_V2"] | {INST["V2_PIN"]}))
 
     def test_pins_match_the_release_files(self):
         listed = {n: h for h, n in (line.split("  ") for line in (HERE / "keeper-sso.sha256").read_text().splitlines())}

@@ -91,7 +91,8 @@ request `keeper.sso` (`keeper-sso.ts`, 130 s): one ask, the answer category on s
 not answer), exit 0 only on `ok`. `setups/vault-request/root-vault-keeper-sso.py --install` (files in `keeper-sso.sha256`)
 registers it and `--rollback` takes it out; MIS v2.1's keeper files must be installed, and MIS v2.1's own rollback
 refuses while `keeper.sso` is registered (the install refreshes each MIS v2.1 install stage's installer to that guarded
-version, keeping its snapshot; a stage of another release refuses the install).
+version, keeping its snapshot; a known earlier release's stage, whose rollback cannot run on these keeper files, is
+left as it is, and an unknown one refuses the install).
 
 The login, in the keeper's own Edge: `https://sso.kimm.re.kr/sso/user/login/view` on its OTP tab (clicked only while
 the code field is hidden), the account and a fresh MOTP code typed only into their own focused fields (checked by
