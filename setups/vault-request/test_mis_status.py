@@ -274,6 +274,8 @@ class MisStatus(unittest.TestCase):
                         {**conf, "requests": {**conf["requests"], **portal}})
             refused("^keeper.sso is still registered: run root-vault-keeper-sso.py --rollback first$",
                     {**conf, "requests": {**conf["requests"], "keeper.sso": {"kind": "read"}}})
+            refused("^keeper.open is still registered: run root-vault-keeper-open.py --rollback first$",
+                    {**conf, "requests": {**conf["requests"], "keeper.open": {"kind": "read"}}})
             refused("^dori-vault.json must hold a requests object$", {**conf, "requests": []})
             # a keeper change after MIS v2.1 is never reverted, and only the #605 snapshot is restored
             installed = (s.keep / "keep.ts").read_bytes()

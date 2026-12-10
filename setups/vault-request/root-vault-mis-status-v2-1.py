@@ -41,7 +41,7 @@ PRE_COMBINED_KEEP = "80a58c885cf3eb22975b4c44f98e389873cd4bf3f8a77c4801dc348dde4
 BASE_CHECKER = "db9e57699fa631deebc30fc6f3ecc27fe03670baaa6c40727da2d9b39f93c15a"
 FILES = ("vault-edge.ts", "mis-status.ts", "mis-owner-read", "keep.ts")
 PINS = {
-    "vault-edge.ts": "697ec69fd001f16be30faf86a2409d0e266becb312784e4e85134b500002fbd7",
+    "vault-edge.ts": "23582206cc3c1aad258b4e6c733670b39fb98d7463b5abcaa39b2eff31c3e5c9",
     "mis-status.ts": "26ac1df0be158cc3add9758471d41d6047025b7a420e9603b0b8a95044f03a56",
     "mis-owner-read": "ccad72b54988270d026bc58c30511248238fee2b2c4a0bc01f4669364549d6e6",
     "keep.ts": "7f0858d2f5b1ea00d669123fd6fea2e4679732a7d9dc9fbe7016310f5177b411",
@@ -231,6 +231,7 @@ def without_mis(conf):
     need(isinstance(conf.get("requests"), dict), "dori-vault.json must hold a requests object")
     need(not set(PORTAL_V3) & set(conf["requests"]), "portal reads v3 is still registered: run its rollback first")
     need("keeper.sso" not in conf["requests"], "keeper.sso is still registered: run root-vault-keeper-sso.py --rollback first")
+    need("keeper.open" not in conf["requests"], "keeper.open is still registered: run root-vault-keeper-open.py --rollback first")
     return {**conf, "requests": {k: v for k, v in conf["requests"].items() if k != "portal.mis.status"}}
 
 

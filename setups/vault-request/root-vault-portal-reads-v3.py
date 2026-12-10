@@ -19,7 +19,7 @@ from pathlib import Path
 
 V2_NAME = "root-vault-mis-status-v2-1.py"
 # MIS v2.1's installer (#609). Its PINS are the installed state this release requires.
-V2_PIN = "49656475dc665b07f6713a1854a09d1129e292516e6deec1bfb051ea90fb4c08"
+V2_PIN = "ccd51d43315abd5d1357e4d9f5634815c3a73fbfef7a66637350be2be21317be"
 PINS = {
     "portal-read.ts": "3c5cc389944096d8f5233c8aaa2846fb3087cca5cfd001c24707230cb29c4a3f",
     "portal-owner-read": "651a9bc88f3527dd508fab43ea8fe8791c12f38ef031e988179449307773647d",
