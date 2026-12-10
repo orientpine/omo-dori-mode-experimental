@@ -18,6 +18,8 @@ PINS = {
     "keeper-sso.ts": "d973a58c5b0573627a7578af2c071400bd49e3ac5a503585e64e7eb5f08a4745",
     "keeper-sso-request.json": "452398449bccada37260b1a8e51264576013867047c84d253e67eb9171eeafea",
 }
+# MIS v2.1 installers from before the keeper.sso guard that pin the same keeper files (#629's)
+PRIOR_V2 = frozenset({"64aef2eab2b94fb2a26c6d168bc042655843a60791f5ef58014c3721a34cf53e"})
 NAME = "keeper.sso"
 BACKUP = "before-keeper-sso"
 
@@ -33,8 +35,8 @@ def v2(stage, uid):
 
 def mis_stages(root, uid, base, guarded):
     """Each MIS v2.1 install stage (a /root stage holding its rollback snapshot) whose installer is not the guarded one
-    staged here: its installer path and bytes. Its rollback runs that copy, so it is refreshed to wait for keeper.sso;
-    one that pins other keeper files than this release refuses the install."""
+    staged here: its installer path and bytes. Its rollback runs that copy, so it is refreshed to wait for keeper.sso.
+    Only a known earlier installer (PRIOR_V2, by sha256; never executed) is refreshed; any other refuses the install."""
     found = []
     for snap in sorted((root / "root").glob("*/before-mis-status")):
         st = snap.parent.lstat()
@@ -42,14 +44,14 @@ def mis_stages(root, uid, base, guarded):
         inst = snap.parent / V2_NAME
         old = base["regular"](inst, uid)
         if old != guarded:
-            base["need"](runpy.run_path(str(inst)).get("PINS") == base["PINS"],
-                         f"MIS stage {snap.parent.name} is from another release: roll it back or remove it first")
+            base["need"](base["digest"](old) in PRIOR_V2, f"MIS stage {snap.parent.name} is from another release: roll it back or remove it first")
             found.append((inst, old))
     return found
 
 
 def apply(root, stage, uid, base):
-    """The request goes last; a failure puts back what this run changed."""
+    """The request goes last. A failure puts back, newest first, each change this run made (replace() is atomic, so a
+    failed write changed nothing); one that cannot be put back is named."""
     need, regular, digest, replace = base["need"], base["regular"], base["digest"], base["replace"]
     data = {n: regular(stage / n, uid) for n in PINS}
     need(all(digest(b) == PINS[n] for n, b in data.items()), "staged release files must match the installer's pins")
@@ -62,6 +64,7 @@ def apply(root, stage, uid, base):
     base["root_dirs"](root, uid, {"keeper-sso.ts": target}, cfg)
     original = regular(cfg, uid)
     conf = json.loads(original)
+    need(isinstance(conf.get("requests"), dict), "dori-vault.json must hold a requests object")
     need(NAME not in conf["requests"] and not os.path.lexists(target), "keeper.sso or its file is already present")
     guarded = regular(stage / V2_NAME, uid)
     stages = mis_stages(root, uid, base, guarded)
@@ -69,17 +72,25 @@ def apply(root, stage, uid, base):
     backup.mkdir(mode=0o700)  # no overwriting the first snapshot on a retry
     replace(backup / "requests.json", original, 0o600)
     st = cfg.stat()
+    done = []
     try:
-        for inst, _ in stages:
-            replace(inst, guarded, stat.S_IMODE(inst.stat().st_mode))
+        for inst, old in stages:
+            mode = stat.S_IMODE(inst.stat().st_mode)
+            replace(inst, guarded, mode)
+            done.append((inst.parent.name, lambda inst=inst, old=old, mode=mode: replace(inst, old, mode)))
         replace(target, data["keeper-sso.ts"], 0o644)
+        done.append(("keeper-sso.ts", lambda: target.unlink(missing_ok=True)))
         conf["requests"].update(spec)
         replace(cfg, (json.dumps(conf, indent=2) + "\n").encode(), stat.S_IMODE(st.st_mode), st.st_gid)
-    except BaseException:
-        replace(cfg, original, stat.S_IMODE(st.st_mode), st.st_gid)
-        target.unlink(missing_ok=True)
-        for inst, old in stages:
-            replace(inst, old, stat.S_IMODE(inst.stat().st_mode))
+    except BaseException as e:
+        stuck = []
+        for what, undo in reversed(done):
+            try:
+                undo()
+            except Exception:
+                stuck.append(what)
+        if stuck:
+            raise RuntimeError("apply failed and could not put back: " + ", ".join(stuck)) from e
         raise
 
 
@@ -89,8 +100,8 @@ def remove(root, uid, base):
     target, cfg = root / base["KEEP"] / "keeper-sso.ts", root / base["CFG"]
     base["root_dirs"](root, uid, {"keeper-sso.ts": target}, cfg)
     need(base["digest"](regular(target, uid)) == PINS["keeper-sso.ts"], "installed keeper-sso.ts must be this release's")
-    original = regular(cfg, uid)
-    conf = json.loads(original)
+    conf = json.loads(regular(cfg, uid))
+    need(isinstance(conf.get("requests"), dict), "dori-vault.json must hold a requests object")
     need(NAME in conf["requests"], "keeper.sso is not registered")
     del conf["requests"][NAME]
     st = cfg.stat()

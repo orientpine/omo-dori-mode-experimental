@@ -6,6 +6,7 @@ import stat
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 KEEP_SRC = HERE.parents[1] / "skills/dori-mode/setups/moodori-vpn-keep"
@@ -88,12 +89,13 @@ class KeeperSso(unittest.TestCase):
                 d.chmod(0o700)
             uid = os.geteuid()
             base = INST["v2"](stage, uid)
-            # a stage of another release (other pins) refuses the install with nothing written
+            known = patch.dict(INST["mis_stages"].__globals__, PRIOR_V2=frozenset({V2["digest"](old.encode())}))
+            # a stage installer that is neither the guarded one nor a known earlier one refuses the install, unexecuted
             (other / "before-mis-status").mkdir(parents=True, mode=0o700)
             other.chmod(0o700)
-            (other / INST["V2_NAME"]).write_text(old.replace(V2["PINS"]["keep.ts"], "0" * 64))
+            (other / INST["V2_NAME"]).write_text("raise SystemExit('executed')\n")
             (other / INST["V2_NAME"]).chmod(0o600)
-            with self.assertRaisesRegex(ValueError, "another release"):
+            with known, self.assertRaisesRegex(ValueError, "another release"):
                 INST["apply"](root, stage, uid, base)
             self.assertEqual(((mis / INST["V2_NAME"]).read_text(), json.loads(cfg.read_text())), (old, {"requests": {}}))
             (other / INST["V2_NAME"]).unlink()
@@ -102,12 +104,53 @@ class KeeperSso(unittest.TestCase):
             (stage / INST["BACKUP"] / "requests.json").unlink(missing_ok=True)
             if (stage / INST["BACKUP"]).exists():
                 (stage / INST["BACKUP"]).rmdir()
-            INST["apply"](root, stage, uid, base)
+            with known:
+                INST["apply"](root, stage, uid, base)
             self.assertEqual((mis / INST["V2_NAME"]).read_text(), guarded)
             self.assertEqual((mis / "before-mis-status" / "keep.ts").read_bytes(), b"the #605 keeper")
             refreshed = runpy.run_path(str(mis / INST["V2_NAME"]))
             with self.assertRaisesRegex(ValueError, "^keeper.sso is still registered"):
                 refreshed["without_mis"](json.loads(cfg.read_text()))
+
+    def test_a_failed_write_puts_back_only_what_was_changed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root, stage = Path(temp) / "root", Path(temp) / "stage"
+            stage.mkdir()
+            cfg = root / V2["CFG"]
+            for d in (root / V2["KEEP"], root / V2["LIB"], cfg.parent):
+                d.mkdir(parents=True)
+            for n, p in V2["paths"](root).items():
+                p.write_bytes(((HERE if n == "mis-owner-read" else KEEP_SRC) / n).read_bytes())
+            cfg.write_text(json.dumps({"requests": {}}))
+            for n in (*INST["PINS"], INST["V2_NAME"]):
+                (stage / n).write_bytes(((KEEP_SRC if n.endswith(".ts") else HERE) / n).read_bytes())
+            for f in [root, *root.rglob("*"), *stage.iterdir()]:
+                f.chmod(0o755 if f.is_dir() else 0o600)
+            uid = os.geteuid()
+            base = INST["v2"](stage, uid)
+            target = root / V2["KEEP"] / "keeper-sso.ts"
+            real = base["replace"]
+            for failing in (cfg, target):
+                def replace(p, *a, failing=failing):
+                    if p == failing:
+                        raise OSError(28, "No space left on device")
+                    return real(p, *a)
+                with patch.dict(base, replace=replace), self.assertRaises(OSError):
+                    INST["apply"](root, stage, uid, base)
+                self.assertEqual((json.loads(cfg.read_text()), target.exists()), ({"requests": {}}, False))
+                (stage / INST["BACKUP"] / "requests.json").unlink()
+                (stage / INST["BACKUP"]).rmdir()
+            cfg.write_text(json.dumps({"requests": []}))
+            with self.assertRaisesRegex(ValueError, "^dori-vault.json must hold a requests object$"):
+                INST["apply"](root, stage, uid, base)
+            with self.assertRaisesRegex(ValueError, "^dori-vault.json must hold a requests object$"):
+                target.write_bytes((KEEP_SRC / "keeper-sso.ts").read_bytes())
+                target.chmod(0o600)
+                INST["remove"](root, uid, base)
+
+    def test_the_installer_is_executable_and_knows_the_prior_mis_installer(self):
+        self.assertTrue(os.access(HERE / "root-vault-keeper-sso.py", os.X_OK))
+        self.assertEqual(INST["PRIOR_V2"], frozenset({"64aef2eab2b94fb2a26c6d168bc042655843a60791f5ef58014c3721a34cf53e"}))
 
     def test_pins_match_the_release_files(self):
         listed = {n: h for h, n in (line.split("  ") for line in (HERE / "keeper-sso.sha256").read_text().splitlines())}
