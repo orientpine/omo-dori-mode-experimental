@@ -44,7 +44,7 @@ PINS = {
     "vault-edge.ts": "697ec69fd001f16be30faf86a2409d0e266becb312784e4e85134b500002fbd7",
     "mis-status.ts": "2195d38ef632ca937c6f9311f72fdf707f7df2c25faad32970cf16d30ca9bb56",
     "mis-owner-read": "ccad72b54988270d026bc58c30511248238fee2b2c4a0bc01f4669364549d6e6",
-    "keep.ts": "60fa25861ff411ad0cf947eea4717e00801c17a51a2fdd7fa0d7bbe90a1aa635",
+    "keep.ts": "24a0be70021c612bb04d96d8f2a5f50940f5c49640d83326e87c6543d04f2f0d",
     "mis-request.json": "5b6815aa856793421485c2798d495d77c258cdff35018257ea105d85a6128670",
 }
 STATES = ("draft", "pending", "in_progress", "completed", "returned", "withdrawn")

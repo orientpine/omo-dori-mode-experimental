@@ -2,58 +2,10 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { keepConfig, keepRun, PORTAL_MAIN, realDeps, SSO_GAP_MS, SSO_URL, ssoFlow, ssoTurn, type Cdp, type KeepDeps, type KeepOptions } from "../../setups/moodori-vpn-keep/keep.ts";
+import { keepConfig, keepRun, PORTAL_MAIN, realDeps, SSO_GAP_MS, SSO_URL, ssoFlow, ssoTurn, type KeepDeps, type KeepOptions } from "../../setups/moodori-vpn-keep/keep.ts";
 import { answerSso, askKeeperSso, readWithSso, SSO_WAIT_MS, ssoRequestWaiting, tryEdgeLock } from "../../setups/moodori-vpn-keep/vault-edge.ts";
 
-// Fictional account and code: no test output, log, answer or stop reason may ever hold them.
-const ID = "SECRET-ID-41", PW = "SECRET-PW-97", CODE = "123456";
-const leaks = (texts: unknown[]) => texts.filter((t) => [ID, PW, CODE].some((s) => JSON.stringify(t).includes(s)));
-const clock = { now: () => 15_000, sleep: async () => {} };
-
-// The company SSO view in the keeper's Edge. oneStep: the code field shows from the start (since 2026-12-04), else it
-// shows after the first loginProc(); after: what the portal does once the account is in (the portal main page, a
-// dialog as for a wrong password that echoes it, or a lockout dialog); captcha: the view asks for one; already: the
-// session still holds, so the view moves on to the portal by itself; stale: a dialog came before the account went.
-type View = { oneStep?: boolean; after?: "portal" | "wrong" | "locked"; captcha?: boolean; already?: boolean; stale?: boolean };
-const fakeSso = (v: View) => {
-  const pg = { url: v.already ? PORTAL_MAIN : SSO_URL, otp: v.oneStep === true, focused: "", typed: {} as Record<string, number>, steps: [] as string[], creds: 0 };
-  const dialogs: string[] = v.stale ? ["세션이 만료되었습니다"] : [];
-  const out = (value: unknown) => ({ result: { result: { value } } });
-  const V: Cdp = {
-    dialogs,
-    close: () => {},
-    send: async (method, params = {}) => {
-      if (method === "Page.getFrameTree") return { result: { frameTree: { frame: { id: "top", url: pg.url } } } };
-      if (method === "Page.createIsolatedWorld") return { result: { executionContextId: 7 } };
-      if (method === "Page.navigate") { pg.url = v.already && params["url"] === SSO_URL ? PORTAL_MAIN : String(params["url"]); return { result: {} }; }
-      if (method === "Input.insertText") { pg.typed[pg.focused] = String(params["text"]).length; pg.steps.push(`type ${pg.focused}`); return {}; }
-      if (method !== "Runtime.evaluate") return {};
-      const x = String(params["expression"]);
-      if (x.includes("captcha")) return out(v.captcha ? "captcha" : "ready");
-      if (x.startsWith("!!(document.querySelector('#otp_code')")) return out(pg.otp);
-      if (x.includes("OTP로그인")) { pg.steps.push("otp tab"); return out(true); }
-      if (x.includes("e.focus()")) { pg.focused = /querySelector\('([^']+)'\)/.exec(x)?.[1] ?? ""; return out(true); }
-      if (x.includes("e.value.length")) return out(pg.typed[/querySelector\('([^']+)'\)/.exec(x)?.[1] ?? ""] ?? 0);
-      if (x.includes("loginProc")) {
-        pg.steps.push("loginProc");
-        if (!pg.otp) pg.otp = true; // the two-step view shows the code field now
-        else if (v.after === "wrong") dialogs.push(`비밀번호가 일치하지 않습니다 (${PW})`);
-        else if (v.after === "locked") dialogs.push("계정이 잠겼습니다. 관리자에게 문의하세요");
-        else pg.url = PORTAL_MAIN;
-        return out(true);
-      }
-      return out("");
-    },
-  };
-  const creds = async (): Promise<[string, string]> => { pg.creds++; return [ID, PW]; };
-  return { V, pg, creds };
-};
-const flow = async (v: View) => {
-  const f = fakeSso(v);
-  const sent: boolean[] = [];
-  const r = await ssoFlow(f.V, f.creds, () => CODE, clock, (s) => sent.push(s));
-  return { r, steps: f.pg.steps, typed: f.pg.typed, creds: f.pg.creds, sent };
-};
+import { clock, CODE, fakeSso, flow, ID, leaks, PW } from "./moodori-vpn-keep-sso-fake.ts";
 
 test("SSO page, account and code, then the portal: the one-step view and the older two-step one both end OK", async () => {
   const one = await flow({ oneStep: true, after: "portal" });
@@ -99,6 +51,35 @@ test("a wrong password or a lockout sends the account once and ends with its cat
   expect([wrong, locked].map((f) => f.steps.filter((s) => s === "loginProc").length)).toEqual([1, 1]);
   expect({ creds: captcha.creds, sent: captcha.sent }).toEqual({ creds: 0, sent: [] });
   expect(leaks([wrong, locked, captcha])).toEqual([]);
+  expect([wrong, locked, captcha].map((f) => f.steps.includes("reopen portal"))).toEqual([false, false, false]); // a dialog pauses at once
+});
+
+// 2026-12-10: the keeper's flows often miss their final page while the login itself went through. A false pause calls
+// on the owner's hand, the worst outcome (he asked why he should log in at all), so the reopened portal decides.
+test("a login that went through but never showed its final page is OK when the reopened portal greets the owner", async () => {
+  const set = await flow({ oneStep: true, after: "settled" });
+  expect({ r: set.r, last: set.steps.slice(-2), sent: set.sent }).toEqual({ r: "OK", last: ["loginProc", "reopen portal"], sent: [true] });
+});
+
+test("the same ending without the greeting is still a post-send failure that pauses the keeper", async () => {
+  const unset = await flow({ oneStep: true, after: "settled-no-welcome" });
+  expect({ r: unset.r, last: unset.steps.slice(-2) }).toEqual({ r: "FAIL", last: ["loginProc", "reopen portal"] });
+});
+
+test("the keeper's turn on a set session that missed its final page answers ok with no pause, and the read retries once", async () => {
+  const o = options();
+  const turn = async (after: "settled" | "settled-no-welcome") => {
+    const f = fakeSso({ oneStep: true, after });
+    let sent = false;
+    const { d, calls } = keeper([]);
+    const real: KeepDeps = { ...d, ssoLogin: () => ssoFlow(f.V, f.creds, () => CODE, clock, (s) => { sent = s; }), ssoSent: () => sent };
+    return { answer: await ssoTurn(o, { fails: 0 }, real, MON_10_KST), stops: calls.filter((c) => c.startsWith("stop:")) };
+  };
+  expect(await turn("settled")).toEqual({ answer: "ok", stops: [] });
+  expect(await turn("settled-no-welcome")).toEqual({ answer: "stopped", stops: ["stop:SSO FAIL"] });
+  let reads = 0;
+  const read = async () => { if (reads++ === 0) throw new Error("owner_auth_required"); return "list"; };
+  expect([await readWithSso(read, async () => (await turn("settled")).answer, () => {}), reads]).toEqual(["list", 2]);
 });
 
 const MON_10_KST = new Date("2026-11-02T01:00:00Z");

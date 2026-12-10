@@ -92,8 +92,10 @@ length, never by value), the page's `loginProc()`, then `https://portal.kimm.re.
 (the code field after the first `loginProc()`) works too; a session that still holds ends `OK already`.
 
 Safety, as for the VPN login: no SSO login while paused or stopped, outside the window (or grant), with the VPN down,
-or within 2 minutes of the last one. A failure once the account was submitted, a lockout, a captcha or any other
-dialog stops the keeper at once: the pause file and one inbox row naming only the category (`SSO FAIL`, `SSO FAIL
+or within 2 minutes of the last one. Once the account went, an ending without a dialog (an error page, a missed
+hand-off) is judged by the portal main page reopened once: its greeting means the session is set and the login is
+`OK`. A failure once the account was submitted (no greeting either), a lockout, a captcha or any other dialog stops
+the keeper at once: the pause file and one inbox row naming only the category (`SSO FAIL`, `SSO FAIL
 locked`, `SSO FAIL captcha`, `SSO FAIL dialog`, ...), and no login of either kind until a human removes the pause
 file. A failure before the account went counts; `maxFails` of them in a row stop it the same way. Nothing retries on
 its own: each login answers one read's request.
