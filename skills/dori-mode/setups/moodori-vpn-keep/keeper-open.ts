@@ -3,17 +3,15 @@
 // done, without a root line. Run as dori-vault by vault-request. `open <minutes 1-60> <1 to 3 owner Discord message links, one space apart>`
 // writes the vault's grant (vault-edge.ts vaultGrantPath, 0600, one expiry): the keeper honours it exactly like root's,
 // so it only widens the window; pause, STOP, maxFails and the MOTP-only login stay. Calling it again extends to the
-// later expiry. Minutes newly opened per KST day are capped at DAY_CAP_MIN, and a value-free ledger keeps time, minutes,
-// expiry and links. `close` removes the grant at once. Prints one category: ok, refused, day_cap or unavailable.
+// later expiry. There is no daily cap (the owner's Q874); a value-free ledger keeps time, minutes newly opened, expiry
+// and links. `close` removes the grant at once. Prints one category: ok, refused or unavailable.
 import { appendFileSync, closeSync, constants, fstatSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 
 export const OPEN_MAX_MIN = 60;
-export const DAY_CAP_MIN = 600;
 const ONE = String.raw`https:\/\/discord\.com\/channels\/[1-9]\d{16,19}\/[1-9]\d{16,19}\/[1-9]\d{16,19}`;
 const LINK = new RegExp(`^${ONE}( ${ONE}){0,2}$`); // 1 to 3 owner message links, one space apart
 type Paths = { grant: string; ledger: string };
-const kstDay = (ms: number) => new Date(ms + 9 * 3_600_000).toISOString().slice(0, 10);
 
 // The current expiry, read the way vault-edge.ts granted() checks it (0 when there is none to extend).
 const current = (path: string): number => {
@@ -25,18 +23,6 @@ const current = (path: string): number => {
     const m = /^([1-9]\d{12})\n?$/.exec(readFileSync(fd, "utf8"));
     return m ? Number(m[1]) : 0;
   } finally { closeSync(fd); }
-};
-
-const openedToday = (ledger: string, nowMs: number): number => {
-  let text = "";
-  try { text = readFileSync(ledger, "utf8"); } catch { return 0; }
-  return text.split("\n").reduce((n, line) => {
-    try {
-      const r = JSON.parse(line) as { at?: unknown; op?: unknown; minutes?: unknown };
-      return r.op === "open" && typeof r.at === "string" && kstDay(Date.parse(r.at)) === kstDay(nowMs) && Number.isSafeInteger(r.minutes)
-        ? n + (r.minutes as number) : n;
-    } catch { return n; }
-  }, 0);
 };
 
 const record = (ledger: string, row: object) => appendFileSync(ledger, `${JSON.stringify(row)}\n`, { mode: 0o600, flag: "a" });
@@ -52,7 +38,6 @@ export function keeperOpen(argv: readonly string[], nowMs: number, p: Paths): st
   const before = Math.max(nowMs, current(p.grant));
   const until = Math.max(before, nowMs + Number(minutes) * 60_000);
   const added = Math.ceil((until - before) / 60_000);
-  if (openedToday(p.ledger, nowMs) + added > DAY_CAP_MIN) return "day_cap";
   const tmp = `${p.grant}.${randomBytes(6).toString("hex")}`;
   const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try { writeSync(fd, `${until}\n`); fsyncSync(fd); } finally { closeSync(fd); }
