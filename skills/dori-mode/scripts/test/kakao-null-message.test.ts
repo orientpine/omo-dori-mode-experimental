@@ -25,9 +25,9 @@ test("a message without text is taken in once, moves the cursor past it and neve
     { log_id: "7", author_id: 1, author_name: "u1", message: "dori after the photo", sent_at },
   ];
   const runner: Runner = async (argv) => {
-    if (argv[4] === "--mark-read") return { code: 0, out: JSON.stringify({ status: 0, watermark: argv[6] ?? "0" }), err: "" };
-    if (argv[4] === "chat") return { code: 0, out: "[]", err: "" };
-    if (argv[5] === "list") return { code: 0, out: JSON.stringify(list), err: "" };
+    if (argv[2] === "--mark-read") return { code: 0, out: JSON.stringify({ status: 0, watermark: argv[4] ?? "0" }), err: "" };
+    if (argv[2] === "chat") return { code: 0, out: "[]", err: "" };
+    if (argv[3] === "list") return { code: 0, out: JSON.stringify(list), err: "" };
     return { code: 0, out: '{"success":true}', err: "" };
   };
   const state = loadKakaoState(o);

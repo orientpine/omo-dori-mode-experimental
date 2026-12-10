@@ -6,6 +6,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { holdAdmission } from "../../scripts/src/checkpoint-lock.ts";
 import { envFilePath, loadEnvFile, resolveInstance } from "../../scripts/src/config.ts";
 import { appendInboxRow } from "../../scripts/src/inbox-append.ts";
 import { run, type Ran, type Runner } from "../../scripts/src/run.ts";
@@ -94,6 +95,32 @@ export const kakaoOptions = (env: Record<string, string | undefined>): KakaoOpti
     newRoomBacklogS: positive(env["DORI_KAKAO_NEW_ROOM_BACKLOG_S"], 600),
     authFails: positive(env["DORI_KAKAO_AUTH_FAILS"], 3),
   };
+};
+
+// Every agent-messenger call on the account holds <state dir>/kakao.lock: two logins on one device evict each other. It is
+// the fork's kernel lock on that file, which is never removed (holdAdmission): flock(2) on Unix, the very lock that
+// `flock <lock> agent-messenger ...` and kakao-system/kakao.py take, and on native Windows, which has no flock, an open
+// that shares nothing. The kernel lets go when the holder dies. Waits while another holder has it, until `until`; then
+// undefined.
+export const takeKakaoLock = async (lock: string, until: number = Infinity): Promise<(() => void) | undefined> => {
+  for (;;) {
+    const release = holdAdmission(lock, "exclusive");
+    if (release || Date.now() >= until) return release;
+    await Bun.sleep(50);
+  }
+};
+
+// A runner whose every command runs holding the lock. The wait for the lock counts in the call's time limit, as it did
+// when the command ran inside flock; a call that never got it fails with code 124 and ran nothing.
+export const lockedRunner = (lock: string, runner: Runner): Runner => async (argv, opts = {}) => {
+  const until = opts.timeoutMs ? Date.now() + opts.timeoutMs : Infinity;
+  const release = await takeKakaoLock(lock, until);
+  if (!release) return { code: 124, out: "", err: `${lock} still held by another KakaoTalk call (timeout)` };
+  try {
+    return await runner(argv, until === Infinity ? opts : { ...opts, timeoutMs: Math.max(1, until - Date.now()) });
+  } finally {
+    release();
+  }
 };
 
 const readJson = <T>(path: string, fallback: T): T => (existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as T) : fallback);
@@ -229,9 +256,19 @@ export async function markReadConfirmed(open: OpenSession, long: (id: string) =>
   return { status, watermark: (await open(readMark)).mark };
 }
 
+// The script a CLI on PATH runs. npm installs a CLI on native Windows as a .cmd shim that starts
+// "%dp0%\node_modules\<package>\...\cli.js" (no symlink to resolve), so the script is read from the shim.
+// The shim's target is split on both separators: its backslashes are not separators off Windows, where this
+// branch is still reachable from the tests.
+export const cliScript = (path: string): string => {
+  if (!/\.cmd$/i.test(path)) return path;
+  const target = /"%dp0%\\([^"]+\.js)"/.exec(readFileSync(path, "utf8"))?.[1];
+  return target ? join(dirname(path), ...target.split(/[\\/]/)) : path;
+};
+
 // The agent-messenger SDK the CLI ships with (its CLI has no sync, read-back or refresh), found next to the resolved CLI
 // script.
-const kakaoSdk = (o: KakaoOptions): string => join(dirname(realpathSync(Bun.which(o.cli) ?? o.cli)), "platforms", "kakaotalk", "index.js");
+const kakaoSdk = (o: KakaoOptions): string => join(dirname(cliScript(realpathSync(Bun.which(o.cli) ?? o.cli))), "platforms", "kakaotalk", "index.js");
 
 export type RefreshBack = { ok: true } | { ok: false; why: string };
 type StoredAccount = { account_id?: unknown; oauth_token?: string; refresh_token?: string; device_uuid?: string };
@@ -300,7 +337,7 @@ const noteType = (o: KakaoOptions, s: KakaoState, name: string, type: string, lo
 // more, the watcher stops calling KakaoTalk (more logins with a dead token risk the account being restricted) and stays
 // up without polling until the login file changes: exiting would only make systemd (Restart=always) start it again.
 // One KAKAO_AUTH_EXPIRED line and one inbox row per expired login; a restart with that login prints KAKAO_AUTH_WAIT.
-async function authReply(o: KakaoOptions, s: KakaoState, r: Ran, runner: Runner, now: () => number, log: (line: string) => void): Promise<boolean> {
+async function authReply(o: KakaoOptions, s: KakaoState, r: Ran, locked: Runner, now: () => number, log: (line: string) => void): Promise<boolean> {
   if (r.code === 0) {
     s.authFails = 0;
     s.refreshed = false;
@@ -313,7 +350,7 @@ async function authReply(o: KakaoOptions, s: KakaoState, r: Ran, runner: Runner,
   let why = "the refreshed login got -950 again";
   if (!s.refreshed) {
     s.refreshed = true;
-    const rr = await runner(["flock", o.lock, process.execPath, import.meta.path, "--refresh"], { timeoutMs: 60_000 });
+    const rr = await locked([process.execPath, import.meta.path, "--refresh"], { timeoutMs: 60_000 });
     const back = rr.code === 0 ? parseRefreshBack(rr.out) : null;
     if (back?.ok) {
       s.authFails = 0;
@@ -357,14 +394,15 @@ export async function kakaoTick(o: KakaoOptions, s: KakaoState, runner: Runner, 
     log("KAKAO_AUTH_RESUMED the login file changed: polling again");
   }
   // Every call holds the account's lock: two agent-messenger logins on one device evict each other.
-  const kakao = (args: string[], timeoutMs: number) => runner(["flock", o.lock, o.cli, "kakaotalk", ...args], { timeoutMs });
+  const locked = lockedRunner(o.lock, runner);
+  const kakao = (args: string[], timeoutMs: number) => locked([o.cli, "kakaotalk", ...args], { timeoutMs });
 
   if (now() - s.lastDiscover >= o.discoverMs) {
     s.lastDiscover = now();
     const r = await kakao(["chat", "list", "--all"], 90_000);
     const chats = r.code === 0 ? parseList<KChat>(r.out, "chats") : null;
     if (r.code !== 0) log(`KAKAO_DISCOVER_FAIL ${oneLine(r, 150)}`);
-    if (await authReply(o, s, r, runner, now, log)) return;
+    if (await authReply(o, s, r, locked, now, log)) return;
     const known = new Map(Object.entries(s.rooms).map(([name, v]) => [String(v.id), name]));
     for (const c of chats ?? []) {
       // chat list returns only chats changed since the account's last sync, so an unread count here is a hint, not a census.
@@ -405,7 +443,7 @@ export async function kakaoTick(o: KakaoOptions, s: KakaoState, runner: Runner, 
   for (const [name, { id }] of Object.entries(s.rooms)) {
     const r = await kakao(["message", "list", id, "-n", "15"], 60_000);
     if (r.code !== 0) log(`KAKAO_POLL_FAIL ${id} ${oneLine(r, 200)}`);
-    if (await authReply(o, s, r, runner, now, log)) return;
+    if (await authReply(o, s, r, locked, now, log)) return;
     if (r.code !== 0) continue;
     const msgs = parseList<KMsg>(r.out, "messages");
     if (!msgs) {
@@ -456,7 +494,7 @@ export async function kakaoTick(o: KakaoOptions, s: KakaoState, runner: Runner, 
     if (s.marked[id] === target || s.gaveUp[id] === target || now() < (s.retryAt[id] ?? 0)) continue;
     // Marked only when the server's own read mark for this account reached the target; anything else is retried.
     const from = sorted.find((m) => BigInt(m.log_id) < BigInt(target))?.log_id ?? "0";
-    const mr = await runner(["flock", o.lock, process.execPath, import.meta.path, "--mark-read", id, target, from], { timeoutMs: 60_000 });
+    const mr = await locked([process.execPath, import.meta.path, "--mark-read", id, target, from], { timeoutMs: 60_000 });
     const back = mr.code === 0 ? parseMarkBack(mr.out) : null;
     if (back?.type && NO_READ_MARK_TYPES.has(back.type)) {
       delete s.fails[id];

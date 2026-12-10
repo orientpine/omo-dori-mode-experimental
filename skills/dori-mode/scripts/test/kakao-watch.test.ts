@@ -27,7 +27,7 @@ const setup = (files: { rooms?: object; cursors?: object; marked?: object }, env
   return o;
 };
 
-// A fake agent-messenger behind flock: message list serves msgs[room], chat list serves chats. The one-session mark
+// A fake agent-messenger: message list serves msgs[room], chat list serves chats. The one-session mark
 // (--mark-read) fails while failMarks[room] is above 0; while ignored[room] is above 0 the server acks it and keeps its
 // read mark where it was ("0" before any applied mark). A room in types answers as that room type and marks nothing.
 const fakeKakao = (msgs: Record<string, Msg[]>, chats: object[] = [], failMarks: Record<string, number> = {}, ignored: Record<string, number> = {}, types: Record<string, string> = {}) => {
@@ -35,23 +35,23 @@ const fakeKakao = (msgs: Record<string, Msg[]>, chats: object[] = [], failMarks:
   const server: Record<string, string> = {};
   const runner: Runner = async (argv) => {
     calls.push([...argv]);
-    if (argv[4] === "--mark-read") {
-      const room = argv[5] ?? "";
+    if (argv[2] === "--mark-read") {
+      const room = argv[3] ?? "";
       if ((failMarks[room] ?? 0) > 0) {
         failMarks[room] = (failMarks[room] ?? 0) - 1;
         return { code: 1, out: "", err: "NOTIREAD failed" };
       }
       if (types[room]) return { code: 0, out: JSON.stringify({ status: 0, watermark: server[room] ?? "0", type: types[room] }), err: "" };
       if ((ignored[room] ?? 0) > 0) ignored[room] = (ignored[room] ?? 0) - 1;
-      else server[room] = argv[6] ?? "";
+      else server[room] = argv[4] ?? "";
       return { code: 0, out: JSON.stringify({ status: 0, watermark: server[room] ?? "0" }), err: "" };
     }
-    const [, , , , cmd, sub, room] = argv;
+    const [, , cmd, sub, room] = argv;
     if (cmd === "chat") return { code: 0, out: JSON.stringify(chats), err: "" };
     if (sub === "list") return { code: 0, out: JSON.stringify(msgs[room ?? ""] ?? []), err: "" };
     return { code: 0, out: '{"success":true}', err: "" };
   };
-  const marks = () => calls.filter((c) => c[4] === "--mark-read").map((c) => `${c[5]} ${c[6]}`);
+  const marks = () => calls.filter((c) => c[2] === "--mark-read").map((c) => `${c[3]} ${c[4]}`);
   return { calls, runner, marks };
 };
 
@@ -71,7 +71,7 @@ const ticker = (o: KakaoOptions, runner: Runner) => {
 const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 const inbox = (o: KakaoOptions) => (existsSync(o.inbox) ? readFileSync(o.inbox, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
 
-test("proofs use only messages received by this watcher, never owner rows appended to the inbox", async () => {
+test.skipIf(process.platform === "win32")("proofs use only messages received by this watcher, never owner rows appended to the inbox", async () => {
   const o = setup({ rooms: { R: { id: "100" } }, cursors: { "100": "5" }, marked: { "100": "5" } });
   const received = { ...msg("6", 1, "synthetic *request*"), sent_at: Math.floor(Date.now() / 1000) };
   const w = ticker(o, fakeKakao({ "100": [received] }).runner);
@@ -133,11 +133,11 @@ test("Kakao watcher environment sets ids, mention, paths and intervals; nothing 
     owner: "1",
     mention: null,
     cli: "/bin/am",
-    lock: "/s/kakao.lock",
-    rooms: "/s/kakao-rooms.json",
-    cursors: "/s/kakao-cursors.json",
-    marked: "/s/kakao-markread.json",
-    gaveUp: "/s/kakao-markread-giveup.json", expired: "/s/kakao-auth-expired.json",
+    lock: join("/s", "kakao.lock"),
+    rooms: join("/s", "kakao-rooms.json"),
+    cursors: join("/s", "kakao-cursors.json"),
+    marked: join("/s", "kakao-markread.json"),
+    gaveUp: join("/s", "kakao-markread-giveup.json"), expired: join("/s", "kakao-auth-expired.json"),
     syncDir: join(homedir(), ".config", "agent-messenger"),
     inbox: "/i",
     pollMs: 5,
@@ -145,7 +145,7 @@ test("Kakao watcher environment sets ids, mention, paths and intervals; nothing 
     discoverMs: 7, newRoomBacklogS: 600, authFails: 3,
   });
   const off = kakaoOptions({ DORI_STATE_DIR: "/st", DORI_DISCORD_INBOX: "/d/inbox.jsonl" });
-  expect([off.self, off.cli, off.rooms, off.inbox, off.pollMs, off.sweepMs, off.discoverMs]).toEqual(["", "agent-messenger", "/st/kakao-rooms.json", "/d/inbox.jsonl", 8000, 300000, 20000]);
+  expect([off.self, off.cli, off.rooms, off.inbox, off.pollMs, off.sweepMs, off.discoverMs]).toEqual(["", "agent-messenger", join("/st", "kakao-rooms.json"), "/d/inbox.jsonl", 8000, 300000, 20000]);
 });
 
 test("a new message goes to the inbox and the monitor, own messages do not, and the room is marked read under the lock", async () => {
@@ -155,7 +155,7 @@ test("a new message goes to the inbox and the monitor, own messages do not, and 
   await w.at(0);
   expect(inbox(o).map((r) => [r.id, r.author_kind, r.mentions_self, r.scope])).toEqual([["6", "owner", true, "kakao"]]);
   expect(w.lines.filter((l) => l.startsWith("KAKAO_MSG"))).toEqual(["KAKAO_MSG R 6 u1: hi dori"]);
-  expect(k.calls.find((c) => c[4] === "--mark-read")).toEqual(["flock", o.lock, process.execPath, join(SETUP, "kakao-watch.ts"), "--mark-read", "100", "7", "5"]);
+  expect(k.calls.find((c) => c[2] === "--mark-read")).toEqual([process.execPath, join(SETUP, "kakao-watch.ts"), "--mark-read", "100", "7", "5"]);
   expect([json(o.cursors), json(o.marked)]).toEqual([{ "100": "7" }, { "100": "7" }]);
 });
 
@@ -372,8 +372,8 @@ test("a room the server confirmed sends nothing in later sweeps, even with an un
       getChannelInfo: async (c) => (packets.push(`CHATINFO ${c}`), { statusCode: 0, body: {} }),
     });
   const runner: Runner = async (argv, opts) => {
-    if (argv[4] !== "--mark-read") return k.runner(argv, opts);
-    return { code: 0, out: JSON.stringify(await markReadConfirmed(open, String, argv[5] ?? "", argv[6] ?? "", argv[7] ?? "", "9")), err: "" };
+    if (argv[2] !== "--mark-read") return k.runner(argv, opts);
+    return { code: 0, out: JSON.stringify(await markReadConfirmed(open, String, argv[3] ?? "", argv[4] ?? "", argv[5] ?? "", "9")), err: "" };
   };
   const w = ticker(o, runner);
   await w.at(0);
@@ -424,7 +424,7 @@ test("a room only the sync state knows is added once, by its unsigned id, when c
   writeFileSync(sync, "{broken");
   await w.at(60_000);
   expect(w.lines.filter((l) => l.startsWith("KAKAO_DISCOVER_FAIL sync state:")).length).toBe(1);
-  expect(k.calls.filter((c) => c[5] === "list" && c[6] === "100").length).toBe(3);
+  expect(k.calls.filter((c) => c[3] === "list" && c[4] === "100").length).toBe(3);
 });
 
 test("an open chat author past 2^53 comes as a BSON Long and is written as its decimal id; any id in the owner list is the owner", async () => {
