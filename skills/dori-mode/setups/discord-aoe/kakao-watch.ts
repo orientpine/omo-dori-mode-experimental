@@ -73,15 +73,20 @@ export const MARKREAD_TRIES = 5;
 // Every call holds the account's lock: two agent-messenger logins on one device evict each other. A message list whose
 // flock the run timeout killed left its agent-messenger children holding the inherited lock for 4.5 hours (2026-12-11
 // 18:59Z, every send waited behind it), so timeout(1) runs inside the lock: it signals its whole process group, and the
-// command holding the lock ends at its limit even when the caller's kill reaches only flock. flock waits LOCK_WAIT_S at
-// most and then answers LOCK_BUSY; a lock busy for LOCK_STUCK_MS raises one alert for the lead.
+// command holding the lock ends at its limit even when the caller's kill reaches only flock. timeout(1) waits only for
+// its own child, so a grandchild that ignores SIGTERM would outlive it: BOUNDED starts timeout in the background to learn
+// its pid (its process group id) and SIGKILLs whatever is left of that group before the lock is let go. A descendant
+// that leaves the group (setsid) is out of reach; agent-messenger does not. flock waits LOCK_WAIT_S at most and then
+// answers LOCK_BUSY, a code none of the wrapped commands exits with (75 would be EX_TEMPFAIL); a lock busy for
+// LOCK_STUCK_MS, longer than kakao.py's longest limit (an upload, 900 s), raises one alert for the lead.
 export const LOCK_WAIT_S = 120;
-export const LOCK_BUSY = 75;
-export const LOCK_STUCK_MS = 15 * 60_000;
+export const LOCK_BUSY = 200;
+export const LOCK_STUCK_MS = 20 * 60_000;
+export const BOUNDED = 'timeout -k 5 "$0" "$@" <&0 & t=$!; wait "$t"; rc=$?; env kill -s KILL -- "-$t" 2>/dev/null; exit "$rc"';
 export const underLock = (lock: string, limitS: number, argv: readonly string[]): string[] =>
-  ["flock", "-w", String(LOCK_WAIT_S), "-E", String(LOCK_BUSY), lock, "timeout", "-k", "5", String(limitS), ...argv];
+  ["flock", "-w", String(LOCK_WAIT_S), "-E", String(LOCK_BUSY), lock, "sh", "-c", BOUNDED, String(limitS), ...argv];
 const locked = (runner: Runner, o: KakaoOptions, limitS: number, argv: readonly string[]) =>
-  runner(underLock(o.lock, limitS, argv), { timeoutMs: (LOCK_WAIT_S + limitS + 10) * 1000 });
+  runner(underLock(o.lock, limitS, argv), { timeoutMs: (LOCK_WAIT_S + limitS + 30) * 1000 });
 
 const positive = (value: string | undefined, fallback: number): number => {
   const n = Number(value ?? fallback);
@@ -332,9 +337,9 @@ async function authReply(o: KakaoOptions, s: KakaoState, r: Ran, runner: Runner,
   if (!s.refreshed) {
     s.refreshed = true;
     const rr = await locked(runner, o, 60, [process.execPath, import.meta.path, "--refresh"]);
-    if (rr.code === LOCK_BUSY) {
+    if (lockBusy(o, s, rr, now, log)) {
       s.refreshed = false;
-      return false;
+      return true;
     }
     const back = rr.code === 0 ? parseRefreshBack(rr.out) : null;
     if (back?.ok) {
@@ -407,9 +412,9 @@ export async function kakaoTick(o: KakaoOptions, s: KakaoState, runner: Runner, 
   const kakao = (args: string[], limitS: number) => locked(runner, o, limitS, [o.cli, "kakaotalk", ...args]);
 
   if (now() - s.lastDiscover >= o.discoverMs) {
-    s.lastDiscover = now();
     const r = await kakao(["chat", "list", "--all"], 90);
     if (lockBusy(o, s, r, now, log)) return;
+    s.lastDiscover = now();
     const chats = r.code === 0 ? parseList<KChat>(r.out, "chats") : null;
     if (r.code !== 0) log(`KAKAO_DISCOVER_FAIL ${oneLine(r, 150)}`);
     if (await authReply(o, s, r, runner, now, log)) return;

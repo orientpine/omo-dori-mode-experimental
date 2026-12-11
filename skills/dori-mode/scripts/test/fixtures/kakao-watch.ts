@@ -26,10 +26,10 @@ export const setup = (files: { rooms?: object; cursors?: object; marked?: object
   return o;
 };
 
-// The watcher's argv with its lock prefix (underLock: flock -w -E <lock> timeout -k <limit>) folded back to
+// The watcher's argv with its lock prefix (underLock: flock -w -E <lock> sh -c BOUNDED <limit>) folded back to
 // ["flock", lock, ...command], the shape the fakes read; kakao-lock.test.ts checks the real prefix.
 export const plain = (argv: readonly string[]): string[] =>
-  argv[0] === "flock" && argv[6] === "timeout" ? ["flock", argv[5] ?? "", ...argv.slice(10)] : [...argv];
+  argv[0] === "flock" && argv[6] === "sh" ? ["flock", argv[5] ?? "", ...argv.slice(10)] : [...argv];
 
 // A fake agent-messenger behind flock: message list serves msgs[room], chat list serves chats. The one-session mark
 // (--mark-read) fails while failMarks[room] is above 0; while ignored[room] is above 0 the server acks it and keeps its

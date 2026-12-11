@@ -28,8 +28,11 @@ MAX_UPLOAD_BYTES = 300 * 1024 * 1024
 MAX_UPLOAD_FILES = 30
 # The lock is held only by a command under timeout(1), which ends its whole process group at the limit, and a caller
 # waits LOCK_WAIT_S for it at most (2026-12-11: an orphaned list held the lock 4.5 hours and a send waited 1.5 hours).
+# timeout(1) waits only for its own child, so BOUNDED also SIGKILLs what is left of its group (a grandchild that ignored
+# SIGTERM) before the lock is let go; the same wrapper as kakao-watch.ts.
+BOUNDED = 'timeout -k 5 "$0" "$@" <&0 & t=$!; wait "$t"; rc=$?; env kill -s KILL -- "-$t" 2>/dev/null; exit "$rc"'
 LOCK_WAIT_S = 300
-LOCK_BUSY = 75
+LOCK_BUSY = 200
 LIMITS = {("message", "send"): 120, ("message", "upload"): 900}
 DEFAULT_LIMIT = 60
 
@@ -90,7 +93,7 @@ def run(argv: Sequence[str], env: dict) -> int:
 def locked(lock: str, cli: str, args: Sequence[str]) -> tuple[list[str], int]:
     limit = LIMITS.get(tuple(args[:2]), DEFAULT_LIMIT)
     return ["flock", "-w", str(LOCK_WAIT_S), "-E", str(LOCK_BUSY), lock,
-            "timeout", "-k", "10", str(limit), cli, "kakaotalk", *args], limit
+            "sh", "-c", BOUNDED, str(limit), cli, "kakaotalk", *args], limit
 
 
 def main(args: Sequence[str], stdin: BinaryIO, *, cli: str = CLI, lock: str = LOCK, home: str = HOME,

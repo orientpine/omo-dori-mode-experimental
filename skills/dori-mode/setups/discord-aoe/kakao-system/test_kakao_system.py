@@ -61,12 +61,12 @@ class ServerTests(unittest.TestCase):
                      ["member", "list", "100"], ["message", "mark-read", "100", "7"], ["whoami"]):
             self.assertEqual(self.call(*args), 0)
             limit = "120" if args[:2] == ["message", "send"] else "60"
-            self.assertEqual(self.calls[-1][0], ["flock", "-w", "300", "-E", "75", "/x/kakao.lock", "timeout", "-k", "10",
-                                                 limit, "/x/agent-messenger", "kakaotalk", *args])
+            self.assertEqual(self.calls[-1][0], ["flock", "-w", "300", "-E", "200", "/x/kakao.lock", "sh", "-c",
+                                                 server.BOUNDED, limit, "/x/agent-messenger", "kakaotalk", *args])
             self.assertEqual(self.calls[-1][1]["HOME"], self.home)
 
     def test_a_busy_lock_or_a_timeout_is_named(self):
-        for rc, word in ((75, "KAKAO_LOCK_BUSY"), (124, "KAKAO_TIMEOUT")):
+        for rc, word in ((200, "KAKAO_LOCK_BUSY"), (124, "KAKAO_TIMEOUT")):
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
                 code = server.main(["message", "list", "100"], io.BytesIO(), cli="/x/agent-messenger",
@@ -77,7 +77,7 @@ class ServerTests(unittest.TestCase):
     def test_a_command_past_its_limit_ends_with_its_children_and_frees_the_lock(self):
         lock = os.path.join(self.home, "state", "kakao.lock")
         cli = os.path.join(self.home, "agent-messenger")
-        Path(cli).write_text("#!/bin/sh\nsleep 30 &\nwait\n")
+        Path(cli).write_text("#!/bin/sh\n(trap '' TERM; sleep 30) &\nwait\n")
         os.chmod(cli, 0o755)
         old = server.DEFAULT_LIMIT
         server.DEFAULT_LIMIT = 1
@@ -100,7 +100,7 @@ class ServerTests(unittest.TestCase):
                          stdin=tar_of(("b.png", b"B", tarfile.REGTYPE), ("a.jpg", b"A", tarfile.REGTYPE)))
         self.assertEqual(code, 0)
         argv, _, files = self.calls[0]
-        self.assertEqual(argv[:16], ["flock", "-w", "300", "-E", "75", "/x/kakao.lock", "timeout", "-k", "10", "900",
+        self.assertEqual(argv[:16], ["flock", "-w", "300", "-E", "200", "/x/kakao.lock", "sh", "-c", server.BOUNDED, "900",
                                      "/x/agent-messenger", "kakaotalk", "message", "upload", "--as", "multi"])
         self.assertEqual(argv[16], "100")
         self.assertEqual([os.path.basename(a) for a in argv[17:]], ["b.png", "a.jpg"])
