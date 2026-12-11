@@ -14,7 +14,8 @@
     "lint:loc": "bun check-loc.ts",
     "lint:ratchet": "bun src/lint/ratchet.ts",
     "lint:ratchet:update": "bun src/lint/ratchet.ts --update",
-    "ci": "bun run check && bun run typecheck && bun run knip && bun run lint:loc && bun run lint:ratchet && bun test"
+    "ci:static": "bun run check && bun run typecheck && bun run knip && bun run lint:loc && bun run lint:ratchet",
+    "ci": "bun run ci:static && bun test"
   },
   "engines": {
     "bun": ">=1.4.2"
