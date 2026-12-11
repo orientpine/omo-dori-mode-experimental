@@ -5,13 +5,19 @@ swapped under the approved sha, and an expired press. The executor is driven who
 (require_root=False), as the wrapper's own tests drive it with fake config paths.
 """
 import datetime as dt
+import errno
 import json
 import os
 import pwd
 import runpy
+import select
+import signal
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 WRAPPER = runpy.run_path(str(HERE / "vault-request"))
@@ -25,6 +31,37 @@ QID = "QG7"
 OWNER = "1527000000000000001"
 NOW = dt.datetime(2026, 12, 11, 12, 0, 0, tzinfo=dt.timezone.utc)
 EXAMPLE_PATH = "/home/oriclaw/.dori-up/qa/e7-full-dig-demo/copy_frames.sh"
+DRIVER = """
+import datetime as dt, runpy, sys
+from pathlib import Path
+m = runpy.run_path(sys.argv[1])
+tmp = Path(sys.argv[2])
+cancellation = m["Cancellation"]()
+cancellation.install()
+rc, tail = m["execute"](sys.argv[3:6], gate_config=tmp / "gate-config.json", state_root=tmp / "ledger", stage_parent=tmp,
+                        allowed_prefixes=(str(tmp) + "/",), now=dt.datetime.fromisoformat(sys.argv[6]),
+                        require_root=False, cancellation=cancellation)
+print(rc)
+print(tail, end="")
+"""
+
+
+def _outlived(pids):
+    alive = []
+    for pid in pids.read_text().split() if pids.exists() else ():
+        try:
+            fd = os.pidfd_open(int(pid))
+        except OSError as error:
+            if error.errno in (errno.ESRCH, errno.EINVAL):  # EINVAL: reaped, but the pid still names its group
+                continue
+            raise
+        try:
+            if not select.select([fd], [], [], 10)[0]:
+                signal.pidfd_send_signal(fd, signal.SIGKILL)
+                alive.append(pid)
+        finally:
+            os.close(fd)
+    return alive
 
 
 class Harness:
@@ -182,6 +219,55 @@ class ExecutorGate(unittest.TestCase):
             link.symlink_to(target)
             with self.assertRaises(Refused):
                 EXEC["staged_copy"](str(link), EXEC["_digest"](target.read_bytes()), stage_parent=Path(tmp))
+
+    def test_a_background_child_left_by_a_finished_script_is_killed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pids = Path(tmp) / "pids"
+            h = Harness(tmp, script=f"#!/bin/bash\nsleep 300 >/dev/null 2>&1 &\necho $! > {pids}\necho done\n")
+            try:
+                rc, tail = h.execute()
+            finally:
+                survivors = _outlived(pids)
+            self.assertEqual((rc, tail, survivors), (0, "done\n", []))
+
+    def test_a_background_child_holding_the_output_is_killed_when_the_script_exits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pids = Path(tmp) / "pids"
+            h = Harness(tmp, script=f"#!/bin/bash\nsleep 300 &\necho $! > {pids}\necho done\n")
+            try:
+                with mock.patch.dict(EXEC["run_script"].__globals__, {"RUN_TIMEOUT": 10}):
+                    rc, tail = h.execute()
+            finally:
+                survivors = _outlived(pids)
+            self.assertEqual((rc, tail, survivors), (0, "done\n", []))
+
+    def test_a_cancel_signal_kills_the_script_group_removes_its_stage_and_spends_the_card(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pids = Path(tmp) / "pids"
+            h = Harness(tmp, script=f"#!/bin/bash\nsleep 300 >/dev/null 2>&1 &\necho $$ $! > {pids}\n"
+                                    "kill -TERM $PPID\nexec sleep 300\n")
+            try:
+                run = subprocess.run([sys.executable, "-I", "-c", DRIVER, str(HERE / "root-run-exec"), tmp, h.path,
+                                      h.sha, MSG, NOW.isoformat()], capture_output=True, text=True, timeout=60)
+            finally:
+                survivors = _outlived(pids)
+            self.assertEqual((run.stdout.splitlines()[:1], survivors), ([str(128 + signal.SIGTERM)], []), run.stderr)
+            self.assertIn("cancelled by SIGTERM", run.stdout)
+            self.assertEqual(list(Path(tmp).glob("root-run.*")), [])
+            with self.assertRaises(Refused):
+                h.execute()
+
+    def test_a_cancel_before_the_run_refuses_and_leaves_the_card_unspent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            h = Harness(tmp)
+            cancellation = EXEC["Cancellation"]()
+            cancellation.receive(signal.SIGTERM, None)
+            with self.assertRaises(Refused):
+                EXEC["execute"]([h.path, h.sha, MSG], gate_config=h.config, state_root=h.tmp / "ledger",
+                                stage_parent=h.tmp, allowed_prefixes=(str(h.tmp) + "/",), now=NOW,
+                                require_root=False, cancellation=cancellation)
+            self.assertEqual(list(Path(tmp).glob("root-run.*")), [])
+            self.assertEqual(h.execute()[0], 0)
 
     def test_only_an_allowed_absolute_path_runs(self):
         allow = EXEC["ALLOWED_PREFIXES"]

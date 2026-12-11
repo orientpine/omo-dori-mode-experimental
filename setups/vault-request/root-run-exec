@@ -35,9 +35,11 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from selectors import DefaultSelector, EVENT_READ
+from types import FrameType
 
 #: The gate's root-only config; it names the gate's state directory and the owner id.
 GATE_CONFIG = Path("/etc/dori-gate/config.json")
@@ -52,6 +54,8 @@ MAX_OUTPUT = 64 * 1024
 #: The largest approved script this reads into memory before hashing it; a bigger file at the path is refused.
 MAX_SCRIPT = 4 * 1024 * 1024
 RUN_TIMEOUT = 1800
+#: The vault wrapper cancels with these, and sudo relays them to the executor; see Cancellation.
+CANCEL_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 _SHA = re.compile(r"\A[0-9a-f]{64}\Z")
 _SNOWFLAKE = re.compile(r"\A[1-9][0-9]{16,19}\Z")
@@ -65,6 +69,45 @@ _CARD = re.compile(r"\AROOT-RUN path=(/[\x21-\x7e]+) sha256=([0-9a-f]{64})(?: .{
 
 class Refused(Exception):
     """The run is not authorised; nothing is executed."""
+
+
+class Interrupted(Exception):
+    """A cancel signal arrived while the script ran."""
+
+
+class Cancellation:
+    """The vault wrapper's cancellation ends the run rather than the executor.
+
+    The script leads its own session, so a signal to the executor never reaches it; with the default action the executor
+    would die and leave the script running as root with no time limit. Once installed, a signal is only recorded until a
+    running script is armed; then it raises Interrupted once, the run kills the script's group and reaps it, the stage is
+    removed, and later signals cannot interrupt that cleanup. Same arming as the vault wrapper's Cancellation, which
+    cannot signal this root script itself.
+    """
+
+    def __init__(self) -> None:
+        self.signum = 0
+        self.active = False
+
+    def install(self) -> None:
+        for sig in CANCEL_SIGNALS:
+            signal.signal(sig, self.receive)
+
+    def receive(self, signum: int, _frame: FrameType | None) -> None:
+        self.signum = self.signum or signum
+        if self.active:
+            self.active = False  # later signals cannot interrupt the cleanup
+            raise Interrupted
+
+    @contextmanager
+    def armed(self) -> Iterator[None]:
+        self.active = True
+        try:
+            if self.signum:
+                raise Interrupted
+            yield
+        finally:
+            self.active = False
 
 
 def _digest(data: bytes) -> str:
@@ -192,41 +235,57 @@ def staged_copy(path: str, sha: str, *, stage_parent: Path = Path("/root")) -> P
     return copy
 
 
-def run_script(copy: Path) -> tuple[int, str]:
+def run_script(copy: Path, cancellation: Cancellation) -> tuple[int, str]:
     """Run the staged copy as root in its own session with a clean env and umask; output bounded in bytes and time.
 
-    A timeout kills the whole process group, so a script that backgrounds work does not leave root children behind, and
-    the output is read with a cap so a runaway script cannot fill memory.
+    The script leads a new session, so its pid is its process group id. The run ends when the script exits: what it left
+    in its group (a backgrounded child too, even one still holding the output) is killed then, and on every other way out
+    (the time limit, a cancellation) the whole group is killed as well. The script's exit is watched through a pidfd,
+    which does not reap it, so every kill happens while the group id cannot have been reused. Output is read with a cap
+    so a runaway script cannot fill memory.
     """
     env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LC_ALL": "C.UTF-8"}
     deadline = time.monotonic() + RUN_TIMEOUT
     proc = subprocess.Popen(["/bin/bash", str(copy)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, cwd="/", env=env, start_new_session=True,
-                            preexec_fn=lambda: os.umask(0o077))
+                            stderr=subprocess.STDOUT, cwd="/", env=env, start_new_session=True, umask=0o077)
+    exited = None
     data = bytearray()
     try:
-        with DefaultSelector() as selector:
-            selector.register(proc.stdout, EVENT_READ)
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or not selector.select(remaining):
-                    raise TimeoutError
-                chunk = os.read(proc.stdout.fileno(), 65536)
-                if not chunk:
-                    break
-                if len(data) <= MAX_OUTPUT:
-                    data.extend(chunk)
-        rc = proc.wait(timeout=max(0.0, deadline - time.monotonic()))
-    except (TimeoutError, subprocess.TimeoutExpired):
-        with suppress(ProcessLookupError, OSError):
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        proc.wait()
-        return 124, "root-run: the script did not finish within its time limit\n"
+        with cancellation.armed():
+            exited = os.pidfd_open(proc.pid)
+            with DefaultSelector() as selector:
+                selector.register(proc.stdout, EVENT_READ, "output")
+                selector.register(exited, EVENT_READ, "exit")
+                while selector.get_map():
+                    remaining = deadline - time.monotonic()
+                    ready = selector.select(remaining) if remaining > 0 else []
+                    if not ready:
+                        raise TimeoutError
+                    for key, _ in ready:
+                        if key.data == "exit":
+                            selector.unregister(exited)
+                            with suppress(ProcessLookupError):
+                                os.killpg(proc.pid, signal.SIGKILL)
+                            continue
+                        chunk = os.read(proc.stdout.fileno(), 65536)
+                        if not chunk:
+                            selector.unregister(proc.stdout)
+                        elif len(data) <= MAX_OUTPUT:
+                            data.extend(chunk)
+        outcome = None
+    except TimeoutError:
+        outcome = 124, "root-run: the script did not finish within its time limit\n"
+    except Interrupted:
+        name = signal.Signals(cancellation.signum).name
+        outcome = 128 + cancellation.signum, f"root-run: cancelled by {name}; the script's process group was killed\n"
     finally:
+        with suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        rc = proc.wait()
+        if exited is not None:
+            os.close(exited)
         proc.stdout.close()
-        with suppress(ProcessLookupError, OSError):
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-    return rc, bytes(data[:MAX_OUTPUT]).decode("utf-8", "replace")
+    return outcome or (rc, bytes(data[:MAX_OUTPUT]).decode("utf-8", "replace"))
 
 
 def _audit(state_root: Path, message_id: str, sha: str, rc: int, now: dt.datetime) -> None:
@@ -246,12 +305,15 @@ def _valid_path(path: str, prefixes: tuple[str, ...]) -> bool:
 
 def execute(argv: list[str], *, gate_config: Path = GATE_CONFIG, state_root: Path = STATE_ROOT,
             stage_parent: Path = Path("/root"), allowed_prefixes: tuple[str, ...] = ALLOWED_PREFIXES,
-            now: dt.datetime | None = None, require_root: bool = True) -> tuple[int, str]:
+            now: dt.datetime | None = None, require_root: bool = True,
+            cancellation: Cancellation | None = None) -> tuple[int, str]:
     """Authorise against the owner's card, then run the approved script once. Returns (script rc, output tail).
 
     The keyword paths, prefixes, clock and ``require_root`` are production defaults; the tests pass fakes to drive the
-    whole flow against a fake gate state with no root.
+    whole flow against a fake gate state with no root. ``main`` passes an installed Cancellation; without one the cancel
+    signals keep their default action.
     """
+    cancellation = cancellation or Cancellation()
     if require_root and os.geteuid() != 0:
         raise Refused("must run as root")
     if len(argv) != 3:
@@ -269,8 +331,10 @@ def execute(argv: list[str], *, gate_config: Path = GATE_CONFIG, state_root: Pat
     card_binds(state, str(row["qid"]), message_id, path, sha)
     copy = staged_copy(path, sha, stage_parent=stage_parent)
     try:
+        if cancellation.signum:
+            raise Refused("the request was cancelled before the script ran")
         claim_once(state_root, message_id)  # spend the approval before the run; single-use even if the run then fails
-        rc, tail = run_script(copy)
+        rc, tail = run_script(copy, cancellation)
     finally:
         shutil.rmtree(copy.parent, ignore_errors=True)
     _audit(state_root, message_id, sha, rc, now)
@@ -278,8 +342,10 @@ def execute(argv: list[str], *, gate_config: Path = GATE_CONFIG, state_root: Pat
 
 
 def main(argv: list[str]) -> int:
+    cancellation = Cancellation()
+    cancellation.install()
     try:
-        rc, tail = execute(argv)
+        rc, tail = execute(argv, cancellation=cancellation)
     except Refused as error:
         sys.stderr.write(f"root-run-exec refused: {error}\n")
         return 3
