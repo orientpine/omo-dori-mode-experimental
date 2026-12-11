@@ -21,7 +21,7 @@ LEDGER = "var/lib/dori-vault-root-run"
 NAME = "root.run"
 SUDO_LINE = "dori-vault ALL=(root) NOPASSWD: /usr/local/libexec/dori-vault/root-run-exec\n"
 PINS = {
-    "root-run-exec": "2eac874b8e70f03d668fe649304aa1cd3237c0909fbf3c2b55a9da891650f7f0",
+    "root-run-exec": "08f546ac13564ad6f74192f5fcab72599e7534fb6a467079580c623b963fdbda",
     "root-run-request.json": "421f64eecd0828aa0cf2911352cebd0cb83d47bfc0b69acc058fc941e994f500",
 }
 

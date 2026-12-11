@@ -84,9 +84,14 @@ class Harness:
                         "데모 프레임을 복사합니다. 되돌리기: 대상 폴더 삭제")
         card = {"id": qid, "question": question, "options": ["run", "cancel"], "channel": "20",
                 "messageId": card_message or msg, "meanings": ["go", "no"]}
-        (self.state / f"ask-{qid}.json").write_text(json.dumps(card), encoding="utf-8")
+        self.card = self.state / f"ask-{qid}.json"
+        self.card.write_text(json.dumps(card), encoding="utf-8")
         self.config = self.tmp / "gate-config.json"
         self.config.write_text(json.dumps({"state": str(self.state), "owner_id": OWNER}), encoding="utf-8")
+
+    def ask(self, question):
+        data = json.loads(self.card.read_text(encoding="utf-8"))
+        self.card.write_text(json.dumps({**data, "question": question}), encoding="utf-8")
 
     def execute(self, *, path=None, sha=None, msg=MSG, now=NOW):
         return EXEC["execute"]([path or self.path, sha or self.sha, msg], gate_config=self.config,
@@ -193,15 +198,23 @@ class ExecutorGate(unittest.TestCase):
             with self.assertRaises(Refused):
                 h.execute()
 
-    def test_extra_text_around_the_root_run_line_is_refused(self):
+    def test_a_plain_explanation_before_the_root_run_part_runs(self):
         with tempfile.TemporaryDirectory() as tmp:
             h = Harness(tmp)
-            card = h.state / f"ask-{QID}.json"
-            data = json.loads(card.read_text())
-            data["question"] = "please " + data["question"]
-            card.write_text(json.dumps(data), encoding="utf-8")
-            with self.assertRaises(Refused):
-                h.execute()
+            h.ask(f"공돌 계정을 정리하는 단계야. 하면 바뀌는 건 없고, 안 하면 다음 단계가 미뤄져. ROOT-RUN path={h.path} sha256={h.sha}")
+            self.assertEqual(h.execute()[0], 0)
+
+    def test_a_card_without_exactly_one_well_formed_root_run_part_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            h = Harness(tmp)
+            part = f"ROOT-RUN path={h.path} sha256={h.sha}"
+            other = f"ROOT-RUN path=/home/oriclaw/.dori-up/qa/other/evil.sh sha256={'c' * 64}"
+            for question in (f"{part} {other}", f"{other} {part}", f"설명{part}", f"{part}x", f"설명 {part}\n다음 줄"):
+                h.ask(question)
+                with self.assertRaises(Refused, msg=question):
+                    h.execute()
+            h.ask(part)
+            self.assertEqual(h.execute()[0], 0)
 
     def test_a_nonzero_exit_still_spends_the_card(self):
         with tempfile.TemporaryDirectory() as tmp:
