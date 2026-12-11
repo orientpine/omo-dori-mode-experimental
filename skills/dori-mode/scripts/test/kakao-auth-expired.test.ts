@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { kakaoOptions, kakaoTick, loadKakaoState, refreshLogin, type KakaoOptions } from "../../setups/discord-aoe/kakao-watch.ts";
 import type { Ran, Runner } from "../src/run.ts";
+import { plain } from "./fixtures/kakao-watch.ts";
 
 // 2026-11-17 07:49Z: every call of the dori-kakao watcher answered this for 2 min 20 s (138 KAKAO_POLL_FAIL lines) until
 // the owner stopped the unit as root; the login came back at 08:25Z through the stored refresh token.
@@ -32,7 +33,8 @@ const setup = (env: Record<string, string> = {}) => {
 const fake = (replies: Ran[], refresh: { ok: boolean; why?: string }, after?: Ran) => {
   const calls: string[] = [];
   let refreshed = false;
-  const runner: Runner = async (argv) => {
+  const runner: Runner = async (raw) => {
+    const argv = plain(raw);
     if (argv[4] === "--refresh") {
       calls.push("refresh");
       refreshed = true;

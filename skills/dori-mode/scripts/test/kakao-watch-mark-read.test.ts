@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { markReadConfirmed, type KakaoSession, type OpenSession } from "../../setups/discord-aoe/kakao-watch.ts";
-import { cleanScratch, fakeKakao, inbox, json, msg, setup, ticker } from "./fixtures/kakao-watch.ts";
+import { cleanScratch, fakeKakao, inbox, json, msg, plain, setup, ticker } from "./fixtures/kakao-watch.ts";
 import type { Runner } from "../src/run.ts";
 
 afterEach(cleanScratch);
@@ -217,8 +217,9 @@ test("a room the server confirmed sends nothing in later sweeps, even with an un
       getChatInfo: async (c) => (packets.push(`CHATONROOM ${c}`), { statusCode: 0, body: { a: [9], w: [server] } }),
       getChannelInfo: async (c) => (packets.push(`CHATINFO ${c}`), { statusCode: 0, body: {} }),
     });
-  const runner: Runner = async (argv, opts) => {
-    if (argv[4] !== "--mark-read") return k.runner(argv, opts);
+  const runner: Runner = async (raw, opts) => {
+    const argv = plain(raw);
+    if (argv[4] !== "--mark-read") return k.runner(raw, opts);
     return { code: 0, out: JSON.stringify(await markReadConfirmed(open, String, argv[5] ?? "", argv[6] ?? "", argv[7] ?? "", "9")), err: "" };
   };
   const w = ticker(o, runner);

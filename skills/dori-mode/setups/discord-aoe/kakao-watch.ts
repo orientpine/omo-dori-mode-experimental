@@ -53,6 +53,10 @@ export type KakaoState = {
   refreshed: boolean;
   expiredLogin: string | null;
   waitNoted: boolean;
+  // When flock first gave up waiting in the current run of busy replies (null: the lock was free at the last call), and
+  // whether that run already raised its KAKAO_LOCK_STUCK alert.
+  lockBusySince: number | null;
+  lockNoted: boolean;
 };
 type KMsg = { log_id: string; author_id: number | string | { low: number; high: number }; author_name?: string; message: string | null; sent_at: number };
 type KChat = { chat_id: string; type?: string | number; display_name?: string; unread_count?: number };
@@ -66,6 +70,18 @@ export const NO_READ_MARK_TYPES: ReadonlySet<string> = new Set(["PlusChat"]);
 export const OPEN_CHAT_TYPES: ReadonlySet<string> = new Set(["OM", "OD"]);
 // Failed marks of one log id before the watcher stops and waits for a newer message in that room.
 export const MARKREAD_TRIES = 5;
+// Every call holds the account's lock: two agent-messenger logins on one device evict each other. A message list whose
+// flock the run timeout killed left its agent-messenger children holding the inherited lock for 4.5 hours (2026-12-11
+// 18:59Z, every send waited behind it), so timeout(1) runs inside the lock: it signals its whole process group, and the
+// command holding the lock ends at its limit even when the caller's kill reaches only flock. flock waits LOCK_WAIT_S at
+// most and then answers LOCK_BUSY; a lock busy for LOCK_STUCK_MS raises one alert for the lead.
+export const LOCK_WAIT_S = 120;
+export const LOCK_BUSY = 75;
+export const LOCK_STUCK_MS = 15 * 60_000;
+export const underLock = (lock: string, limitS: number, argv: readonly string[]): string[] =>
+  ["flock", "-w", String(LOCK_WAIT_S), "-E", String(LOCK_BUSY), lock, "timeout", "-k", "5", String(limitS), ...argv];
+const locked = (runner: Runner, o: KakaoOptions, limitS: number, argv: readonly string[]) =>
+  runner(underLock(o.lock, limitS, argv), { timeoutMs: (LOCK_WAIT_S + limitS + 10) * 1000 });
 
 const positive = (value: string | undefined, fallback: number): number => {
   const n = Number(value ?? fallback);
@@ -129,6 +145,8 @@ export const loadKakaoState = (o: KakaoOptions): KakaoState => {
     refreshed: false,
     expiredLogin: readJson<{ login?: string } | null>(o.expired, null)?.login ?? null,
     waitNoted: false,
+    lockBusySince: null,
+    lockNoted: false,
   };
 };
 
@@ -313,7 +331,11 @@ async function authReply(o: KakaoOptions, s: KakaoState, r: Ran, runner: Runner,
   let why = "the refreshed login got -950 again";
   if (!s.refreshed) {
     s.refreshed = true;
-    const rr = await runner(["flock", o.lock, process.execPath, import.meta.path, "--refresh"], { timeoutMs: 60_000 });
+    const rr = await locked(runner, o, 60, [process.execPath, import.meta.path, "--refresh"]);
+    if (rr.code === LOCK_BUSY) {
+      s.refreshed = false;
+      return false;
+    }
     const back = rr.code === 0 ? parseRefreshBack(rr.out) : null;
     if (back?.ok) {
       s.authFails = 0;
@@ -332,6 +354,32 @@ async function authReply(o: KakaoOptions, s: KakaoState, r: Ran, runner: Runner,
   appendInboxRow(o.inbox, { ts, id: `kakao-auth-expired-${ts}`, kind: "kakao-auth-expired", content });
   return true;
 }
+
+// True when flock gave up waiting for the lock; the tick then stops, as every further call would wait as long. The
+// first busy reply of a run prints KAKAO_LOCK_BUSY; once the lock has been busy LOCK_STUCK_MS, one KAKAO_LOCK_STUCK
+// line and one inbox row; the next call that gets the lock prints KAKAO_LOCK_FREE after an alert.
+const lockBusy = (o: KakaoOptions, s: KakaoState, r: Ran, now: () => number, log: (line: string) => void): boolean => {
+  if (r.code !== LOCK_BUSY) {
+    if (s.lockNoted) log("KAKAO_LOCK_FREE the KakaoTalk lock is free again: polling goes on");
+    s.lockBusySince = null;
+    s.lockNoted = false;
+    return false;
+  }
+  if (s.lockBusySince === null) {
+    s.lockBusySince = now() - LOCK_WAIT_S * 1000;
+    log(`KAKAO_LOCK_BUSY waited ${LOCK_WAIT_S}s for ${o.lock}: this tick stops`);
+  }
+  const busy = now() - s.lockBusySince;
+  if (!s.lockNoted && busy >= LOCK_STUCK_MS) {
+    s.lockNoted = true;
+    const ts = new Date(now()).toISOString();
+    const line = `KAKAO_LOCK_STUCK ${o.lock} has been busy for ${Math.round(busy / 60_000)} min: no KakaoTalk call (poll, send, upload) can run`;
+    log(line);
+    const content = `${line}. Every call is bounded by timeout(1), so the holder is something that bypassed it. Find it with the lock file's inode in /proc/locks and end it as root.`;
+    appendInboxRow(o.inbox, { ts, id: `kakao-lock-stuck-${ts}`, kind: "kakao-lock-stuck", content });
+  }
+  return true;
+};
 
 const parseRefreshBack = (out: string): RefreshBack | null => {
   try {
@@ -356,12 +404,12 @@ export async function kakaoTick(o: KakaoOptions, s: KakaoState, runner: Runner, 
     rmSync(o.expired, { force: true });
     log("KAKAO_AUTH_RESUMED the login file changed: polling again");
   }
-  // Every call holds the account's lock: two agent-messenger logins on one device evict each other.
-  const kakao = (args: string[], timeoutMs: number) => runner(["flock", o.lock, o.cli, "kakaotalk", ...args], { timeoutMs });
+  const kakao = (args: string[], limitS: number) => locked(runner, o, limitS, [o.cli, "kakaotalk", ...args]);
 
   if (now() - s.lastDiscover >= o.discoverMs) {
     s.lastDiscover = now();
-    const r = await kakao(["chat", "list", "--all"], 90_000);
+    const r = await kakao(["chat", "list", "--all"], 90);
+    if (lockBusy(o, s, r, now, log)) return;
     const chats = r.code === 0 ? parseList<KChat>(r.out, "chats") : null;
     if (r.code !== 0) log(`KAKAO_DISCOVER_FAIL ${oneLine(r, 150)}`);
     if (await authReply(o, s, r, runner, now, log)) return;
@@ -403,7 +451,8 @@ export async function kakaoTick(o: KakaoOptions, s: KakaoState, runner: Runner, 
   }
 
   for (const [name, { id }] of Object.entries(s.rooms)) {
-    const r = await kakao(["message", "list", id, "-n", "15"], 60_000);
+    const r = await kakao(["message", "list", id, "-n", "15"], 60);
+    if (lockBusy(o, s, r, now, log)) return;
     if (r.code !== 0) log(`KAKAO_POLL_FAIL ${id} ${oneLine(r, 200)}`);
     if (await authReply(o, s, r, runner, now, log)) return;
     if (r.code !== 0) continue;
@@ -456,7 +505,8 @@ export async function kakaoTick(o: KakaoOptions, s: KakaoState, runner: Runner, 
     if (s.marked[id] === target || s.gaveUp[id] === target || now() < (s.retryAt[id] ?? 0)) continue;
     // Marked only when the server's own read mark for this account reached the target; anything else is retried.
     const from = sorted.find((m) => BigInt(m.log_id) < BigInt(target))?.log_id ?? "0";
-    const mr = await runner(["flock", o.lock, process.execPath, import.meta.path, "--mark-read", id, target, from], { timeoutMs: 60_000 });
+    const mr = await locked(runner, o, 60, [process.execPath, import.meta.path, "--mark-read", id, target, from]);
+    if (lockBusy(o, s, mr, now, log)) return;
     const back = mr.code === 0 ? parseMarkBack(mr.out) : null;
     if (back?.type && NO_READ_MARK_TYPES.has(back.type)) {
       delete s.fails[id];

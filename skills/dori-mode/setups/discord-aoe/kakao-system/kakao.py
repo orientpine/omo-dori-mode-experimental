@@ -26,6 +26,12 @@ UPLOAD_VALUE_OPTIONS = {"--mime", "--as", "--account", "--reply-to"}
 UPLOAD_FLAGS = {"--pretty"}
 MAX_UPLOAD_BYTES = 300 * 1024 * 1024
 MAX_UPLOAD_FILES = 30
+# The lock is held only by a command under timeout(1), which ends its whole process group at the limit, and a caller
+# waits LOCK_WAIT_S for it at most (2026-12-11: an orphaned list held the lock 4.5 hours and a send waited 1.5 hours).
+LOCK_WAIT_S = 300
+LOCK_BUSY = 75
+LIMITS = {("message", "send"): 120, ("message", "upload"): 900}
+DEFAULT_LIMIT = 60
 
 Runner = Callable[[Sequence[str], dict], int]
 
@@ -81,12 +87,27 @@ def run(argv: Sequence[str], env: dict) -> int:
     return subprocess.run(list(argv), env=env, check=False).returncode
 
 
+def locked(lock: str, cli: str, args: Sequence[str]) -> tuple[list[str], int]:
+    limit = LIMITS.get(tuple(args[:2]), DEFAULT_LIMIT)
+    return ["flock", "-w", str(LOCK_WAIT_S), "-E", str(LOCK_BUSY), lock,
+            "timeout", "-k", "10", str(limit), cli, "kakaotalk", *args], limit
+
+
 def main(args: Sequence[str], stdin: BinaryIO, *, cli: str = CLI, lock: str = LOCK, home: str = HOME,
          runner: Runner = run) -> int:
     env = {"HOME": home, "PATH": os.path.dirname(cli) + ":/usr/bin:/bin", "LANG": "C.UTF-8"}
-    command = ["flock", lock, cli, "kakaotalk"]
+
+    def call(words: Sequence[str]) -> int:
+        argv, limit = locked(lock, cli, words)
+        rc = runner(argv, env)
+        if rc == LOCK_BUSY:
+            print(f"KAKAO_LOCK_BUSY {lock} stayed busy for {LOCK_WAIT_S}s; nothing was run", file=sys.stderr)
+        elif rc in (124, 137):
+            print(f"KAKAO_TIMEOUT {' '.join(words[:2])} ran past {limit}s and was ended", file=sys.stderr)
+        return rc
+
     if len(args) == 1 and args[0] in ALONE:
-        return runner([*command, *args], env)
+        return call(args)
     if tuple(args[:2]) == ("message", "upload-tar"):
         try:
             options, chat = upload_options(args[2:])
@@ -95,14 +116,14 @@ def main(args: Sequence[str], stdin: BinaryIO, *, cli: str = CLI, lock: str = LO
             return refuse(str(error))
         try:
             files = unpack(stdin, scratch)
-            return runner([*command, "message", "upload", *options, chat, *files], env)
+            return call(["message", "upload", *options, chat, *files])
         except (ValueError, OSError, tarfile.TarError) as error:
             return refuse(str(error))
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
     if tuple(args[:2]) not in ALLOWED:
         return refuse(" ".join(args[:2]) or "no command")
-    return runner([*command, *args], env)
+    return call(args)
 
 
 if __name__ == "__main__":

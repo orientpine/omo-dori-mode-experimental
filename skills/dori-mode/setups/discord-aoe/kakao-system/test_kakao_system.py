@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
 import os
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -58,8 +60,34 @@ class ServerTests(unittest.TestCase):
         for args in (["message", "send", "100", "hi"], ["chat", "list", "--all"], ["message", "list", "100", "-n", "5"],
                      ["member", "list", "100"], ["message", "mark-read", "100", "7"], ["whoami"]):
             self.assertEqual(self.call(*args), 0)
-            self.assertEqual(self.calls[-1][0], ["flock", "/x/kakao.lock", "/x/agent-messenger", "kakaotalk", *args])
+            limit = "120" if args[:2] == ["message", "send"] else "60"
+            self.assertEqual(self.calls[-1][0], ["flock", "-w", "300", "-E", "75", "/x/kakao.lock", "timeout", "-k", "10",
+                                                 limit, "/x/agent-messenger", "kakaotalk", *args])
             self.assertEqual(self.calls[-1][1]["HOME"], self.home)
+
+    def test_a_busy_lock_or_a_timeout_is_named(self):
+        for rc, word in ((75, "KAKAO_LOCK_BUSY"), (124, "KAKAO_TIMEOUT")):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = server.main(["message", "list", "100"], io.BytesIO(), cli="/x/agent-messenger",
+                                   lock="/x/kakao.lock", home=self.home, runner=lambda argv, env: rc)
+            self.assertEqual(code, rc)
+            self.assertTrue(err.getvalue().startswith(word), err.getvalue())
+
+    def test_a_command_past_its_limit_ends_with_its_children_and_frees_the_lock(self):
+        lock = os.path.join(self.home, "state", "kakao.lock")
+        cli = os.path.join(self.home, "agent-messenger")
+        Path(cli).write_text("#!/bin/sh\nsleep 30 &\nwait\n")
+        os.chmod(cli, 0o755)
+        old = server.DEFAULT_LIMIT
+        server.DEFAULT_LIMIT = 1
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                code = server.main(["message", "list", "100"], io.BytesIO(), cli=cli, lock=lock, home=self.home)
+        finally:
+            server.DEFAULT_LIMIT = old
+        self.assertEqual(code, 124)
+        self.assertEqual(subprocess.run(["flock", "-w", "5", lock, "true"]).returncode, 0)
 
     def test_login_logout_and_path_uploads_are_refused(self):
         for args in (["auth", "login"], ["auth", "status"], ["auth", "logout"], ["message", "upload", "100", "/etc/passwd"],
@@ -72,10 +100,10 @@ class ServerTests(unittest.TestCase):
                          stdin=tar_of(("b.png", b"B", tarfile.REGTYPE), ("a.jpg", b"A", tarfile.REGTYPE)))
         self.assertEqual(code, 0)
         argv, _, files = self.calls[0]
-        self.assertEqual(argv[:8], ["flock", "/x/kakao.lock", "/x/agent-messenger", "kakaotalk", "message", "upload",
-                                    "--as", "multi"])
-        self.assertEqual(argv[8], "100")
-        self.assertEqual([os.path.basename(a) for a in argv[9:]], ["b.png", "a.jpg"])
+        self.assertEqual(argv[:16], ["flock", "-w", "300", "-E", "75", "/x/kakao.lock", "timeout", "-k", "10", "900",
+                                     "/x/agent-messenger", "kakaotalk", "message", "upload", "--as", "multi"])
+        self.assertEqual(argv[16], "100")
+        self.assertEqual([os.path.basename(a) for a in argv[17:]], ["b.png", "a.jpg"])
         self.assertEqual(files, [b"B", b"A"])
         self.assertEqual(os.listdir(os.path.join(self.home, "state")), [])
 
