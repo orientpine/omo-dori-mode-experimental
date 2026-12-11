@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import { acct, ask, calls, fake, finish, run, t, useAgyDirs, waitFor } from "./fixtures/dori-agy-fake.ts";
+import { acct, alive, ask, calls, fake, finish, run, t, useAgyDirs, waitFor } from "./fixtures/dori-agy-fake.ts";
 
 // one Google account under one HOME, whatever state folder a caller uses: the lead's audit after review 8 of #582
 useAgyDirs();
@@ -87,6 +88,23 @@ test("a supervisor killed outright leaves the lock with agy until agy ends, so n
     expect((await finish(run(fake(), ask(), { DORI_AGY_LOCK_WAIT: "0" }))).code).toBe(75);
     expect(calls()).toBe(1);
   } finally {
-    process.kill(agy, "SIGKILL");
+    // agy leads its own process group (setsid): end its sleep with it
+    if (alive(agy)) process.kill(-agy, "SIGKILL");
+  }
+});
+
+test("the fake for a next call leaves a fake that is still running on its own script", async () => {
+  // bash reads its script as it runs: after an outside command (here cat on the gate) it reads on from the file
+  const gate = join(t.fakeDir, "gate");
+  Bun.spawnSync(["mkfifo", gate]);
+  const p = run(fake({ sleep: 300, gate: true }), ask());
+  await waitFor(join(t.fakeDir, "started"));
+  fake();
+  await writeFile(gate, "go\n");
+  try {
+    await waitFor(join(t.fakeDir, "resumed"));
+  } finally {
+    p.kill("SIGTERM");
+    await finish(p);
   }
 });

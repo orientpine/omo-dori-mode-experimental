@@ -1,5 +1,5 @@
 import { afterEach, beforeEach } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, watch, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, renameSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -21,9 +21,10 @@ export const useAgyDirs = (): void => {
 
 // The tool hands agy a fixed environment, so the fake's behaviour is written into the script itself.
 // picture: the bytes generate_image saves, as agy does, into the artifact folder of the main conversation (c-1), of its
-// image subagent (s-1), or into the work folder; response: agy's answer text (no quotes)
+// image subagent (s-1), or into the work folder; response: agy's answer text (no quotes); gate: after "started", wait for
+// a line on the FIFO "gate" (an outside command, after which bash reads on in its script), then touch "resumed"
 export const fake = (opts: { sleep?: number; mode?: "ok" | "ban" | "error" | "empty" | "quota"; child?: boolean; geminiLeft?: string; geminiFiveLeft?: string; claudeLeft?: string; errorText?: string; usageFail?: boolean; rewriteToken?: string;
-  picture?: Buffer; pictureName?: string; pictureIn?: "main" | "sub" | "work"; response?: string } = {}): string => {
+  picture?: Buffer; pictureName?: string; pictureIn?: "main" | "sub" | "work"; response?: string; gate?: boolean } = {}): string => {
   const path = join(t.dir, "agy");
   const answer = `printf '%s\\n' '{"event":"init","conversation_id":"c-1","init":{}}' '{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"${opts.response ?? "ANSWER-SECRET-42\\n"}","usage":{"total_tokens":42}}}'`;
   const brain = `"$HOME/.gemini/antigravity-cli/brain"`;
@@ -36,7 +37,10 @@ mkdir -p ${pictureDir} && echo ${opts.picture.toString("base64")} | base64 -d > 
   const usage = `printf '%s\\n' '{"status":"SUCCESS","response":"Gemini Models\\tWeekly Limit Remaining\\t${opts.geminiLeft ?? "50%"}\\t2026-12-12T22:22:15Z\\nGemini Models\\tFive Hour Limit Remaining\\t${opts.geminiFiveLeft ?? "90%"}\\t2026-12-08T02:31:49Z\\nClaude and GPT models\\tWeekly Limit Remaining\\t${opts.claudeLeft ?? "100%"}\\t2026-12-13T01:00:00Z\\n"}'; touch "$D/usage.$$"; exit 0`;
   // 2026-11-26 82af13ee: the model asked for a tool, print mode soft-denied it and the turn ended with no text
   const empty = `printf '%s\\n' '{"event":"result","result":{"conversation_id":"c-2","status":"SUCCESS","response":"","usage":{"total_tokens":13761}}}'`;
-  writeFileSync(path, `#!/bin/bash
+  // bash reads its script as it runs it: a fake rewritten in place under one still running (a call that outlives its
+  // supervisor) would carry that one on with the new lines, so write a new file and rename it over the old one
+  const tmp = `${path}.${crypto.randomUUID()}`;
+  writeFileSync(tmp, `#!/bin/bash
 D=${t.fakeDir}
 if [ "$1" = usage ]; then ${opts.usageFail ? `echo usage down >&2; touch "$D/usage.$$"; exit 1` : usage}; fi
 printf '%s\\n' "$@" > "$D/argv.$$"
@@ -49,12 +53,15 @@ cat > "$D/stdin.$$"
 echo $$ > "$D/pid"
 date +%s%N >> "$D/start"
 touch "$D/started"
+${opts.gate ? `cat "$D/gate" > /dev/null
+touch "$D/resumed"` : ""}
 ${opts.child ? `sleep 300 & echo $! > "$D/childpid"` : ""}
 ${opts.sleep ? `sleep ${opts.sleep}` : ""}
 date +%s%N >> "$D/end"
 ${opts.mode === "ban" ? ban : opts.mode === "error" ? error : opts.mode === "quota" ? quota : opts.mode === "empty" ? empty : answer}
 `);
-  chmodSync(path, 0o755);
+  chmodSync(tmp, 0o755);
+  renameSync(tmp, path);
   return path;
 };
 
