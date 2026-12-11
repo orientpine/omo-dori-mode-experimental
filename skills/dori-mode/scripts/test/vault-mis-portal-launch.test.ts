@@ -18,7 +18,7 @@ type Shape = { signedIn: boolean; link?: boolean; window?: "app" | "stuck" | "bl
 const fakeEdge = (shape: Shape) => {
   const dir = mkdtempSync(join(tmpdir(), "mis-launch-"));
   const sock = join(dir, "edge.sock");
-  let linkLooks = 0;
+  let linkLooks = 0, targetLooks = 0;
   const pages = new Map<string, string>([["owner", PORTAL_MAIN]]); // the owner's own portal tab: never closed
   const opener = new Map<string, string>();
   const seen = { clicks: 0, closed: [] as string[], navigated: [] as string[], readyLooks: 0 };
@@ -39,14 +39,19 @@ const fakeEdge = (shape: Shape) => {
       }
       return {};
     }
-    if (method === "Target.getTargets")
+    if (method === "Target.getTargets") {
+      targetLooks++;
       return { targetInfos: [...pages].map(([targetId, url]) => ({ targetId, type: "page", url, ...(opener.has(targetId) ? { openerId: opener.get(targetId) } : {}) })) };
+    }
     if (method !== "Runtime.evaluate") return {};
     const x = String(params["expression"]);
     // the MIS app in its window: loaded only from the second look on
     if (x.includes("nexacro")) return value(/\/nxui\/kimmis\//.test(pages.get(id) ?? "") && ++seen.readyLooks >= 2);
     if (x.includes("환영합니다")) return value(pages.get(id) === PORTAL_MAIN ? (shape.signedIn ? "ready" : "auth") : "wait");
-    if (x.includes("통합지급신청서")) return value(shape.link === false || (shape.linkLate && ++linkLooks < 3) ? null : { x: 640, y: 185 });
+    if (x.includes("통합지급신청서")) {
+      linkLooks++;
+      return value(shape.link === false || (shape.linkLate && linkLooks < 3) ? null : { x: 640, y: 185 });
+    }
     return value(PAGE);
   };
   const server = Bun.serve<{ id: string }>({
@@ -75,7 +80,22 @@ const fakeEdge = (shape: Shape) => {
       },
     },
   });
-  return { sock, seen, pages, stop: () => { server.stop(true); rmSync(dir, { recursive: true, force: true }); } };
+  // Install the poll callback before launch. It runs after CDP answers, so
+  // absence scenarios can spend the polling budget after two observations
+  // without sleeping through the real deadline or exhausting cleanup time.
+  const launch = () => {
+    const load = {
+      end: Date.now() + 12_000,
+      sleep: async () => {
+        if ((shape.link === false && linkLooks >= 2) ||
+            (shape.window !== "app" && targetLooks >= 2)) {
+          load.end = Date.now() + 3_000;
+        }
+      },
+    };
+    return misLaunch(sock, load);
+  };
+  return { sock, seen, pages, launch, stop: () => { server.stop(true); rmSync(dir, { recursive: true, force: true }); } };
 };
 const budget = (ms: number) => ({ sleep: (t: number) => Bun.sleep(Math.min(t, 20)), end: Date.now() + ms });
 
@@ -105,15 +125,15 @@ test("a link that renders after the greeting is still clicked once; a dialog aft
 test("an MIS tab the owner opens during the launch is neither taken as the launch nor closed; a blank window of ours is closed", async () => {
   const owner = fakeEdge({ signedIn: true, window: "none", ownerMis: true });
   try {
-    expect(await misLaunch(owner.sock, budget(12000))).toBe("none");
+    expect(await owner.launch()).toBe("none");
     expect({ closed: owner.seen.closed, left: [...owner.pages.keys()].toSorted() }).toEqual({ closed: ["own1"], left: ["owner", "ownermis"] });
   } finally { owner.stop(); }
   const blank = fakeEdge({ signedIn: true, window: "blank", ownerMis: true });
   try {
-    expect(await misLaunch(blank.sock, budget(12000))).toBe("none");
+    expect(await blank.launch()).toBe("none");
     expect({ closed: blank.seen.closed.toSorted(), left: [...blank.pages.keys()].toSorted() }).toEqual({ closed: ["mis2", "own1"], left: ["owner", "ownermis"] });
   } finally { blank.stop(); }
-}, 30_000);
+});
 
 test("the portal page itself shows a sign-in: nothing is clicked, the keeper's login is asked once, then the one launch", async () => {
   const shape: Shape = { signedIn: false, window: "app" };
@@ -138,13 +158,13 @@ test("no MIS window within the budget (or no link) is owner_auth_required, with 
     const e = fakeEdge(shape);
     let reads = 0;
     try {
-      const got = await readViaPortal(async () => { reads++; throw new Error(AUTH); }, () => misLaunch(e.sock, budget(12000)),
+      const got = await readViaPortal(async () => { reads++; throw new Error(AUTH); }, e.launch,
         async () => "ok", () => {}).then(String, (err: Error) => err.message);
       expect({ got, reads, clicks: e.seen.clicks, left: [...e.pages.keys()] })
         .toEqual({ got: AUTH, reads: 1, clicks: shape.link === false ? 0 : 1, left: ["owner"] });
     } finally { e.stop(); }
   }
-}, 30_000);
+});
 
 test("exactly one launch per read: the sign-in again after a launch is owner_auth_required, never a second click", async () => {
   const e = fakeEdge({ signedIn: true, window: "app" });
@@ -163,11 +183,11 @@ test("the launch answers a category only: no query string, URL or page text reac
   const answers: string[] = [];
   for (const shape of [{ signedIn: true, window: "app" }, { signedIn: false }, { signedIn: true, window: "stuck" }] as Shape[]) {
     const e = fakeEdge(shape);
-    try { answers.push(await misLaunch(e.sock, budget(12000))); } finally { e.stop(); }
+    try { answers.push(await e.launch()); } finally { e.stop(); }
   }
   expect(answers).toEqual(["ok", "auth", "none"]);
   expect(JSON.stringify(answers).includes("SECRET") || JSON.stringify(answers).includes("Fiction")).toBe(false);
-}, 30_000);
+});
 
 test("a dialog on the portal before any click is a sign-in; other errors pass through; a second sign-in after the login stops", async () => {
   const d = fakeEdge({ signedIn: true, window: "app", dialogOnPortal: true });

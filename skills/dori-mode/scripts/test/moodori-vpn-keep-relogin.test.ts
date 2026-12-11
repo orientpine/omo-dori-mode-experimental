@@ -160,7 +160,11 @@ test("the diagnostics line holds only fixed tokens: a dialog's text and a frame 
   const r = deps("DOWN", [], async () => DOWN, true);
   const d: KeepDeps = {
     ...r.d,
-    login: async (shortWait = false) => { const v = await loginFlow(V, url.login, async () => ["id", "pw"], () => "123456", clock, (s) => { sent = s; }, shortWait, diag = { t0: clock.now(), dialogs: 0, frames: [], at: {} }); r.calls.push("login"); return v; },
+    login: async (shortWait = false) => {
+      diag = { t0: clock.now(), dialogs: 0, frames: [], at: {} };
+      const v = await loginFlow(V, url.login, async () => ["id", "pw"], () => "123456", clock, (s) => { sent = s; }, shortWait, diag);
+      r.calls.push("login"); return v;
+    },
     sent: () => sent,
     diag: () => diag,
   };
