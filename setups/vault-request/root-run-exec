@@ -192,7 +192,12 @@ def card_binds(state: Path, qid: str, message_id: str, path: str, sha: str) -> N
 
 
 def claim_once(state_root: Path, message_id: str) -> None:
-    """Spend the owner's approval: one card runs one script one time, even if the run then fails."""
+    """Spend the owner's approval: one card runs one script one time, even if the run then fails.
+
+    The claim is synced to disk before this returns: the marker, then the directories holding it (the installer creates
+    the ledger root), so a host crash during the run cannot lose it and let the same card run again within its window.
+    A claim that cannot be synced refuses the run, and the card stays spent.
+    """
     consumed = Path(state_root) / "consumed"
     try:
         os.makedirs(consumed, mode=0o700, exist_ok=True)
@@ -201,8 +206,19 @@ def claim_once(state_root: Path, message_id: str) -> None:
         raise Refused("this card's approval was already spent") from None
     except OSError as error:
         raise Refused(f"cannot record the single-use claim ({type(error).__name__})") from None
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(dt.datetime.now(dt.timezone.utc).isoformat() + "\n")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(dt.datetime.now(dt.timezone.utc).isoformat() + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        for directory in (consumed, Path(state_root)):
+            dir_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+    except OSError as error:
+        raise Refused(f"cannot sync the single-use claim to disk ({type(error).__name__})") from None
 
 
 def staged_copy(path: str, sha: str, *, stage_parent: Path = Path("/root")) -> Path:

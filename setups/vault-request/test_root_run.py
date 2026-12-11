@@ -211,6 +211,38 @@ class ExecutorGate(unittest.TestCase):
             with self.assertRaises(Refused):
                 h.execute()
 
+    def test_the_claim_is_synced_to_disk_before_the_script_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ran = Path(tmp) / "ran"
+            h = Harness(tmp, script=f"#!/bin/bash\necho ran > {ran}\n")
+            synced, real_fsync = [], os.fsync
+
+            def fsync(fd):
+                synced.append((os.readlink(f"/proc/self/fd/{fd}"), ran.exists()))
+                real_fsync(fd)
+
+            with mock.patch.object(os, "fsync", fsync):
+                rc, _ = h.execute()
+            ledger = (h.tmp / "ledger").resolve()
+            self.assertEqual((rc, ran.exists()), (0, True))
+            self.assertEqual(synced, [(str(ledger / "consumed" / MSG), False), (str(ledger / "consumed"), False),
+                                      (str(ledger), False)])
+
+    def test_a_claim_that_cannot_be_synced_refuses_and_the_script_never_starts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ran = Path(tmp) / "ran"
+            h = Harness(tmp, script=f"#!/bin/bash\necho ran > {ran}\n")
+
+            def fsync(fd):
+                raise OSError(errno.EIO, "fsync failed")
+
+            with mock.patch.object(os, "fsync", fsync), self.assertRaises(Refused):
+                h.execute()
+            self.assertEqual((ran.exists(), list(Path(tmp).glob("root-run.*"))), (False, []))
+            with self.assertRaises(Refused):
+                h.execute()
+            self.assertFalse(ran.exists())
+
     def test_a_symlink_at_the_approved_path_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "real.sh"

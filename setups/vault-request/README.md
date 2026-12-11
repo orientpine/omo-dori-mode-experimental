@@ -231,7 +231,9 @@ rule (`dori-vault ALL=(root) NOPASSWD: /usr/local/libexec/dori-vault/root-run-ex
 authorizes from the gate's own records under `/var/lib/dori-gate`, never from its caller: exactly one press on that
 card, the owner's, meaning `go`, at most 30 minutes old, and the card text the gate stored names exactly that path
 and the full sha (a release-ask card has no `ROOT-RUN` line and is refused). The card is spent in
-`/var/lib/dori-vault-root-run/consumed` before the script starts, so a failed run needs a new card.
+`/var/lib/dori-vault-root-run/consumed` and synced to disk (the marker, then its directories) before the script
+starts, so a host crash during a run cannot let the card run again and a failed run needs a new card; a claim that
+cannot be synced refuses the run and the card stays spent.
 
 The script must be a regular file (not a symlink) of at most 4 MiB under `/home/oriclaw/.dori-up/qa/` or
 `/home/oriclaw/.dori/qa/` and match the sha when read. The executor runs a root-owned 0700 copy of those bytes with
