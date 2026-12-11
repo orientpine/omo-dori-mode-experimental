@@ -27,6 +27,18 @@ export const slotMemKb = (deps: SlotDeps, n: number): number => {
   }
 };
 
+// the host's MemAvailable in KB when a job with --mem took its slot, so later admissions see how much it loaded even where
+// its process tree does not show it (heavy-mem.ts loadingReserveKb); undefined in a slot taken without one
+const AVAIL_FILE = "avail";
+export const slotAvailKb = (deps: SlotDeps, n: number): number | undefined => {
+  try {
+    const v = Number(readFileSync(join(deps.dir, `slot.${n}`, AVAIL_FILE), "utf8"));
+    return v > 0 ? v : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 // how many seconds a job needs before its load shows, when it said so (dori heavy --kind cpu|browser: a browser test's load
 // shows within seconds); a slot without it waits headroom.settleSec (a GPU job loading a model)
 const SETTLE_FILE = "settle";
@@ -39,16 +51,17 @@ export const slotSettleSec = (deps: SlotDeps, n: number): number | undefined => 
   }
 };
 
-const writeOwner = (deps: SlotDeps, path: string, request: SlotRequest & { readonly stamp: string }): string => {
-  const { label, memKb, settleSec, stamp } = request;
+const writeOwner = (deps: SlotDeps, path: string, request: SlotRequest & { readonly stamp: string; readonly availKb?: number | undefined }): string => {
+  const { label, memKb, settleSec, stamp, availKb } = request;
   const owner = `${deps.pid} ${label} ${stamp}`;
   if (memKb) writeFileSync(join(path, MEM_FILE), String(Math.round(memKb)));
+  if (memKb && availKb) writeFileSync(join(path, AVAIL_FILE), String(Math.round(availKb)));
   if (settleSec) writeFileSync(join(path, SETTLE_FILE), String(settleSec));
   writeFileSync(join(path, "owner"), owner);
   return owner;
 };
 
-export const tryTake = (deps: SlotDeps, n: number, label: string, memKb?: number, settleSec?: number): string | null => {
+export const tryTake = (deps: SlotDeps, n: number, label: string, memKb?: number, settleSec?: number, availKb?: number): string | null => {
   const slot = join(deps.dir, `slot.${n}`);
   const claim = (): string | null => {
     try {
@@ -56,7 +69,7 @@ export const tryTake = (deps: SlotDeps, n: number, label: string, memKb?: number
     } catch {
       return null;
     }
-    taken.set(slot, writeOwner(deps, slot, { label, memKb, settleSec, stamp: new Date(deps.clock.now()).toISOString() }));
+    taken.set(slot, writeOwner(deps, slot, { label, memKb, settleSec, availKb, stamp: new Date(deps.clock.now()).toISOString() }));
     return slot;
   };
   const got = claim();
