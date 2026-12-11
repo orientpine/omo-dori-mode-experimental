@@ -215,6 +215,47 @@ the list from before the first `--rooms` after the last install (an install clea
 restores the earlier watcher tree, and the earlier wrapper only if this install swapped it; okdori's own line is
 left for a later step.
 
+## Root runs (root.run)
+
+`root.run` lets the vault account run one owner-approved script as root, once, with no stored password and no
+standing root access for the lead:
+
+```sh
+sudo -n -u dori-vault -- /usr/local/bin/vault-request root.run <script path> <sha256> <card message id>
+```
+
+First an egress-gate ask card (`/_gate/ask`, with a `go` option) is posted whose text is exactly
+`ROOT-RUN path=<absolute path> sha256=<64 lowercase hex>`, then a space and, on the same line, what the script does
+and how to undo it; the gate's plain-text rules apply to the whole text. The owner presses `go`. The vault's one sudoers
+rule (`dori-vault ALL=(root) NOPASSWD: /usr/local/libexec/dori-vault/root-run-exec`) reaches `root-run-exec`, which
+authorizes from the gate's own records under `/var/lib/dori-gate`, never from its caller: exactly one press on that
+card, the owner's, meaning `go`, at most 30 minutes old, and the card text the gate stored names exactly that path
+and the full sha (a release-ask card has no `ROOT-RUN` line and is refused). The card is spent in
+`/var/lib/dori-vault-root-run/consumed` and synced to disk (the marker, then its directories) before the script
+starts, so a host crash during a run cannot let the card run again and a failed run needs a new card; a claim that
+cannot be synced refuses the run and the card stays spent.
+
+The script must be a regular file (not a symlink) of at most 4 MiB under `/home/oriclaw/.dori-up/qa/` or
+`/home/oriclaw/.dori/qa/` and match the sha when read. The executor runs a root-owned 0700 copy of those bytes with
+`bash`, from `/`, with a clean environment and umask 077, for at most 30 minutes, keeping 64 KiB of output; it prints
+that output and `ROOT-RUN-RC <rc>`. The request's own bound is 1900 seconds, so the executor's limit always fires
+first. The run ends when the script exits: anything it left in its process group is killed then, so hand a
+long-lived service to systemd instead of backgrounding it. A timeout reports 124. SIGINT, SIGTERM or SIGHUP (the
+wrapper's cancellation, relayed by sudo) kill the script's group, remove the copy and report `128 + signal`; a cancel
+that arrives before the script starts is refused and leaves the card unspent. Each run is appended to
+`/var/lib/dori-vault-root-run/runs.jsonl` (time, card, sha256, rc).
+
+**Trust boundary:** the sha pins only the script file. Anything it reads or sources at run time from the lane trees
+is not pinned and runs as root, so a root-run script must be self-contained. The gate account `dori-gate` writes the
+records the executor trusts, so whoever controls that account and can make a vault request can run as root; the owner
+accepted that (Q910). The card text is what the owner reads before pressing, so it must describe the script truly.
+
+`root-vault-root-run.py --install`, run once by root from a fresh 0700 stage under `/root` holding `root-run-exec`
+and `root-run-request.json` as pinned in `root-run.sha256`, publishes the executor, checks the sudoers drop-in
+`/etc/sudoers.d/dori-vault-root-run` with `visudo` before it goes live and the whole policy after, registers
+`root.run` in `/etc/dori-vault/dori-vault.json` and creates the executor's ledger. `--rollback` removes the drop-in
+first, then the request and the executor; it keeps the ledger so a reinstall cannot replay a spent card.
+
 ## Tests
 
 ```sh
