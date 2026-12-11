@@ -108,6 +108,37 @@ test("with --mem even the first heavy job waits until its memory keeps headroom 
   expect(beside).toEqual(["HEAVY_ADMIT small slot.2: 1 running beside it; gpu 45%+25% -> 30% free, cpu 20%+10% -> 70% free (needs 30% free each); memory: needs 9.5G, 71.5G available, 28.6G held for running jobs still loading -> 35% free (needs 30% free)"]);
 });
 
+// a server whose memory is in a docker container: its own process tree (the docker client) shows none of it
+const dockerDeps = (dir: string, hostMem: number, logs: string[], clock: Clock = stopAfter(2)): SlotDeps => {
+  const host = { gpu: 0, gpuMem: null, cpu: 5, mem: hostMem };
+  return { ...headroomDeps(dir, () => host, logs, clock), headroom: { maxSlots: 4, free: 10, settleSec: 120, usage: async (pids: readonly number[]) => ({ host, unified: true, jobs: pids.map(() => ({ gpu: 0, gpuMem: null, cpu: 0, mem: 0 })), memTotalKb: 100_000_000 }) } };
+};
+
+test("a running job's --mem stops counting as still loading once the host's memory dropped by it, or after the loading window, even when its process tree never shows it (kins-llm, 2026-12-11)", async () => {
+  const dir = join(state.dir, "heavy");
+  // Given: a server said 78,000,000 KB five minutes ago, when 95,000,000 KB were available, and since then something else
+  // (a lane) took 20,000,000 KB: that is not the server's load, so its whole estimate is still held (review of #637)
+  heldSlot(dir, 1, 100, T0 - 5 * MIN);
+  writeFileSync(join(dir, "slot.1", "mem"), "78000000");
+  writeFileSync(join(dir, "slot.1", "avail"), "95000000");
+  const loading: string[] = [];
+  await expect(acquire(dockerDeps(dir, 25, loading), "small", { pollMs: 1, memKb: 8_000_000 })).rejects.toThrow("stop");
+  expect(loading).toEqual(["HEAVY_WAIT small: memory: needs 7.6G, 71.5G available, 74.4G held for running jobs still loading -> -11% free (needs 10% free)"]);
+  // Then: claimed with the host empty, once 78,000,000 KB went it has loaded and nothing is held, so an 8G job fits beside it
+  writeFileSync(join(dir, "slot.1", "avail"), "100000000");
+  const loaded: string[] = [];
+  expect(await acquire(dockerDeps(dir, 78, loaded), "small", { pollMs: 1, memKb: 8_000_000 })).toEqual({ slot: join(dir, "slot.2") });
+  expect(loaded[0]).toEndWith("memory: needs 7.6G, 21.0G available, 0M held for running jobs still loading -> 14% free (needs 10% free)");
+  expect(readFileSync(join(dir, "slot.2", "avail"), "utf8")).toBe("22000000");
+  rmSync(join(dir, "slot.2"), { recursive: true });
+  // Given: a slot claimed three hours ago without a recorded baseline: past the loading window it holds nothing either
+  rmSync(join(dir, "slot.1", "avail"));
+  heldSlot(dir, 1, 100, T0 - 180 * MIN);
+  const old: string[] = [];
+  expect(await acquire(dockerDeps(dir, 78, old), "small", { pollMs: 1, memKb: 8_000_000 })).toEqual({ slot: join(dir, "slot.2") });
+  expect(old[0]).toContain("0M held for running jobs still loading");
+});
+
 test("a heavy job waits while the last one taken has not shown its load, and two waiters never take one headroom twice", async () => {
   const dir = join(state.dir, "heavy");
   heldSlot(dir, 1, 100, T0 - 30_000);

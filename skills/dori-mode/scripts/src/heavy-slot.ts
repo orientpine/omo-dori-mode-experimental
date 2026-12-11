@@ -3,8 +3,9 @@ import { basename, join } from "node:path";
 import { admitDynamic } from "./heavy-dynamic.ts";
 import { headroomVerdict, type UsageSample } from "./heavy-headroom.ts";
 import { memVerdict } from "./heavy-mem.ts";
+import { loadingReserveKb } from "./heavy-reserve.ts";
 import { ownerMemWhy } from "./heavy-owner-pc.ts";
-import { heldBy, type Holder, holders, releaseSlot, slotMemKb, slotSettleSec, tryTake, withLock } from "./heavy-slot-store.ts";
+import { heldBy, type Holder, holders, releaseSlot, slotAvailKb, slotMemKb, slotSettleSec, tryTake, withLock } from "./heavy-slot-store.ts";
 
 import type { Headroom, SlotDeps, SlotRequest, Try } from "./heavy-slot-types.ts";
 
@@ -94,16 +95,22 @@ const tryAdmit = async (deps: SlotDeps, request: SlotRequest): Promise<Try> => {
   let sample: UsageSample | undefined;
   const usage = async (u: Headroom): Promise<UsageSample> => (sample ??= await u.usage(running.map((r) => r.tree)));
   let memWhy = "";
+  // the host's MemAvailable now less what running jobs still hold for loading, kept in the slot this job takes
+  // (heavy-slot-store.ts slotAvailKb)
+  let baseKb: number | undefined;
   if (ownerMemPct !== undefined && !(memKb && h)) return { wait: "memory", why: "the owner's memory cap cannot be weighed here (no estimate or no headroom sample)" };
   if (memKb && h) {
     const s = await usage(h);
     // the owner's cap with a sample that read no memory: wait, never admit unweighed (review 2 of #480)
     if (ownerMemPct !== undefined && !(s.memTotalKb > 0)) return { wait: "memory", why: "the owner's memory cap cannot be weighed here (the memory sample read nothing)" };
     if (s.memTotalKb > 0) {
-      const reservedKb = running.reduce((a, r, i) => a + Math.max(0, slotMemKb(deps, r.n) - ((s.jobs[i]?.mem ?? 0) * s.memTotalKb) / 100), 0);
+      const availKb = s.memTotalKb * (1 - s.host.mem / 100);
+      const jobs = running.map((r, i) => ({ memKb: slotMemKb(deps, r.n), usedKb: ((s.jobs[i]?.mem ?? 0) * s.memTotalKb) / 100, since: r.since, claimAvailKb: slotAvailKb(deps, r.n) }));
+      const reservedKb = loadingReserveKb(jobs, availKb, deps.clock.now());
+      baseKb = Math.max(0, availKb - reservedKb);
       const owner = ownerMemPct === undefined ? undefined : ownerMemWhy(s.memTotalKb, (s.memTotalKb * s.host.mem) / 100, reservedKb, memKb, ownerMemPct);
       if (owner) return { wait: "memory", why: owner };
-      const v = memVerdict({ totalKb: s.memTotalKb, availKb: s.memTotalKb * (1 - s.host.mem / 100) }, memKb, reservedKb, h.free);
+      const v = memVerdict({ totalKb: s.memTotalKb, availKb }, memKb, reservedKb, h.free);
       if (!v.ok) return { wait: "memory", why: v.why };
       memWhy = `; ${v.why}`;
     }
@@ -112,7 +119,7 @@ const tryAdmit = async (deps: SlotDeps, request: SlotRequest): Promise<Try> => {
   if (ownerMemPct !== undefined && running.length > 0) return { wait: "full", why: `the owner's PC runs one batch item at a time, so its CPU cap holds: ${heldBy(deps, running)}` };
   if (running.length < deps.slots || !h) {
     for (let n = 1; n <= deps.slots; n++) {
-      const slot = tryTake(deps, n, label, memKb, settleSec);
+      const slot = tryTake(deps, n, label, memKb, settleSec, baseKb);
       if (slot) return { slot, why: `${running.length} heavy job(s) running, load ${load.toFixed(0)} < ${deps.maxLoad}${memWhy}` };
     }
     if (!h) return { wait: "full", why: `all ${deps.slots} slot(s) busy: ${heldBy(deps, holders(deps, max))}` };
@@ -125,7 +132,7 @@ const tryAdmit = async (deps: SlotDeps, request: SlotRequest): Promise<Try> => {
   const v = headroomVerdict(await usage(h), h.free, memKb ? ["mem"] : []);
   if (!v.ok) return { wait: `headroom ${v.short.join(",")}`, why: `${running.length} running; ${v.detail}` };
   for (let n = 1; n <= max; n++) {
-    const slot = tryTake(deps, n, label, memKb, settleSec);
+    const slot = tryTake(deps, n, label, memKb, settleSec, baseKb);
     if (slot) return { slot, why: `${running.length} running beside it; ${v.detail}${memWhy}` };
   }
   return { wait: "full", why: `all ${max} slots busy: ${heldBy(deps, holders(deps, max))}` };
