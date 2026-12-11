@@ -347,30 +347,44 @@ test("the agent is ready only when its local port gives the portal's check check
 
 // A fake PC for restartAgent: each Start-ScheduledTask launches an agent that answers `lives` in turn (true: ready from
 // the next look; false: it crashes on start as SecuwayUPort did at 09:06 and 09:11 KST on 2026-12-11, c0000005).
-const agentPc = (lives: boolean[]) => {
-  const pc = { starts: 0, alive: false, looks: 0 };
+// answer: what a started agent's look gives ("ready", "not ready": running with checkdriver 0, "gone": crashed);
+// unreachable: every look after the first fails as an ssh that cannot reach the PC
+const agentPc = (lives: ("ready" | "not ready" | "gone")[], unreachable = false) => {
+  const pc = { starts: 0, now: "gone" as string, looks: 0 };
   const runner = async (argv: readonly string[]) => {
     const ps = Buffer.from(argv.at(-1) ?? "", "base64").toString("utf16le");
-    if (ps.includes("Stop-Process -Name SecuwayUPort")) pc.alive = false;
-    if (ps.includes("Start-ScheduledTask")) pc.alive = lives[pc.starts++] ?? false;
-    if (ps.includes("127.0.0.1:34028")) { pc.looks++; return { code: 0, out: pc.alive ? READY : "P|False\r\nB|\r\n", err: "" }; }
+    if (ps.includes("Stop-Process -Name SecuwayUPort")) pc.now = "gone";
+    if (ps.includes("Start-ScheduledTask")) pc.now = lives[pc.starts++] ?? "gone";
+    if (ps.includes("127.0.0.1:34028")) {
+      pc.looks++;
+      if (unreachable && pc.looks > 1) return { code: 255, out: "", err: "fake ssh: no route to host" };
+      const out = pc.now === "ready" ? READY : pc.now === "not ready" ? 'P|True\r\nB|sslcallback({"check":[{"checkdriver":"0"}]})\r\n' : "P|False\r\nB|\r\n";
+      return { code: 0, out, err: "" };
+    }
     return { code: 0, out: "", err: "" };
   };
   return { pc, runner };
 };
 
-test("an agent that crashes on start is started again, three starts at most, and the restart ends once it is ready", async () => {
-  const clock = { now: () => 0, sleep: async () => {} };
-  const once = agentPc([false, true]);
+const restartWith = async (pc: ReturnType<typeof agentPc>) => {
   const said = spyOn(console, "log").mockImplementation(() => {});
   try {
-    await realDeps(options(), once.runner, clock).restartAgent();
-    expect({ starts: once.pc.starts, looks: once.pc.looks, logs: said.mock.calls.map((c) => String(c[0]).split(" ").slice(1).join(" ")) })
-      .toEqual({ starts: 2, looks: 2, logs: ["AGENT_START_AGAIN 2"] });
-    const never = agentPc([false, false, false, false]);
-    await realDeps(options(), never.runner, clock).restartAgent();
-    expect(never.pc.starts).toBe(3);
+    await realDeps(options(), pc.runner, { now: () => 0, sleep: async () => {} }).restartAgent();
+    return { starts: pc.pc.starts, looks: pc.pc.looks, logs: said.mock.calls.map((c) => String(c[0]).split(" ").slice(1).join(" ")) };
   } finally { said.mockRestore(); }
+};
+
+test("an agent that is gone on two looks in a row is started again, three starts at most; the restart ends once it is ready", async () => {
+  expect(await restartWith(agentPc(["gone", "ready"]))).toEqual({ starts: 2, looks: 3, logs: ["AGENT_START_AGAIN 2"] });
+  expect(await restartWith(agentPc(["gone", "gone", "gone", "gone"]))).toEqual({ starts: 3, looks: 12, logs: ["AGENT_START_AGAIN 2", "AGENT_START_AGAIN 3"] });
+});
+
+test("an agent that runs but is not ready is waited for, never started again, for the twelve looks", async () => {
+  expect(await restartWith(agentPc(["not ready"]))).toEqual({ starts: 1, looks: 12, logs: [] });
+});
+
+test("a PC that cannot be reached ends the agent restart at that look instead of trying every look", async () => {
+  expect(await restartWith(agentPc(["not ready"], true))).toEqual({ starts: 1, looks: 2, logs: [] });
 });
 
 test("NOLOG still starts missing processes before the first login", async () => {

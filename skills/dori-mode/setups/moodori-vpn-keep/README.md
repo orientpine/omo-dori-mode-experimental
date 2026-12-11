@@ -28,10 +28,11 @@ Every minute inside the window (`days`, `hours`, `timeZone`):
    right before the login button; a miss stops the login before the account is sent.
    The direct path allows eight 2 s polls for `login.jsp` (the fallback uses the original 45 polls). If the login
    page never appears, it restarts the agent once and tries again, starting Edge only if it's unavailable. The agent
-   restart then reads, every 2 s for up to 24 s, whether `SecuwayUPort` runs and what its local port
-   (`127.0.0.1:34028`) answers the portal's own agent check; it ends as soon as that answer has `checkdriver` "1". An
-   agent that is gone (it crashed on start, as on 2026-12-11 at 09:06 and 09:11 KST) is started again through its task,
-   three starts at most (`AGENT_START_AGAIN <n>`). If the
+   restart then looks up to 12 times, 2 s apart (each look one ssh call to the PC), at whether `SecuwayUPort` runs and
+   what its local port (`127.0.0.1:34028`) answers the portal's own agent check; it ends as soon as that answer has
+   `checkdriver` "1", or at a look the PC does not answer. An agent gone on two looks in a row (it crashed on start, as
+   on 2026-12-11 at 09:06 and 09:11 KST) is started again through its task, three starts at most
+   (`AGENT_START_AGAIN <n>`). If the
    tab still stays on the agent check page (`activexloading`, "보안프로그램 설치 중": an Edge that was open before the
    drop does not move on after the agent restart), it restarts MooDori's Edge once and tries again: it stops only the
    `msedge` processes whose `--user-data-dir` has exactly `edgeProfile` as its last folder, by pid (the owner's own Edge,
@@ -182,9 +183,17 @@ them without re-registering (they apply from the next Edge start):
 
 ```powershell
 $t = Get-ScheduledTask moodori-edge; $a = $t.Actions[0]
-$a.Arguments = "$($a.Arguments) --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion"
-Set-ScheduledTask -TaskName moodori-edge -Action $a
+if ($a.Arguments -notmatch 'disable-background-timer-throttling') {
+  $a.Arguments = $a.Arguments -replace '^(.*?)( https?://\S+)?$', '$1 --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion$2'
+  Set-ScheduledTask -TaskName moodori-edge -Action $a
+}
 ```
+
+Run again, it changes nothing. If the task already has its own `--disable-features=...`, merge the two lists into one
+switch by hand: Edge keeps only the last copy of a switch. Back the task up first
+(`Export-ScheduledTask moodori-edge > moodori-edge.task-backup.xml`; roll back with
+`Register-ScheduledTask -TaskName moodori-edge -Xml (Get-Content moodori-edge.task-backup.xml -Raw) -Force`).
+The keeper's tab is the only tab of its window, so Edge's own Sleeping tabs (background tabs only) does not reach it.
 
 Check: `Start-ScheduledTask -TaskName moodori-secuway` brings up `SecuwayUPort` with no UAC prompt;
 `(Get-ScheduledTask moodori-secuway).Principal.RunLevel` is `Highest`. Over ssh (`pcSsh`, the owner's account by key)

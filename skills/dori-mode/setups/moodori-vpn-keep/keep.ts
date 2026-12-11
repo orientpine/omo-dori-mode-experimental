@@ -127,8 +127,9 @@ export const agentFrom = (out: string): AgentState => {
   return /"checkdriver"\s*:\s*"1"/.test(body) ? "ready" : "not ready";
 };
 // An agent started by its task crashed on start twice in a row on 2026-12-11 (09:06 and 09:11 KST, c0000005 at
-// 0x129f3) and lived on the third start: an agent that is gone is started again, AGENT_STARTS starts at most. The
-// restart waits for checkdriver "1" up to AGENT_CHECKS looks AGENT_EVERY_MS apart, then the login goes on regardless.
+// 0x129f3) and lived on the third start: an agent gone on two looks in a row is started again, AGENT_STARTS starts at
+// most. The restart waits for checkdriver "1" up to AGENT_CHECKS looks AGENT_EVERY_MS apart (each look is one ssh
+// call), ends at a look the PC does not answer, then the login goes on regardless.
 export const AGENT_STARTS = 3;
 const AGENT_CHECKS = 12;
 const AGENT_EVERY_MS = 2000;
@@ -736,12 +737,16 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
     restartAgent: async () => {
       const start = `Start-ScheduledTask -TaskName ${psQuote(o.secuwayTask)}`;
       await ps(`Stop-Process -Name SecuwayUPort -Force -ErrorAction SilentlyContinue; Start-Sleep 2; ${start}`);
-      for (let starts = 1, i = 0; i < AGENT_CHECKS; i++) {
+      for (let starts = 1, gone = 0, i = 0; i < AGENT_CHECKS; i++) {
         await clock.sleep(AGENT_EVERY_MS);
         const agent = agentFrom(await probe(AGENT_PS));
-        if (agent === "ready") return;
-        if (agent === "gone" && starts < AGENT_STARTS) {
+        // each look is an ssh call; a PC that does not answer one is not asked eleven more times in this round
+        if (agent === "ready" || agent === "unreachable") return;
+        gone = agent === "gone" ? gone + 1 : 0;
+        // gone on two looks in a row: one look can come before a slow task has the process up
+        if (gone >= 2 && starts < AGENT_STARTS) {
           starts++;
+          gone = 0;
           log(`AGENT_START_AGAIN ${starts}`);
           await ps(start);
         }
