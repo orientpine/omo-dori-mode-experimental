@@ -116,13 +116,14 @@ const dockerDeps = (dir: string, hostMem: number, logs: string[], clock: Clock =
 
 test("a running job's --mem stops counting as still loading once the host's memory dropped by it, or after the loading window, even when its process tree never shows it (kins-llm, 2026-12-11)", async () => {
   const dir = join(state.dir, "heavy");
-  // Given: a server said 78,000,000 KB five minutes ago, when 95,000,000 KB were available, and only 5,000,000 KB went since
+  // Given: a server said 78,000,000 KB five minutes ago, when 95,000,000 KB were available, and since then something else
+  // (a lane) took 20,000,000 KB: that is not the server's load, so its whole estimate is still held (review of #637)
   heldSlot(dir, 1, 100, T0 - 5 * MIN);
   writeFileSync(join(dir, "slot.1", "mem"), "78000000");
   writeFileSync(join(dir, "slot.1", "avail"), "95000000");
   const loading: string[] = [];
-  await expect(acquire(dockerDeps(dir, 10, loading), "small", { pollMs: 1, memKb: 8_000_000 })).rejects.toThrow("stop");
-  expect(loading).toEqual(["HEAVY_WAIT small: memory: needs 7.6G, 85.8G available, 69.6G held for running jobs still loading -> 9% free (needs 10% free)"]);
+  await expect(acquire(dockerDeps(dir, 25, loading), "small", { pollMs: 1, memKb: 8_000_000 })).rejects.toThrow("stop");
+  expect(loading).toEqual(["HEAVY_WAIT small: memory: needs 7.6G, 71.5G available, 74.4G held for running jobs still loading -> -11% free (needs 10% free)"]);
   // Then: claimed with the host empty, once 78,000,000 KB went it has loaded and nothing is held, so an 8G job fits beside it
   writeFileSync(join(dir, "slot.1", "avail"), "100000000");
   const loaded: string[] = [];

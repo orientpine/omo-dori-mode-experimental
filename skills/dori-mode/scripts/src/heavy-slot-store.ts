@@ -27,13 +27,14 @@ export const slotMemKb = (deps: SlotDeps, n: number): number => {
   }
 };
 
-// the host's MemAvailable in KB when a job with --mem took its slot, so later admissions see how much it loaded even where
-// its process tree does not show it (heavy-mem.ts loadingReserveKb); undefined in a slot taken without one
+// the host's MemAvailable in KB when a job with --mem took its slot, less what running jobs still held for loading (0 is a
+// baseline too), so later admissions see how much it loaded even where
+// its process tree does not show it (heavy-reserve.ts loadingReserveKb); undefined in a slot taken without one
 const AVAIL_FILE = "avail";
 export const slotAvailKb = (deps: SlotDeps, n: number): number | undefined => {
   try {
     const v = Number(readFileSync(join(deps.dir, `slot.${n}`, AVAIL_FILE), "utf8"));
-    return v > 0 ? v : undefined;
+    return Number.isFinite(v) && v >= 0 ? v : undefined;
   } catch {
     return undefined;
   }
@@ -55,7 +56,7 @@ const writeOwner = (deps: SlotDeps, path: string, request: SlotRequest & { reado
   const { label, memKb, settleSec, stamp, availKb } = request;
   const owner = `${deps.pid} ${label} ${stamp}`;
   if (memKb) writeFileSync(join(path, MEM_FILE), String(Math.round(memKb)));
-  if (memKb && availKb) writeFileSync(join(path, AVAIL_FILE), String(Math.round(availKb)));
+  if (memKb && availKb !== undefined) writeFileSync(join(path, AVAIL_FILE), String(Math.round(availKb)));
   if (settleSec) writeFileSync(join(path, SETTLE_FILE), String(settleSec));
   writeFileSync(join(path, "owner"), owner);
   return owner;
