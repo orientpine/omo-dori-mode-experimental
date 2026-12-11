@@ -27,7 +27,11 @@ Every minute inside the window (`days`, `hours`, `timeZone`):
    the page, read every 0.5 s for up to 15 s: its onload sets the choice back to PUSH), and it must still be chosen
    right before the login button; a miss stops the login before the account is sent.
    The direct path allows eight 2 s polls for `login.jsp` (the fallback uses the original 45 polls). If the login
-   page never appears, it restarts the agent once and tries again, starting Edge only if it's unavailable. If the
+   page never appears, it restarts the agent once and tries again, starting Edge only if it's unavailable. The agent
+   restart then reads, every 2 s for up to 24 s, whether `SecuwayUPort` runs and what its local port
+   (`127.0.0.1:34028`) answers the portal's own agent check; it ends as soon as that answer has `checkdriver` "1". An
+   agent that is gone (it crashed on start, as on 2026-12-11 at 09:06 and 09:11 KST) is started again through its task,
+   three starts at most (`AGENT_START_AGAIN <n>`). If the
    tab still stays on the agent check page (`activexloading`, "보안프로그램 설치 중": an Edge that was open before the
    drop does not move on after the agent restart), it restarts MooDori's Edge once and tries again: it stops only the
    `msedge` processes whose `--user-data-dir` has exactly `edgeProfile` as its last folder, by pid (the owner's own Edge,
@@ -118,7 +122,7 @@ locked`, `SSO FAIL captcha`, `SSO FAIL dialog`, ...), and no login of either kin
 file. A failure before the account went counts; `maxFails` of them in a row stop it the same way. Nothing retries on
 its own: each login answers one read's request.
 
-Log lines (`~/.dori/vpn-keep.log`): `VPN_KEEP_ON ...` at start, `DOWN` / `NOLOG`, `AGENT_RESTART`, `VPN_EDGE_RESTART`,
+Log lines (`~/.dori/vpn-keep.log`): `VPN_KEEP_ON ...` at start, `DOWN` / `NOLOG`, `EDGE_THROTTLED`, `AGENT_RESTART`, `AGENT_START_AGAIN <n>`, `VPN_EDGE_RESTART`,
 `RELOGIN_DIRECT OK|FAIL` (result of the direct path; `OK` requires a verified tunnel), `PC_UNREACHABLE` / `PC_REACHABLE`,
 `RELOGIN OK|OK connected ...|OK portal, VPN still down ...|FAIL|no cert|no otp field|ERR ...`, `RELOGIN_DIAG dialogs=<n> frames=<login.jsp|flag3_cert|bookmark|about:blank|other joined by +, or none> page=<s> account=<s> cert=<s> code=<s> end=<s>` (one line per VPN login that did not end OK: seconds from its start to each step, `-` when not reached; never a dialog's text or a URL), `STOP the account was sent and the VPN did not come up; no login until <pauseFile> is removed`, `STOP_NOT_SAVED <pauseFile> (<why>): ... no login until this keep is restarted`, `GIVEUP after 3 fails, resting 15 min`, `UP after N failed rounds`, `ERR ...`, `SSO_LOGIN OK|OK already|FAIL|FAIL locked|FAIL captcha|FAIL dialog|no login page|ERR ...`, `STOP the SSO login failed; no login until <pauseFile> is removed`. `VPN_KEEP_OFF` (exit 0)
 when off, `VPN_KEEP_CONFIG_BAD` (exit 2) for an enabled config with a missing or wrong value. Neither the account nor
@@ -164,7 +168,22 @@ Register-ScheduledTask -TaskName moodori-secuway -Action (New-ScheduledTaskActio
 
 $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
 $pl = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-Register-ScheduledTask -TaskName moodori-edge -Action (New-ScheduledTaskAction -Execute $edge -Argument "--remote-debugging-port=9222 --user-data-dir=`"$env:LOCALAPPDATA\moodori-edge`"") -Principal $pl -Settings $s -Force
+$noThrottle = '--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion'
+Register-ScheduledTask -TaskName moodori-edge -Action (New-ScheduledTaskAction -Execute $edge -Argument "--remote-debugging-port=9222 --user-data-dir=`"$env:LOCALAPPDATA\moodori-edge`" $noThrottle") -Principal $pl -Settings $s -Force
+```
+
+MooDori's Edge must run with `$noThrottle` (keep.ts `EDGE_NO_THROTTLE`). Without it, once that Edge's window is
+minimized, covered or on a locked screen, Edge throttles the portal page's timers: the agent check page
+(`activexloading.jsp`) retries its agent check with a 1 s `setTimeout`, so it stalls and never reaches `login.jsp`.
+The direct path then fails and only an Edge restart (a new, visible window) logs in again, at the cost of the
+portal SSO (2026-12-11 01:21Z: `visibilityState` hidden, one agent request in 35 s). The keep logs `EDGE_THROTTLED`
+once per run when a direct login finds no login page and MooDori's Edge lacks any of these flags. An existing task gets
+them without re-registering (they apply from the next Edge start):
+
+```powershell
+$t = Get-ScheduledTask moodori-edge; $a = $t.Actions[0]
+$a.Arguments = "$($a.Arguments) --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion"
+Set-ScheduledTask -TaskName moodori-edge -Action $a
 ```
 
 Check: `Start-ScheduledTask -TaskName moodori-secuway` brings up `SecuwayUPort` with no UAC prompt;

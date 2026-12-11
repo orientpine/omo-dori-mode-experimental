@@ -111,6 +111,28 @@ export const vaultReadAllowed = (o: KeepOptions, now: Date, grant: (nowMs: numbe
 // number of SecuwaySSL processes. The VPN is up only when that last line is a completed start and the tunnel runs.
 export const STATE_PS = `$p="$env:USERPROFILE\\AppData\\LocalLow\\SecuwaySSLU21\\log\\sslvpn.log"; if(-not (Test-Path $p)){'NOLOG'} else { $l=Select-String -Path $p -Pattern "Initialization Sequence Completed|SIGTERM" | select -Last 1; 'L|' + $l.Line }; @(Get-Process SecuwaySSL -ErrorAction SilentlyContinue).Count`;
 export type VpnState = "UP" | "DOWN" | "NOLOG" | "UNREACHABLE";
+// The Secuway agent as the portal's agent check sees it (client/js/sslajax.js): its local port answers JSONP to
+// ajaxvalue.jsp?sslvpn=1 with sslvpn1 = the empty string AES-ECB-encrypted under the page's fixed key, and the page goes
+// on to login.jsp only when that answer has checkdriver "1". Read with the PC's own curl (Windows PowerShell's TLS
+// cannot reach the agent's port) next to whether SecuwayUPort runs at all.
+const AGENT_CHECK = "https://127.0.0.1:34028/ajaxvalue.jsp?callback=sslcallback&sslvpn=1&sslvpn1=dJLpR8IrzYQ28tCXFFvxvQ==";
+export const AGENT_PS = `'P|' + [bool](Get-Process SecuwayUPort -ErrorAction SilentlyContinue); 'B|' + ((& curl.exe -sk --max-time 3 "${AGENT_CHECK}") 2>$null)`;
+export type AgentState = "ready" | "not ready" | "no answer" | "gone" | "unreachable";
+export const agentFrom = (out: string): AgentState => {
+  const running = /^P\|(True|False)\s*$/m.exec(out)?.[1];
+  if (!running) return "unreachable";
+  if (running === "False") return "gone";
+  const body = /^B\|(.*)$/m.exec(out)?.[1] ?? "";
+  if (!body.includes("sslcallback(")) return "no answer";
+  return /"checkdriver"\s*:\s*"1"/.test(body) ? "ready" : "not ready";
+};
+// An agent started by its task crashed on start twice in a row on 2026-12-11 (09:06 and 09:11 KST, c0000005 at
+// 0x129f3) and lived on the third start: an agent that is gone is started again, AGENT_STARTS starts at most. The
+// restart waits for checkdriver "1" up to AGENT_CHECKS looks AGENT_EVERY_MS apart, then the login goes on regardless.
+export const AGENT_STARTS = 3;
+const AGENT_CHECKS = 12;
+const AGENT_EVERY_MS = 2000;
+
 export const vpnState = (out: string): VpnState => {
   const [line = "", count = ""] = out.trim().split(/\r?\n/);
   if (line === "NOLOG") return "NOLOG";
@@ -155,7 +177,7 @@ export const credsFrom = (out: string): [string, string] | null => {
 
 // stopped: a stop whose pauseFile could not be written; it holds for as long as this keep runs (review 1 of #519)
 // ssoFails: SSO logins that failed before the account was sent, in a row; ssoLast: when the last SSO login began
-export type KeepState = { fails: number; stopped?: boolean; pcUnreachable?: boolean; ssoFails?: number; ssoLast?: number };
+export type KeepState = { fails: number; stopped?: boolean; pcUnreachable?: boolean; ssoFails?: number; ssoLast?: number; throttleSaid?: boolean };
 export type KeepDeps = {
   readonly paused: () => Promise<boolean>;
   readonly state: () => Promise<VpnState>;
@@ -166,6 +188,7 @@ export type KeepDeps = {
   readonly diag?: () => LoginDiag | undefined; // what the last login saw (counts, path classes, seconds only)
   readonly stop: (why: string) => Promise<void>; // writes pauseFile: no check logs in again until someone removes it
   readonly restartAgent: () => Promise<void>;
+  readonly edgeThrottled?: () => Promise<boolean>; // MooDori's Edge runs without the EDGE_NO_THROTTLE flags
   readonly restartEdge: () => Promise<void>;
   readonly wait: (ms: number) => Promise<void>;
   readonly log: (line: string) => void;
@@ -249,6 +272,10 @@ export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: D
   if (direct) {
     if (!canRetry()) link = await verify();
     d.log(`RELOGIN_DIRECT ${link?.up ? "OK" : "FAIL"}`);
+    if (r === "no login page" && !s.throttleSaid && (await d.edgeThrottled?.().catch(() => false))) {
+      d.log("EDGE_THROTTLED");
+      s.throttleSaid = true;
+    }
   }
   if (r === "no login page" && canRetry() && !(await d.paused())) {
     d.log("AGENT_RESTART");
@@ -583,6 +610,7 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
   };
   // Ignore any partial stdout on nonzero SSH exit (including timeout); no reply is not evidence of VPN failure.
   const probe = (cmd: string): Promise<string> => remotePowerShell(cmd).then((r) => r.code === 0 ? r.out : "", () => "");
+  const log = (line: string) => console.log(`${new Date(clock.now()).toISOString()} ${line}`);
   const tunnelUp = () => http(`${base}/json/version`, { signal: AbortSignal.timeout(4000) }).then((r) => r.ok, () => false);
   const ensureAgents: KeepDeps["ensureAgents"] = async (mode) => {
     if (mode !== "existing-edge") {
@@ -704,14 +732,28 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
       if (unsaved) throw new Error(unsaved);
     },
     wait: (ms) => clock.sleep(ms),
-    restartAgent: async () => { await ps(`Stop-Process -Name SecuwayUPort -Force -ErrorAction SilentlyContinue; Start-Sleep 2; Start-ScheduledTask -TaskName ${psQuote(o.secuwayTask)}; Start-Sleep 8`); },
+    edgeThrottled: async () => edgeThrottled(await probe(EDGE_LIST_PS), o.edgeProfile),
+    restartAgent: async () => {
+      const start = `Start-ScheduledTask -TaskName ${psQuote(o.secuwayTask)}`;
+      await ps(`Stop-Process -Name SecuwayUPort -Force -ErrorAction SilentlyContinue; Start-Sleep 2; ${start}`);
+      for (let starts = 1, i = 0; i < AGENT_CHECKS; i++) {
+        await clock.sleep(AGENT_EVERY_MS);
+        const agent = agentFrom(await probe(AGENT_PS));
+        if (agent === "ready") return;
+        if (agent === "gone" && starts < AGENT_STARTS) {
+          starts++;
+          log(`AGENT_START_AGAIN ${starts}`);
+          await ps(start);
+        }
+      }
+    },
     // Lists the msedge processes, stops only those edgePids picks (pids, never a name), starts edgeTask again and
     // waits up to 20 s for its debugging port.
     restartEdge: async () => {
       const pids = edgePids(await ps(EDGE_LIST_PS), o.edgeProfile);
       await ps(`${pids.length ? `Stop-Process -Id ${pids.join(",")} -Force -ErrorAction SilentlyContinue; Start-Sleep 3; ` : ""}Start-ScheduledTask -TaskName ${psQuote(o.edgeTask)}; for($i=0;$i -lt 20;$i++){Start-Sleep 1; try{(Invoke-WebRequest -UseBasicParsing http://127.0.0.1:${o.edgePort}/json/version -TimeoutSec 2) | Out-Null; break}catch{}}`);
     },
-    log: (line) => console.log(`${new Date(clock.now()).toISOString()} ${line}`),
+    log,
   };
 }
 
@@ -722,15 +764,26 @@ export const psQuote = (text: string): string => `'${text.replace(/['\u2018\u201
 export const EDGE_LIST_PS = `Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | ForEach-Object { "$($_.ProcessId)\`t$($_.CommandLine)" }`;
 // The pids of the msedge processes whose --user-data-dir (quoted or not, the whole argument quoted too) has exactly
 // profile as its last folder, compared without case like Windows paths; the owner's own Edge and any other profile stay.
-export const edgePids = (list: string, profile: string): number[] =>
+const profileProcesses = (list: string, profile: string): { pid: number; cmd: string }[] =>
   list.split(/\r?\n/).flatMap((line) => {
     const tab = line.indexOf("\t");
     const pid = line.slice(0, tab);
-    const m = /"--user-data-dir=([^"]*)"|--user-data-dir="([^"]*)"|--user-data-dir=(\S+)/.exec(line.slice(tab + 1));
+    const cmd = line.slice(tab + 1);
+    const m = /"--user-data-dir=([^"]*)"|--user-data-dir="([^"]*)"|--user-data-dir=(\S+)/.exec(cmd);
     const dir = (m?.[1] ?? m?.[2] ?? m?.[3] ?? "").replace(/[\\/]+$/, "");
     const leaf = dir.split(/[\\/]/).at(-1) ?? "";
-    return tab > 0 && /^\d+$/.test(pid) && leaf && leaf.toLowerCase() === profile.toLowerCase() ? [Number(pid)] : [];
+    return tab > 0 && /^\d+$/.test(pid) && leaf && leaf.toLowerCase() === profile.toLowerCase() ? [{ pid: Number(pid), cmd }] : [];
   });
+export const edgePids = (list: string, profile: string): number[] => profileProcesses(list, profile).map((p) => p.pid);
+
+// Flags that keep a hidden Edge (minimized, covered or on a locked screen) from throttling its pages' timers. Without
+// them the portal's agent check page (activexloading.jsp, a 1 s setTimeout loop) stalls in a hidden keeper tab and
+// never reaches login.jsp: 2026-12-11 01:21Z, visibilityState hidden, one agent request in 35 s. edgeTask's arguments
+// carry them (README).
+export const EDGE_NO_THROTTLE = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion";
+// MooDori's Edge browser process (the one without --type=) lacks one of those flags; no such Edge is not throttled.
+export const edgeThrottled = (list: string, profile: string): boolean =>
+  profileProcesses(list, profile).some(({ cmd }) => !/--type=/.test(cmd) && EDGE_NO_THROTTLE.split(" ").some((flag) => !cmd.includes(flag)));
 
 export const configPath = (env: Record<string, string | undefined>, home: string = homedir()): string =>
   env["DORI_VPN_KEEP_CONFIG"] || join(home, ".dori", "vpn-keep.json");

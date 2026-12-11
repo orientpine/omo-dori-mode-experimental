@@ -1,9 +1,9 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tryEdgeLock } from "../../setups/moodori-vpn-keep/vault-edge.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { credsFrom, inWindow, keepConfig, keepRun, keepTick, loginFlow, realDeps, totp, typeInto, vpnState, type Cdp, type KeepDeps, type KeepOptions, type Tunnel, type TunnelProc, type VpnState } from "../../setups/moodori-vpn-keep/keep.ts";
+import { agentFrom, credsFrom, inWindow, keepConfig, keepRun, keepTick, loginFlow, realDeps, totp, typeInto, vpnState, type Cdp, type KeepDeps, type KeepOptions, type Tunnel, type TunnelProc, type VpnState } from "../../setups/moodori-vpn-keep/keep.ts";
 
 const KEEP = join(import.meta.dir, "../../setups/moodori-vpn-keep/keep.ts");
 
@@ -314,6 +314,63 @@ test("a stuck agent check falls back to one agent restart then one Edge restart"
     "log:AGENT_RESTART", "restart", "after-agent-restart", "login:no login page",
     "log:VPN_EDGE_RESTART", "restartEdge", "login:OK", "wait", "link", "log:RELOGIN OK",
   ]);
+});
+
+test("a direct login that finds no login page in a throttled Edge says EDGE_THROTTLED once per keeper run, then recovers as before", async () => {
+  const s = { fails: 0 };
+  const calls: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    const r = deps(["DOWN", "UP"], ["no login page", "no login page", "OK"], { edgeThrottled: async () => true });
+    await keepTick(options(), s, r.d, MON_10_KST);
+    calls.push(...r.calls);
+  }
+  expect(calls.filter((c) => c === "log:EDGE_THROTTLED")).toHaveLength(1);
+  expect(calls.slice(0, 7)).toEqual(["state", "log:DOWN", "existing-edge", "login:no login page", "log:RELOGIN_DIRECT FAIL", "log:EDGE_THROTTLED", "log:AGENT_RESTART"]);
+  const fine = deps(["DOWN", "UP"], ["no login page", "OK"], { edgeThrottled: async () => false });
+  await keepTick(options(), { fails: 0 }, fine.d, MON_10_KST);
+  expect(fine.calls).not.toContain("log:EDGE_THROTTLED");
+});
+
+// What the PC answers for the agent: is SecuwayUPort running, and the body its local port gives the portal's own check
+// (2026-12-11 09:19 KST, a freshly started agent: checkdriver "1").
+const READY = 'P|True\r\nB|sslcallback({"check":[{"version":"20250131","checkdriver":"1"}]})\r\n';
+
+test("the agent is ready only when its local port gives the portal's check checkdriver 1", () => {
+  expect([
+    agentFrom(READY),
+    agentFrom('P|True\r\nB|sslcallback({"check":[{"version":"20250131","checkdriver":"0"}]})\r\n'),
+    agentFrom("P|True\r\nB|\r\n"),
+    agentFrom("P|False\r\nB|\r\n"),
+    agentFrom(""),
+  ]).toEqual(["ready", "not ready", "no answer", "gone", "unreachable"]);
+});
+
+// A fake PC for restartAgent: each Start-ScheduledTask launches an agent that answers `lives` in turn (true: ready from
+// the next look; false: it crashes on start as SecuwayUPort did at 09:06 and 09:11 KST on 2026-12-11, c0000005).
+const agentPc = (lives: boolean[]) => {
+  const pc = { starts: 0, alive: false, looks: 0 };
+  const runner = async (argv: readonly string[]) => {
+    const ps = Buffer.from(argv.at(-1) ?? "", "base64").toString("utf16le");
+    if (ps.includes("Stop-Process -Name SecuwayUPort")) pc.alive = false;
+    if (ps.includes("Start-ScheduledTask")) pc.alive = lives[pc.starts++] ?? false;
+    if (ps.includes("127.0.0.1:34028")) { pc.looks++; return { code: 0, out: pc.alive ? READY : "P|False\r\nB|\r\n", err: "" }; }
+    return { code: 0, out: "", err: "" };
+  };
+  return { pc, runner };
+};
+
+test("an agent that crashes on start is started again, three starts at most, and the restart ends once it is ready", async () => {
+  const clock = { now: () => 0, sleep: async () => {} };
+  const once = agentPc([false, true]);
+  const said = spyOn(console, "log").mockImplementation(() => {});
+  try {
+    await realDeps(options(), once.runner, clock).restartAgent();
+    expect({ starts: once.pc.starts, looks: once.pc.looks, logs: said.mock.calls.map((c) => String(c[0]).split(" ").slice(1).join(" ")) })
+      .toEqual({ starts: 2, looks: 2, logs: ["AGENT_START_AGAIN 2"] });
+    const never = agentPc([false, false, false, false]);
+    await realDeps(options(), never.runner, clock).restartAgent();
+    expect(never.pc.starts).toBe(3);
+  } finally { said.mockRestore(); }
 });
 
 test("NOLOG still starts missing processes before the first login", async () => {
