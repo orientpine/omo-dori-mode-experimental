@@ -1,9 +1,9 @@
 #!/usr/bin/python3 -I
 """Owner root line step for root.run: publish the root-run executor, register its vault-request entry, grant the vault
-account the one NOPASSWD line that lets it reach the executor as root, and create the executor's root-only state.
-``--rollback`` takes all of that out again. Run once as root from a fresh root-owned 0700 stage under /root holding the
-pinned root-run-exec and root-run-request.json. The scratch-root mode (a root base other than "/" with the caller's uid)
-is for the tests only.
+account the one NOPASSWD line that reaches the executor as root, and create the executor's root-only state. --rollback
+takes all of that out again (the executor's ledger stays, so a re-install cannot replay a spent card). Run once as root
+from a fresh root-owned 0700 stage under /root holding the pinned root-run-exec and root-run-request.json. The
+scratch-root mode (a root base other than "/", the caller's uid, and a stub visudo) is for the tests only.
 """
 import hashlib
 import json
@@ -21,8 +21,8 @@ LEDGER = "var/lib/dori-vault-root-run"
 NAME = "root.run"
 SUDO_LINE = "dori-vault ALL=(root) NOPASSWD: /usr/local/libexec/dori-vault/root-run-exec\n"
 PINS = {
-    "root-run-exec": "59104393a31be07e1bd2bbb0020d5de609a38139c0b702f2817718baf161713d",
-    "root-run-request.json": "71cf7485297b24073c774cf390cb802333a991ecb9faa5f75ab808efaf2e8b5e",
+    "root-run-exec": "e38cecff1c8c57b2203d80257098567ee8fb660421802755f7f8c6a64858916c",
+    "root-run-request.json": "421f64eecd0828aa0cf2911352cebd0cb83d47bfc0b69acc058fc941e994f500",
 }
 
 
@@ -39,7 +39,8 @@ def regular(path, uid):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as fh:
         info = os.fstat(fd)
-        need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == uid, f"{path} is not a regular file owned by {uid}")
+        need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == uid,
+             f"{path} is not a regular file owned by {uid}")
         return fh.read(1 << 20)
 
 
@@ -68,29 +69,33 @@ def staged(stage, uid):
     return data, spec
 
 
-def default_check_sudoers(probe: Path) -> bool:
-    """visudo accepts the drop-in on its own and the whole policy with it in place (an invalid policy is never left)."""
-    for args in (["-cf", str(probe)], ["-c"]):
-        if subprocess.run(["/usr/sbin/visudo", *args], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL).returncode != 0:
-            return False
-    return True
+def default_visudo(args):
+    return subprocess.run(["/usr/sbin/visudo", *args], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
 
 
-def install_sudoers(root, uid, check):
+def install_sudoers(root, uid, visudo):
     sudoers = root / SUDOERS
     need(sudoers.parent.is_dir(), f"{sudoers.parent} is missing")
-    replace(sudoers, SUDO_LINE.encode(), 0o440, uid)
-    if not check(sudoers):
+    probe = sudoers.with_name(".dori-vault-root-run.new")
+    replace(probe, SUDO_LINE.encode(), 0o440, uid, 0 if uid == 0 else -1)
+    if not visudo(["-cf", str(probe)]):
+        probe.unlink(missing_ok=True)
+        raise ValueError("visudo rejected the NOPASSWD drop-in; nothing changed")
+    os.replace(probe, sudoers)
+    if not visudo(["-c"]):
         sudoers.unlink(missing_ok=True)
-        raise ValueError("visudo rejected the NOPASSWD drop-in; it was removed and nothing changed")
+        raise ValueError("visudo rejected the whole policy with the drop-in; it was removed")
 
 
-def apply(root, stage, uid, check=default_check_sudoers):
+def apply(root, stage, uid, *, visudo=default_visudo):
     data, spec = staged(stage, uid)
     lib, config, sudoers, ledger = (root / p for p in (LIB, CONFIG, SUDOERS, LEDGER))
-    need(not sudoers.exists() and not os.path.lexists(lib), "root.run is already installed")
+    need(not os.path.lexists(sudoers) and not os.path.lexists(lib), "root.run is already installed")
     need(lib.parent.is_dir(), f"{lib.parent} is missing")
+    parent = lib.parent.stat()
+    need(parent.st_uid == uid and not parent.st_mode & 0o022,
+         f"{lib.parent} must be owned by {uid} and not group/world-writable")
     conf = json.loads(regular(config, uid))
     need(isinstance(conf.get("requests"), dict) and NAME not in conf["requests"],
          "dori-vault.json has no requests object, or root.run is already registered")
@@ -101,9 +106,9 @@ def apply(root, stage, uid, check=default_check_sudoers):
     for directory in (ledger, ledger / "consumed"):
         os.chown(directory, uid, -1)
         os.chmod(directory, 0o700)
-    replace(lib, data["root-run-exec"], 0o755, uid)
+    replace(lib, data["root-run-exec"], 0o755, uid, 0 if uid == 0 else -1)
     try:
-        install_sudoers(root, uid, check)
+        install_sudoers(root, uid, visudo)
         st = config.stat()
         conf["requests"][NAME] = spec[NAME]
         replace(config, (json.dumps(conf, indent=2) + "\n").encode(), stat.S_IMODE(st.st_mode), uid, st.st_gid)
@@ -115,13 +120,13 @@ def apply(root, stage, uid, check=default_check_sudoers):
 
 def remove(root, uid):
     lib, config, sudoers = (root / p for p in (LIB, CONFIG, SUDOERS))
+    sudoers.unlink(missing_ok=True)
     conf = json.loads(regular(config, uid))
     need(isinstance(conf.get("requests"), dict), "dori-vault.json has no requests object")
     if NAME in conf["requests"]:
         st = config.stat()
         del conf["requests"][NAME]
         replace(config, (json.dumps(conf, indent=2) + "\n").encode(), stat.S_IMODE(st.st_mode), uid, st.st_gid)
-    sudoers.unlink(missing_ok=True)
     lib.unlink(missing_ok=True)
 
 
@@ -132,10 +137,11 @@ def main(argv):
     need(os.geteuid() == 0 and stage.parent == Path("/root") and info.st_uid == 0
          and stat.S_IMODE(info.st_mode) == 0o700, "run as root from a fresh root-owned 0700 stage under /root")
     vault = pwd.getpwnam("dori-vault")
-    need(vault.pw_uid == 994 and vault.pw_dir == "/var/lib/dori-vault", "dori-vault must be uid 994 with home /var/lib/dori-vault")
+    need(vault.pw_uid == 994 and vault.pw_dir == "/var/lib/dori-vault",
+         "dori-vault must be uid 994 with home /var/lib/dori-vault")
     if argv == ["--rollback"]:
         remove(Path("/"), 0)
-        print("ROLLED BACK; root.run, its NOPASSWD line and root-run-exec removed", flush=True)
+        print("ROLLED BACK; root.run, its NOPASSWD line and root-run-exec removed (ledger kept)", flush=True)
     else:
         apply(Path("/"), stage, 0)
         print("INSTALLED; root.run registered, the NOPASSWD line and root-run-exec in place", flush=True)

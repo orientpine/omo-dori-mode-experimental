@@ -1,7 +1,7 @@
 {
   "root.run": {
     "kind": "read",
-    "timeout": 1800,
+    "timeout": 1900,
     "args": [
       {"pattern": "/home/oriclaw/\\.dori(-up)?/qa/[A-Za-z0-9._/-]{1,190}", "max_length": 210},
       {"pattern": "[0-9a-f]{64}", "max_length": 64},

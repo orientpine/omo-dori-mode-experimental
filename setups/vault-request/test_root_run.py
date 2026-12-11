@@ -124,6 +124,65 @@ class ExecutorGate(unittest.TestCase):
             with self.assertRaises(Refused):
                 h.execute()
 
+    def test_a_future_dated_press_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            h = Harness(tmp, ts=(NOW + dt.timedelta(minutes=5)).isoformat())
+            with self.assertRaises(Refused):
+                h.execute()
+
+    def test_a_press_with_no_timezone_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            h = Harness(tmp, ts=NOW.replace(tzinfo=None).isoformat())
+            with self.assertRaises(Refused):
+                h.execute()
+
+    def test_a_press_in_another_timezone_within_the_window_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            h = Harness(tmp, ts="2026-12-11T20:50:00+09:00")
+            rc, tail = h.execute()
+            self.assertEqual(rc, 0)
+
+    def test_a_row_that_is_not_release_ask_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            h = Harness(tmp, release_ask=False)
+            with self.assertRaises(Refused):
+                h.execute()
+
+    def test_two_presses_for_one_card_are_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            h = Harness(tmp)
+            receipts = h.state / "card-receipts.jsonl"
+            receipts.write_text(receipts.read_text() * 2, encoding="utf-8")
+            with self.assertRaises(Refused):
+                h.execute()
+
+    def test_extra_text_around_the_root_run_line_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            h = Harness(tmp)
+            card = h.state / f"ask-{QID}.json"
+            data = json.loads(card.read_text())
+            data["question"] = "please " + data["question"]
+            card.write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaises(Refused):
+                h.execute()
+
+    def test_a_nonzero_exit_still_spends_the_card(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            h = Harness(tmp, script="#!/bin/bash\nexit 7\n")
+            rc, tail = h.execute()
+            self.assertEqual(rc, 7)
+            with self.assertRaises(Refused):
+                h.execute()
+
+    def test_a_symlink_at_the_approved_path_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "real.sh"
+            target.write_text("#!/bin/bash\necho hi\n", encoding="utf-8")
+            link = Path(tmp) / "link.sh"
+            link.symlink_to(target)
+            with self.assertRaises(Refused):
+                EXEC["staged_copy"](str(link), EXEC["_digest"](target.read_bytes()), stage_parent=Path(tmp))
+
     def test_only_an_allowed_absolute_path_runs(self):
         allow = EXEC["ALLOWED_PREFIXES"]
         self.assertTrue(EXEC["_valid_path"](EXAMPLE_PATH, allow))
@@ -182,7 +241,7 @@ class Installer(unittest.TestCase):
             existing = {"requests": {"keeper.sso": {"kind": "read"}}, "extra": 1}
             root, stage = _scratch(temp, existing)
             uid = os.geteuid()
-            INST["apply"](root, stage, uid, check=lambda probe: True)
+            INST["apply"](root, stage, uid, visudo=lambda a: True)
             cfg = root / "etc/dori-vault/dori-vault.json"
             conf = json.loads(cfg.read_text())
             self.assertEqual(conf["requests"].pop("root.run"), SPEC["root.run"])
@@ -194,7 +253,7 @@ class Installer(unittest.TestCase):
             self.assertEqual((sud.read_text(), sud.stat().st_mode & 0o777), (INST["SUDO_LINE"], 0o440))
             self.assertEqual((root / "var/lib/dori-vault-root-run/consumed").stat().st_mode & 0o777, 0o700)
             with self.assertRaises(ValueError):
-                INST["apply"](root, stage, uid, check=lambda probe: True)
+                INST["apply"](root, stage, uid, visudo=lambda a: True)
             INST["remove"](root, uid)
             self.assertEqual(json.loads(cfg.read_text()), existing)
             self.assertFalse(lib.exists() or sud.exists())
@@ -203,7 +262,7 @@ class Installer(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root, stage = _scratch(temp, {"requests": {}})
             with self.assertRaises(ValueError):
-                INST["apply"](root, stage, os.geteuid(), check=lambda probe: False)
+                INST["apply"](root, stage, os.geteuid(), visudo=lambda a: False)
             self.assertFalse((root / "etc/sudoers.d/dori-vault-root-run").exists())
             self.assertFalse((root / "usr/local/libexec/dori-vault/root-run-exec").exists())
             self.assertEqual(json.loads((root / "etc/dori-vault/dori-vault.json").read_text()), {"requests": {}})
