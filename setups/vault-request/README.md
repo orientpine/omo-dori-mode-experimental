@@ -224,9 +224,11 @@ standing root access for the lead:
 sudo -n -u dori-vault -- /usr/local/bin/vault-request root.run <script path> <sha256> <card message id>
 ```
 
-First an egress-gate ask card (`/_gate/ask`, with a `go` option) is posted whose text is exactly
-`ROOT-RUN path=<absolute path> sha256=<64 lowercase hex>`, then a space and, on the same line, what the script does
-and how to undo it; the gate's plain-text rules apply to the whole text. The owner presses `go`. The vault's one sudoers
+First an egress-gate ask card (`/_gate/ask`, with a `go` option) is posted. The gate allows no line breaks, so its
+text is one paragraph of at most 300 characters: first, in plain words for the owner, what the script does, which
+step it is for, what changes, what happens if he says no and how to undo it; then
+`ROOT-RUN path=<absolute path> sha256=<64 lowercase hex>`, exactly once; anything after it is optional. The owner
+presses `go`. The vault's one sudoers
 rule (`dori-vault ALL=(root) NOPASSWD: /usr/local/libexec/dori-vault/root-run-exec`) reaches `root-run-exec`, which
 authorizes from the gate's own records under `/var/lib/dori-gate`, never from its caller: exactly one press on that
 card, the owner's, meaning `go`, at most 30 minutes old, and the card text the gate stored names exactly that path

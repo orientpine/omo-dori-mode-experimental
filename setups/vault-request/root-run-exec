@@ -60,11 +60,11 @@ CANCEL_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 _SHA = re.compile(r"\A[0-9a-f]{64}\Z")
 _SNOWFLAKE = re.compile(r"\A[1-9][0-9]{16,19}\Z")
 _QID = re.compile(r"\AQG[1-9][0-9]{0,8}\Z")
-#: The card text the gate stored for a root-run ask, matched whole: the ROOT-RUN line names the exact path and the full
-#: 64-hex sha, then an optional single-line human description (the gate forbids newlines and non-printing chars in card
-#: text). A release-ask card has no such line and never matches, and a card for another script names another path or
-#: sha, so the parse is exact and never a partial match.
-_CARD = re.compile(r"\AROOT-RUN path=(/[\x21-\x7e]+) sha256=([0-9a-f]{64})(?: .{1,240})?\Z")
+#: The card text the gate stored for a root-run ask, matched whole. The gate allows no line breaks, so it is one
+#: paragraph: first, optionally, the plain explanation the owner reads, then the ROOT-RUN part naming the exact path and
+#: the full 64-hex sha, then optionally more text. card_binds also requires exactly one "ROOT-RUN" in the text, so the
+#: parse is exact: a release-ask card has none, and a card cannot name a second script before or after the first.
+_CARD = re.compile(r"\A(?:.{1,240} )?ROOT-RUN path=(/[\x21-\x7e]+) sha256=([0-9a-f]{64})(?: .{1,240})?\Z")
 
 
 class Refused(Exception):
@@ -173,8 +173,9 @@ def press_row(state: Path, message_id: str, owner: str, now: dt.datetime) -> dic
 def card_binds(state: Path, qid: str, message_id: str, path: str, sha: str) -> None:
     """The card text the gate stored for ``qid`` names exactly this path and this full sha.
 
-    A release-ask card has no ROOT-RUN line, so it is refused here; a card for another script names another path or sha,
-    so it is refused too. The match is on the whole text, never a substring, so a description cannot smuggle a line in.
+    A release-ask card has no ROOT-RUN part, so it is refused here; a card for another script names another path or
+    sha, so it is refused too. The whole text must match and hold exactly one ROOT-RUN part, so neither the plain
+    explanation before it nor a description after it can name a second script.
     """
     try:
         card = json.loads((state / f"ask-{qid}.json").read_text(encoding="utf-8"))
@@ -182,9 +183,10 @@ def card_binds(state: Path, qid: str, message_id: str, path: str, sha: str) -> N
         raise Refused(f"gate card record unreadable ({type(error).__name__})") from None
     if not isinstance(card, dict) or str(card.get("messageId")) != message_id:
         raise Refused("the card record does not match the press")
-    match = _CARD.fullmatch(str(card.get("question", "")))
+    question = str(card.get("question", ""))
+    match = _CARD.fullmatch(question) if question.count("ROOT-RUN") == 1 else None
     if not match:
-        raise Refused("the card is not a root-run card (no ROOT-RUN line)")
+        raise Refused("the card is not a root-run card (it needs exactly one ROOT-RUN part)")
     if match.group(1) != path:
         raise Refused("the card approved a different script path")
     if match.group(2) != sha:
