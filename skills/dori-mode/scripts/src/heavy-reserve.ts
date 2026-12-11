@@ -16,9 +16,11 @@ export type LoadingJob = { readonly memKb: number; readonly usedKb: number; read
 // process took meanwhile, or before a later job's claim, must not pass for a job's load (reviews of #637). A job past the loading window whose tree shows almost none of its
 // estimate holds nothing either: whatever it took is in MemAvailable by then.
 export const loadingReserveKb = (jobs: readonly LoadingJob[], availNowKb: number, now: number): number => {
-  const held = jobs.filter((j) => j.memKb > 0 && (now - j.since < LOAD_WINDOW_MS || j.usedKb >= j.memKb * OUTSIDE_TREE_SHARE));
+  // since 0: the slot's claim time could not be read (heavy-slot-store.ts holders), so it may still be loading
+  const held = jobs.filter((j) => j.memKb > 0 && (j.since <= 0 || now - j.since < LOAD_WINDOW_MS || j.usedKb >= j.memKb * OUTSIDE_TREE_SHARE));
   const byTree = held.reduce((a, j) => a + Math.max(0, j.memKb - j.usedKb), 0);
-  const saidFrom = (k: LoadingJob) => held.filter((j) => j.since >= k.since).reduce((a, j) => a + Math.max(j.memKb, j.usedKb), 0);
+  // every running job claimed since k, held or not, took its share of the fall since k's claim
+  const saidFrom = (k: LoadingJob) => jobs.filter((j) => j.memKb > 0 && j.since >= k.since).reduce((a, j) => a + Math.max(j.memKb, j.usedKb), 0);
   const loadedAll = held.every((k) => k.claimAvailKb !== undefined && k.claimAvailKb - availNowKb >= saidFrom(k));
   return loadedAll ? 0 : byTree;
 };
