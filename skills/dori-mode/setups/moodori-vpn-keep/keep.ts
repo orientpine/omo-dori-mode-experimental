@@ -116,13 +116,14 @@ export type VpnState = "UP" | "DOWN" | "NOLOG" | "UNREACHABLE";
 // on to login.jsp only when that answer has checkdriver "1". Read with the PC's own curl (Windows PowerShell's TLS
 // cannot reach the agent's port) next to whether SecuwayUPort runs at all.
 const AGENT_CHECK = "https://127.0.0.1:34028/ajaxvalue.jsp?callback=sslcallback&sslvpn=1&sslvpn1=dJLpR8IrzYQ28tCXFFvxvQ==";
-export const AGENT_PS = `'P|' + [bool](Get-Process SecuwayUPort -ErrorAction SilentlyContinue); 'B|' + ((& curl.exe -sk --max-time 3 "${AGENT_CHECK}") 2>$null)`;
+export const AGENT_PS = `$p = [bool](Get-Process SecuwayUPort -ErrorAction SilentlyContinue); 'P|' + $p; if ($p) { 'B|' + ((& curl.exe -sk --noproxy '*' --max-time 3 '${AGENT_CHECK}') 2>$null) }; exit 0`;
 export type AgentState = "ready" | "not ready" | "no answer" | "gone" | "unreachable";
 export const agentFrom = (out: string): AgentState => {
-  const running = /^P\|(True|False)\s*$/m.exec(out)?.[1];
+  const lines = out.split(/\r?\n/).map((l) => l.replace(/\r/g, ""));
+  const running = lines.find((l) => /^P\|(True|False)\s*$/.test(l))?.slice(2).trim();
   if (!running) return "unreachable";
   if (running === "False") return "gone";
-  const body = /^B\|(.*)$/m.exec(out)?.[1] ?? "";
+  const body = lines.find((l) => l.startsWith("B|"))?.slice(2) ?? "";
   if (!body.includes("sslcallback(")) return "no answer";
   return /"checkdriver"\s*:\s*"1"/.test(body) ? "ready" : "not ready";
 };
@@ -178,7 +179,7 @@ export const credsFrom = (out: string): [string, string] | null => {
 
 // stopped: a stop whose pauseFile could not be written; it holds for as long as this keep runs (review 1 of #519)
 // ssoFails: SSO logins that failed before the account was sent, in a row; ssoLast: when the last SSO login began
-export type KeepState = { fails: number; stopped?: boolean; pcUnreachable?: boolean; ssoFails?: number; ssoLast?: number; throttleSaid?: boolean };
+export type KeepState = { fails: number; stopped?: boolean; pcUnreachable?: boolean; ssoFails?: number; ssoLast?: number; throttleChecked?: boolean };
 export type KeepDeps = {
   readonly paused: () => Promise<boolean>;
   readonly state: () => Promise<VpnState>;
@@ -273,9 +274,10 @@ export async function keepTick(o: KeepOptions, s: KeepState, d: KeepDeps, now: D
   if (direct) {
     if (!canRetry()) link = await verify();
     d.log(`RELOGIN_DIRECT ${link?.up ? "OK" : "FAIL"}`);
-    if (r === "no login page" && !s.throttleSaid && (await d.edgeThrottled?.().catch(() => false))) {
-      d.log("EDGE_THROTTLED");
-      s.throttleSaid = true;
+    // one look per keeper run: the flags change only with the task and a new Edge
+    if (r === "no login page" && !s.throttleChecked && d.edgeThrottled) {
+      s.throttleChecked = true;
+      if (await d.edgeThrottled().catch(() => false)) d.log("EDGE_THROTTLED");
     }
   }
   if (r === "no login page" && canRetry() && !(await d.paused())) {
@@ -744,11 +746,13 @@ export function realDeps(o: KeepOptions, runner: Runner = run, clock: Clock = re
         if (agent === "ready" || agent === "unreachable") return;
         gone = agent === "gone" ? gone + 1 : 0;
         // gone on two looks in a row: one look can come before a slow task has the process up
-        if (gone >= 2 && starts < AGENT_STARTS) {
+        if (gone >= 2) {
+          if (starts >= AGENT_STARTS) return;
+          await ps(start);
           starts++;
           gone = 0;
           log(`AGENT_START_AGAIN ${starts}`);
-          await ps(start);
+          if (i === AGENT_CHECKS - 1) i--; // a start always gets one look after it
         }
       }
     },
@@ -787,8 +791,16 @@ export const edgePids = (list: string, profile: string): number[] => profileProc
 // carry them (README).
 export const EDGE_NO_THROTTLE = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion";
 // MooDori's Edge browser process (the one without --type=) lacks one of those flags; no such Edge is not throttled.
+// Switches are whole tokens; Chromium keeps only the last --disable-features=, which must list both features.
+const NO_THROTTLE_SWITCHES = EDGE_NO_THROTTLE.split(" ").filter((t) => !t.startsWith("--disable-features="));
+const NO_THROTTLE_FEATURES = EDGE_NO_THROTTLE.split(" ").find((t) => t.startsWith("--disable-features="))!.slice("--disable-features=".length).split(",");
 export const edgeThrottled = (list: string, profile: string): boolean =>
-  profileProcesses(list, profile).some(({ cmd }) => !/--type=/.test(cmd) && EDGE_NO_THROTTLE.split(" ").some((flag) => !cmd.includes(flag)));
+  profileProcesses(list, profile).some(({ cmd }) => {
+    const tokens = cmd.split(/\s+/);
+    if (tokens.some((t) => t.startsWith("--type="))) return false;
+    const features = (tokens.filter((t) => t.startsWith("--disable-features=")).at(-1) ?? "").slice("--disable-features=".length).split(",");
+    return NO_THROTTLE_SWITCHES.some((t) => !tokens.includes(t)) || NO_THROTTLE_FEATURES.some((f) => !features.includes(f));
+  });
 
 export const configPath = (env: Record<string, string | undefined>, home: string = homedir()): string =>
   env["DORI_VPN_KEEP_CONFIG"] || join(home, ".dori", "vpn-keep.json");

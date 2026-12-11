@@ -163,7 +163,11 @@ test("MooDori's Edge is throttled when its browser process lacks any of the no-t
     edgeThrottled(flagged, "moodori-edge"),
     edgeThrottled(flagged.replace("--disable-renderer-backgrounding", ""), "moodori-edge"),
     edgeThrottled(EDGES, "no-such-profile"),
-  ]).toEqual([true, false, true, false]);
+    // features in another order and with one more: still unthrottled
+    edgeThrottled(flagged.replace("--disable-features=IntensiveWakeUpThrottling,CalculateNativeWinOcclusion", "--disable-features=CalculateNativeWinOcclusion,Foo,IntensiveWakeUpThrottling"), "moodori-edge"),
+    // a later --disable-features wins in Chromium and drops ours
+    edgeThrottled(flagged.replace("--remote-debugging-port=9222 --", "--remote-debugging-port=9222 --x --").replace('moodori-edge" --lang', 'moodori-edge" --lang').replace(EDGE_NO_THROTTLE, `${EDGE_NO_THROTTLE} --disable-features=Foo`), "moodori-edge"),
+  ]).toEqual([true, false, true, false, false, true]);
 });
 
 test("a PowerShell single-quoted string keeps an apostrophe in a task name, straight or curly", () => {
