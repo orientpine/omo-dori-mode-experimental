@@ -5,6 +5,7 @@ import importlib.util
 import io
 import os
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -16,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 def load(name: str, file: str):
     spec = importlib.util.spec_from_file_location(name, HERE / file)
     assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
+    module = sys.modules[name] = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
@@ -60,13 +61,19 @@ class ServerTests(unittest.TestCase):
         for args in (["message", "send", "100", "hi"], ["chat", "list", "--all"], ["message", "list", "100", "-n", "5"],
                      ["member", "list", "100"], ["message", "mark-read", "100", "7"], ["whoami"]):
             self.assertEqual(self.call(*args), 0)
-            limit = "120" if args[:2] == ["message", "send"] else "60"
+            limit = "15" if args[:2] == ["message", "send"] else "60"
             self.assertEqual(self.calls[-1][0], ["flock", "-w", "300", "-E", "200", "/x/kakao.lock", "sh", "-c",
                                                  server.BOUNDED, limit, "/x/agent-messenger", "kakaotalk", *args])
             self.assertEqual(self.calls[-1][1]["HOME"], self.home)
 
+    def test_every_limit_ends_before_the_vault_gives_up_on_the_call(self):
+        vault = load("kakao_vault_limits", "kakao-vault.py")
+        self.assertLess(server.LIMITS[("message", "send")] + 5, vault.KAKAO_TIMEOUT)
+        self.assertLess(server.LIMITS[("message", "upload")] + 5, vault.UPLOAD_TIMEOUT)
+        self.assertLess(server.DEFAULT_LIMIT + 5, vault.READ_TIMEOUT)
+
     def test_a_busy_lock_or_a_timeout_is_named(self):
-        for rc, word in ((200, "KAKAO_LOCK_BUSY"), (124, "KAKAO_TIMEOUT")):
+        for rc, word in ((200, "KAKAO_LOCK_BUSY"), (124, "KAKAO_TIMEOUT"), (137, "KAKAO_TIMEOUT")):
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
                 code = server.main(["message", "list", "100"], io.BytesIO(), cli="/x/agent-messenger",
@@ -100,7 +107,7 @@ class ServerTests(unittest.TestCase):
                          stdin=tar_of(("b.png", b"B", tarfile.REGTYPE), ("a.jpg", b"A", tarfile.REGTYPE)))
         self.assertEqual(code, 0)
         argv, _, files = self.calls[0]
-        self.assertEqual(argv[:16], ["flock", "-w", "300", "-E", "200", "/x/kakao.lock", "sh", "-c", server.BOUNDED, "900",
+        self.assertEqual(argv[:16], ["flock", "-w", "300", "-E", "200", "/x/kakao.lock", "sh", "-c", server.BOUNDED, "580",
                                      "/x/agent-messenger", "kakaotalk", "message", "upload", "--as", "multi"])
         self.assertEqual(argv[16], "100")
         self.assertEqual([os.path.basename(a) for a in argv[17:]], ["b.png", "a.jpg"])

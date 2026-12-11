@@ -78,11 +78,11 @@ export const MARKREAD_TRIES = 5;
 // its pid (its process group id) and SIGKILLs whatever is left of that group before the lock is let go. A descendant
 // that leaves the group (setsid) is out of reach; agent-messenger does not. flock waits LOCK_WAIT_S at most and then
 // answers LOCK_BUSY, a code none of the wrapped commands exits with (75 would be EX_TEMPFAIL); a lock busy for
-// LOCK_STUCK_MS, longer than kakao.py's longest limit (an upload, 900 s), raises one alert for the lead.
+// LOCK_STUCK_MS, longer than kakao.py's longest limit (an upload, 580 s), raises one alert for the lead.
 export const LOCK_WAIT_S = 120;
 export const LOCK_BUSY = 200;
 export const LOCK_STUCK_MS = 20 * 60_000;
-export const BOUNDED = 'timeout -k 5 "$0" "$@" <&0 & t=$!; wait "$t"; rc=$?; env kill -s KILL -- "-$t" 2>/dev/null; exit "$rc"';
+export const BOUNDED = 'timeout -k 5 "$0" "$@" & t=$!; wait "$t"; rc=$?; env kill -s KILL -- "-$t" 2>/dev/null; exit "$rc"';
 export const underLock = (lock: string, limitS: number, argv: readonly string[]): string[] =>
   ["flock", "-w", String(LOCK_WAIT_S), "-E", String(LOCK_BUSY), lock, "sh", "-c", BOUNDED, String(limitS), ...argv];
 const locked = (runner: Runner, o: KakaoOptions, limitS: number, argv: readonly string[]) =>

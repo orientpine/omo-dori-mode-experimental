@@ -30,10 +30,13 @@ MAX_UPLOAD_FILES = 30
 # waits LOCK_WAIT_S for it at most (2026-12-11: an orphaned list held the lock 4.5 hours and a send waited 1.5 hours).
 # timeout(1) waits only for its own child, so BOUNDED also SIGKILLs what is left of its group (a grandchild that ignored
 # SIGTERM) before the lock is let go; the same wrapper as kakao-watch.ts.
-BOUNDED = 'timeout -k 5 "$0" "$@" <&0 & t=$!; wait "$t"; rc=$?; env kill -s KILL -- "-$t" 2>/dev/null; exit "$rc"'
+BOUNDED = 'timeout -k 5 "$0" "$@" & t=$!; wait "$t"; rc=$?; env kill -s KILL -- "-$t" 2>/dev/null; exit "$rc"'
 LOCK_WAIT_S = 300
 LOCK_BUSY = 200
-LIMITS = {("message", "send"): 120, ("message", "upload"): 900}
+# Each limit stays under kakao-vault.py's own timeout for the call (send 25 s, upload 590 s, reads 110 s): the vault
+# SIGKILLs its kakao.py session at that point, which timeout(1)'s own group outlives, so a longer limit would let a
+# send the vault already reported as failed still go out.
+LIMITS = {("message", "send"): 15, ("message", "upload"): 580}
 DEFAULT_LIMIT = 60
 
 Runner = Callable[[Sequence[str], dict], int]
@@ -106,7 +109,7 @@ def main(args: Sequence[str], stdin: BinaryIO, *, cli: str = CLI, lock: str = LO
         if rc == LOCK_BUSY:
             print(f"KAKAO_LOCK_BUSY {lock} stayed busy for {LOCK_WAIT_S}s; nothing was run", file=sys.stderr)
         elif rc in (124, 137):
-            print(f"KAKAO_TIMEOUT {' '.join(words[:2])} ran past {limit}s and was ended", file=sys.stderr)
+            print(f"KAKAO_TIMEOUT {' '.join(words[:2])} ran past its {limit}s limit or was killed", file=sys.stderr)
         return rc
 
     if len(args) == 1 and args[0] in ALONE:
