@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { handleKakaoProofRequest, kakaoOptions, kakaoTick, loadKakaoState } from "../../setups/discord-aoe/kakao-watch.ts";
 import type { Runner } from "../src/run.ts";
+import { plain } from "./fixtures/kakao-watch.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -24,7 +25,8 @@ test("a message without text is taken in once, moves the cursor past it and neve
     { log_id: "6", author_id: 1, author_name: "u1", message: null, sent_at },
     { log_id: "7", author_id: 1, author_name: "u1", message: "dori after the photo", sent_at },
   ];
-  const runner: Runner = async (argv) => {
+  const runner: Runner = async (raw) => {
+    const argv = plain(raw);
     if (argv[4] === "--mark-read") return { code: 0, out: JSON.stringify({ status: 0, watermark: argv[6] ?? "0" }), err: "" };
     if (argv[4] === "chat") return { code: 0, out: "[]", err: "" };
     if (argv[5] === "list") return { code: 0, out: JSON.stringify(list), err: "" };

@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
 import os
+import signal
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -14,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 def load(name: str, file: str):
     spec = importlib.util.spec_from_file_location(name, HERE / file)
     assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
+    module = sys.modules[name] = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
@@ -52,14 +56,84 @@ class ServerTests(unittest.TestCase):
 
     def call(self, *args: str, stdin: io.BytesIO | None = None) -> int:
         return server.main(list(args), stdin or io.BytesIO(), cli="/x/agent-messenger", lock="/x/kakao.lock",
-                           home=self.home, runner=self.runner)
+                           home=self.home, runner=self.runner, clock=lambda: 1000.5)
 
     def test_allowed_commands_pass_through_under_the_lock(self):
         for args in (["message", "send", "100", "hi"], ["chat", "list", "--all"], ["message", "list", "100", "-n", "5"],
                      ["member", "list", "100"], ["message", "mark-read", "100", "7"], ["whoami"]):
             self.assertEqual(self.call(*args), 0)
-            self.assertEqual(self.calls[-1][0], ["flock", "/x/kakao.lock", "/x/agent-messenger", "kakaotalk", *args])
+            wait, deadline = ("14", "1015") if args[:2] == ["message", "send"] else ("94", "1095")  # start 1000.5
+            self.assertEqual(self.calls[-1][0], ["flock", "-w", wait, "-E", "200", "/x/kakao.lock", "sh", "-c",
+                                                 server.DEADLINED, deadline, "/x/agent-messenger", "kakaotalk", *args])
             self.assertEqual(self.calls[-1][1]["HOME"], self.home)
+
+    def test_every_budget_with_its_lock_wait_ends_before_the_vault_gives_up_on_the_call(self):
+        vault = load("kakao_vault_limits", "kakao-vault.py")
+        self.assertLess(server.TOTALS[("message", "send")] + 1, vault.KAKAO_TIMEOUT)
+        self.assertLess(server.TOTALS[("message", "upload")] + 1, vault.UPLOAD_TIMEOUT)
+        self.assertLess(server.DEFAULT_TOTAL + 1, vault.READ_TIMEOUT)
+
+    def test_a_budget_spent_before_the_lock_runs_nothing(self):
+        clock = iter([1000.0, 1016.0])
+        with contextlib.redirect_stderr(io.StringIO()):
+            code = server.main(["message", "send", "100", "hi"], io.BytesIO(), cli="/x/agent-messenger",
+                               lock="/x/kakao.lock", home=self.home, runner=self.runner, clock=lambda: next(clock))
+        self.assertEqual(code, 124)
+        self.assertFalse(self.calls)
+
+    def test_the_wrapper_runs_nothing_once_its_deadline_passed(self):
+        ran = os.path.join(self.home, "ran")
+        up = int(float(Path("/proc/uptime").read_text().split()[0]))
+        code = subprocess.run(["sh", "-c", server.DEADLINED, str(up), "touch", ran]).returncode
+        self.assertEqual(code, 200)
+        self.assertFalse(os.path.exists(ran))
+
+    def test_a_busy_lock_or_a_timeout_is_named(self):
+        for rc, word in ((200, "KAKAO_LOCK_BUSY"), (124, "KAKAO_TIMEOUT"), (137, "KAKAO_TIMEOUT")):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = server.main(["message", "list", "100"], io.BytesIO(), cli="/x/agent-messenger",
+                                   lock="/x/kakao.lock", home=self.home, runner=lambda argv, env: rc)
+            self.assertEqual(code, rc)
+            self.assertTrue(err.getvalue().startswith(word), err.getvalue())
+
+    def test_a_command_past_its_limit_ends_with_its_children_and_frees_the_lock(self):
+        lock = os.path.join(self.home, "state", "kakao.lock")
+        cli = os.path.join(self.home, "agent-messenger")
+        Path(cli).write_text("#!/bin/sh\n(trap '' TERM; sleep 30) &\nwait\n")
+        os.chmod(cli, 0o755)
+        old = server.DEFAULT_TOTAL
+        server.DEFAULT_TOTAL = 10
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                code = server.main(["message", "list", "100"], io.BytesIO(), cli=cli, lock=lock, home=self.home)
+        finally:
+            server.DEFAULT_TOTAL = old
+        self.assertEqual(code, 124)
+        self.assertEqual(subprocess.run(["flock", "-w", "5", lock, "true"]).returncode, 0)
+
+    def test_a_lock_held_past_the_budget_runs_nothing(self):
+        lock = os.path.join(self.home, "state", "kakao.lock")
+        ran = os.path.join(self.home, "ran")
+        cli = os.path.join(self.home, "agent-messenger")
+        Path(cli).write_text(f"#!/bin/sh\ntouch {ran}\n")
+        os.chmod(cli, 0o755)
+        holder = subprocess.Popen(["flock", lock, "sh", "-c", "echo held; exec sleep 30"], stdout=subprocess.PIPE, text=True,
+                                  start_new_session=True)
+        old = server.DEFAULT_TOTAL
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "held")
+            server.DEFAULT_TOTAL = 8
+            with contextlib.redirect_stderr(io.StringIO()):
+                code = server.main(["message", "list", "100"], io.BytesIO(), cli=cli, lock=lock, home=self.home)
+        finally:
+            server.DEFAULT_TOTAL = old
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(holder.pid, signal.SIGKILL)
+            holder.wait()
+            holder.stdout.close()
+        self.assertEqual(code, 200)
+        self.assertFalse(os.path.exists(ran))
 
     def test_login_logout_and_path_uploads_are_refused(self):
         for args in (["auth", "login"], ["auth", "status"], ["auth", "logout"], ["message", "upload", "100", "/etc/passwd"],
@@ -72,10 +146,10 @@ class ServerTests(unittest.TestCase):
                          stdin=tar_of(("b.png", b"B", tarfile.REGTYPE), ("a.jpg", b"A", tarfile.REGTYPE)))
         self.assertEqual(code, 0)
         argv, _, files = self.calls[0]
-        self.assertEqual(argv[:8], ["flock", "/x/kakao.lock", "/x/agent-messenger", "kakaotalk", "message", "upload",
-                                    "--as", "multi"])
-        self.assertEqual(argv[8], "100")
-        self.assertEqual([os.path.basename(a) for a in argv[9:]], ["b.png", "a.jpg"])
+        self.assertEqual(argv[:16], ["flock", "-w", "574", "-E", "200", "/x/kakao.lock", "sh", "-c", server.DEADLINED, "1575",
+                                     "/x/agent-messenger", "kakaotalk", "message", "upload", "--as", "multi"])
+        self.assertEqual(argv[16], "100")
+        self.assertEqual([os.path.basename(a) for a in argv[17:]], ["b.png", "a.jpg"])
         self.assertEqual(files, [b"B", b"A"])
         self.assertEqual(os.listdir(os.path.join(self.home, "state")), [])
 
