@@ -3,23 +3,42 @@ import { join, resolve } from "node:path";
 import type { UpdateFollow } from "./config-types.ts";
 import { takeLock } from "./file-lock.ts";
 import { pidAlive } from "./heavy-slot.ts";
+import { restartService } from "./update-ready.ts";
 import type { Report, UpdateDeps, UpdateOptions } from "./update.ts";
 
 class FollowError extends Error {}
 
 const isArgv = (value: unknown): boolean => Array.isArray(value) && typeof value[0] === "string" && value[0] !== "" && value.every((part) => typeof part === "string");
 
+// update.services and update.follow[].services: each restarts one systemd unit or one hc terminal (label=value)
+export const servicesProblem = (value: unknown, where: string): string | undefined => {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) return `${where} must be a list of {unit | terminal, paths?, log?, ready?}`;
+  for (const [i, entry] of value.entries()) {
+    const s: Record<string, unknown> = entry !== null && typeof entry === "object" ? entry : {};
+    const unit = typeof s["unit"] === "string" && s["unit"] !== "";
+    const terminal = typeof s["terminal"] === "string" && /^[\w.-]+=\S+$/.test(s["terminal"]);
+    if (unit === terminal) return `${where}[${i}] needs exactly one of unit (a systemd user unit) or terminal (an hc label, e.g. dori.role=duty-loop)`;
+    const paths = s["paths"];
+    if (paths !== undefined && !(Array.isArray(paths) && paths.every((p) => typeof p === "string"))) return `${where}[${i}].paths must be a list of path prefixes`;
+  }
+  return undefined;
+};
+
 export const followProblem = (value: unknown): string | undefined => {
   if (value === undefined) return undefined;
-  if (!Array.isArray(value)) return "update.follow must be a list of {repo, branch?, check?, checkTimeoutSec?}";
+  if (!Array.isArray(value)) return "update.follow must be a list of {repo, check, branch?, checkTimeoutSec?, services?}";
   for (const [i, entry] of value.entries()) {
     const f: Record<string, unknown> = entry !== null && typeof entry === "object" ? entry : {};
     if (typeof f["repo"] !== "string" || f["repo"] === "") return `update.follow[${i}].repo must be a clone path`;
     if (f["branch"] !== undefined && (typeof f["branch"] !== "string" || f["branch"].trim() === "")) return `update.follow[${i}].branch must be a branch name`;
     const check = f["check"];
-    if (check !== undefined && !(Array.isArray(check) && check.every(isArgv))) return `update.follow[${i}].check must be a list of argv lists, e.g. [["bun", "run", "ci"]]`;
+    // an entry with no check would fast-forward blind: the point of follow is to switch only after the checks pass
+    if (!(Array.isArray(check) && check.length > 0 && check.every(isArgv))) return `update.follow[${i}].check must be a non-empty list of argv lists, e.g. [["bun", "run", "ci"]]`;
     const timeout = f["checkTimeoutSec"];
     if (timeout !== undefined && !(typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0)) return `update.follow[${i}].checkTimeoutSec must be a number of seconds above 0`;
+    const bad = servicesProblem(f["services"], `update.follow[${i}].services`);
+    if (bad) return bad;
   }
   return undefined;
 };
@@ -28,7 +47,9 @@ export const followProblem = (value: unknown): string | undefined => {
 // needs, never the rest of the update unit's environment (dori.env tokens, HC_SESSION, GH_TOKEN, API keys, SSH_AUTH_SOCK).
 // Only variables are filtered: the check still runs as this user, so files under HOME and the sockets under
 // XDG_RUNTIME_DIR stay reachable. Follow only an upstream trusted as much as this Dori's own code.
-const CHECK_VARS = new Set(["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDIR", "LANG", "TZ", "BUN_INSTALL", "CI"]);
+// The proxy variables go along: behind a proxy, bun install in every check would fail and hold a good commit.
+const CHECK_VARS = new Set(["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDIR", "LANG", "TZ", "BUN_INSTALL", "BUN_INSTALL_CACHE_DIR", "CI",
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"]);
 const checkEnv = (): Record<string, undefined> =>
   Object.fromEntries(Object.keys(process.env).filter((name) => !CHECK_VARS.has(name) && !name.startsWith("LC_") && !name.startsWith("XDG_")).map((name) => [name, undefined]));
 
@@ -46,7 +67,7 @@ const failLine = (text: string): string => {
  * commit, and fast-forward the clone only when every check passed. A failing commit leaves the clone where it was,
  * alerts once and is not checked again until the upstream moves on.
  */
-const followOne = async (deps: UpdateDeps, follow: UpdateFollow, base: string, report: Report): Promise<boolean> => {
+const followOne = async (deps: UpdateDeps, follow: UpdateFollow, base: string, held: string, report: Report): Promise<boolean> => {
   const { repo } = follow;
   const run = (argv: readonly string[], timeoutMs = 60_000) => deps.git(argv, { timeoutMs });
   const git = async (args: readonly string[]): Promise<string> => {
@@ -60,8 +81,9 @@ const followOne = async (deps: UpdateDeps, follow: UpdateFollow, base: string, r
     if (on.code !== 0 && on.code !== 1) throw new FollowError(`git symbolic-ref: ${on.err || on.out || `exit ${on.code}`}`);
     return on.code === 0 && on.out === follow.branch ? "" : `FOLLOW_SKIPPED ${repo} off-branch ${on.code === 0 ? on.out : "detached"}: only ${follow.branch} is followed`;
   };
+  // a clone parked on another branch is a state, not news: printed, kept out of the watch log every 10 minutes
   const off = await offBranch();
-  if (off) { report.emit(off); return true; }
+  if (off) { deps.print(off); return true; }
   await git(["fetch", "--quiet"]);
   const head = await git(["rev-parse", "HEAD"]);
   const next = await git(["rev-parse", "@{upstream}"]);
@@ -71,7 +93,6 @@ const followOne = async (deps: UpdateDeps, follow: UpdateFollow, base: string, r
   // a tracked change would make the fast-forward fail after minutes of checks; untracked files do not stop it
   const dirty = await git(["status", "--porcelain", "--untracked-files=no"]);
   if (dirty) throw new FollowError(`tracked files changed in the clone, nothing checked: ${dirty.split("\n").slice(0, 3).join(", ")}`);
-  const held = `${base}.held`;
   const [heldSha, heldLine] = existsSync(held) ? readFileSync(held, "utf8").split("\n") : [];
   if (heldSha === next) {
     // reported by the run that found it: a held commit is not a new failure of every later run (and of the timer unit);
@@ -99,10 +120,16 @@ const followOne = async (deps: UpdateDeps, follow: UpdateFollow, base: string, r
       for (const argv of follow.check) {
         // coreutils timeout kills the check's whole process group (bun run ci starts more processes), not only argv[0]
         const timed = ["timeout", "--kill-after=10", String(follow.checkTimeoutSec), ...argv];
+        const started = deps.clock.now();
         const result = await deps.git(timed, { cwd: dir, timeoutMs: (follow.checkTimeoutSec + 30) * 1000, env: checkEnv() });
         if (result.code === 0) continue;
-        // timeout exits 124, or 137 when the check ignored SIGTERM and --kill-after killed it
-        const why = result.code === 124 || result.code === 137 ? `timed out after ${follow.checkTimeoutSec}s` : failLine(`${result.out}\n${result.err}`);
+        // timeout exits 124, or 137 after --kill-after; a check that dies of a signal makes timeout raise the same signal
+        // on itself, which the runner also reports as 124. So the time decides: before the limit it was another kill
+        // (the OOM killer during bun run ci), not the limit.
+        const signalled = result.code === 124 || result.code === 137;
+        const late = deps.clock.now() - started >= follow.checkTimeoutSec * 1000;
+        const why = signalled && late ? `timed out after ${follow.checkTimeoutSec}s`
+          : signalled ? "killed by a signal before its time limit (out of memory?)" : failLine(`${result.out}\n${result.err}`);
         const line = `FOLLOW_HELD ${repo} ${next.slice(0, 7)} failed '${safe(argv.join(" "))}' (exit ${result.code}${why ? `: ${why}` : ""}); ${head.slice(0, 7)} stays`;
         writeFileSync(held, `${next}\n${line}`);
         report.emit(line);
@@ -115,14 +142,34 @@ const followOne = async (deps: UpdateDeps, follow: UpdateFollow, base: string, r
   }
   // the clone may have been switched or moved while the checks ran: only the checked step from head on follow.branch lands
   const moved = await offBranch();
-  if (moved) { report.emit(moved); return true; }
+  if (moved) { deps.print(moved); return true; }
   const now = await git(["rev-parse", "HEAD"]);
   if (now !== head) throw new FollowError(`HEAD moved from ${head.slice(0, 7)} to ${now.slice(0, 7)} while the checks ran; nothing merged`);
   await git(["merge", "--ff-only", "--quiet", next]);
   rmSync(held, { force: true });
   rmSync(`${base}.alerted`, { force: true });
   report.emit(`FOLLOWED ${repo} ${head.slice(0, 7)}..${next.slice(0, 7)} checks=${follow.check.length}`);
-  return true;
+  // the clone's long-running programs (its duty and hourly loops) keep the code they loaded: restart those whose paths
+  // changed, as update.services does for the Dori's own clone
+  const changed = (await git(["diff", "--name-only", head, next])).split("\n").filter(Boolean);
+  let restartedAll = true;
+  for (const service of follow.services) {
+    if (!service.paths.some((prefix) => changed.some((name) => name.startsWith(prefix)))) continue;
+    let reason: string | undefined;
+    try {
+      reason = await restartService({ systemctl: deps.systemctl, clock: deps.clock, timeoutSec: deps.config.update.readyTimeoutSec, repo }, service);
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      reason = error.message;
+    }
+    const name = service.unit || service.terminal;
+    if (!reason) { report.emit(`RESTARTED ${name} ${next.slice(0, 7)}`); continue; }
+    const line = `RESTART_FAIL ${name} ${safe(reason)}`;
+    report.emit(line);
+    await report.alert(line);
+    restartedAll = false;
+  }
+  return restartedAll;
 };
 
 /** Every update.follow clone, after the Dori's own clone; only `--pull` follows (the path unit applies, it never fetches). */
@@ -130,7 +177,7 @@ export const followAll = async (deps: UpdateDeps, options: UpdateOptions, report
   const { follow: follows } = deps.config.update;
   if (!options.pull || follows.length === 0) return true;
   if (options.dryRun) {
-    for (const f of follows) deps.print(`DRY_RUN follow ${f.repo}: fetch, ${f.check.length} check(s), merge --ff-only (not executed)`);
+    for (const f of follows) deps.print(`DRY_RUN follow ${f.repo}: fetch, ${f.check.length} check(s), merge --ff-only, restart ${f.services.map((s) => s.unit || s.terminal).join(",") || "-"} when their paths change (not executed)`);
     return true;
   }
   let ok = true;
@@ -157,7 +204,8 @@ export const followAll = async (deps: UpdateDeps, options: UpdateOptions, report
       const busy = takeLock(file, pidAlive, new Date(deps.clock.now()).toISOString(), "dori update follow");
       if (busy) { deps.print(`FOLLOW_BUSY ${follow.repo} ${busy}`); continue; }
       lock = file;
-      if (!(await followOne(deps, follow, base, once))) ok = false;
+      // the held commit lives beside the lock: another Dori following the same clone does not run the same checks again
+      if (!(await followOne(deps, follow, base, join(gitDir.out, "dori-follow.held"), once))) ok = false;
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       const line = `FOLLOW_FAIL ${follow.repo} ${safe(error.message)}`;
