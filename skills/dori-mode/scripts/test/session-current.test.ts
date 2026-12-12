@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readHerdrSessions } from "../src/herdr-sessions.ts";
+import { readHerdrSessions, recordHerdrSession } from "../src/herdr-sessions.ts";
 import { findLead } from "../src/lead.ts";
 import { run as realRun, type Runner } from "../src/run.ts";
 import { procTable, sessionDirFor } from "../src/session-id.ts";
@@ -193,4 +193,15 @@ test.if(process.platform === "linux")("on macOS a spaced --session-dir is not re
   } finally {
     Object.defineProperty(process, "platform", own);
   }
+});
+
+// 2026-12-12: the fork's dori.env still had DORI_LEAD_TMUX=hc:t7m from an earlier lead, and `dori lead` named that stopped
+// pane while leadPane already named hc:t11f; a herdr leadPane is the lead, an env tmux name counts only for an aoe lead
+test("a herdr leadPane is the lead over a DORI_LEAD_TMUX left from an earlier lead", async () => {
+  const base = omo({ leadPane: "w1:p1" });
+  recordHerdrSession(dir, "w1:p1", { session: "11111111-2222-4333-8444-555555555555", cwd: dir, at: new Date(0).toISOString() });
+  recordHerdrSession(dir, "w1:p9", { session: "99999999-2222-4333-8444-555555555555", cwd: dir, at: new Date(0).toISOString() });
+  world.panes = [{ pane_id: "w1:p1", workspace_id: "w1", cwd: dir }];
+  world.herdrDead = ["w1:p1"];
+  expect(await findLead(base.run, base.config, { DORI_LEAD_TMUX: "w1:p9" })).toBe("11111111-2222-4333-8444-555555555555 w1:p1 stopped");
 });

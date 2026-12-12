@@ -108,7 +108,8 @@ test("dori.sh checks the core before the real dori CLI can call hc", async () =>
   mkdirSync(join(dir, ".bun", "bin"), { recursive: true });
   symlinkSync(process.execPath, join(dir, ".bun", "bin", "bun"));
   symlinkSync(join(import.meta.dir, "../../../.."), join(dir, ".dori", "src"));
-  writeFileSync(join(dir, ".dori", "config.json"), JSON.stringify({ runtime: "hc", leadPane: leadOverride ? "w1:p2" : "hc:t7" }));
+  // an env tmux name selects the lead only over an aoe leadPane; DORI_LEAD_PANE overrides any leadPane
+  writeFileSync(join(dir, ".dori", "config.json"), JSON.stringify({ runtime: "hc", leadPane: leadOverride.startsWith("DORI_LEAD_TMUX") ? "aoe_Dori_12345678" : leadOverride ? "w1:p2" : "hc:t7" }));
   writeFileSync(join(dir, ".dori", "dori.env"), `HC_SESSION=agents\n${leadOverride}`);
   writeFileSync(join(dir, "wrong.env"), "HC_SESSION=foreign\n");
   writeFileSync(join(bin, "dori"), `#!/bin/sh\nexec "$HOME/.bun/bin/bun" "$HOME/.dori/src/skills/dori-mode/scripts/src/cli.ts" "$@"\n`, { mode: 0o700 });
@@ -125,6 +126,25 @@ test("dori.sh checks the core before the real dori CLI can call hc", async () =>
   expect(err).toContain("not starting one");
     expect(await Bun.file(join(dir, "hc-calls")).exists()).toBe(false);
   }
+});
+
+// 2026-12-12: the fork's dori.env still had DORI_LEAD_TMUX=hc:t7m from an earlier lead while leadPane named hc:t11f
+test("the hc lead core prints the configured hc leadPane, not a DORI_LEAD_TMUX left in dori.env from an earlier lead", async () => {
+  // Given: a live core, leadPane hc:t11f and an old lead's DORI_LEAD_TMUX in dori.env
+  const dir = mkdtempSync(join(tmpdir(), "dori-hc-stale-lead-"));
+  dirs.push(dir);
+  mkdirSync(join(dir, "run", "herdr-core"), { recursive: true });
+  await listen(join(dir, "run", "herdr-core", "agents.sock"));
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ runtime: "hc", leadPane: "hc:t11f" }));
+  writeFileSync(join(dir, "dori.env"), "HC_SESSION=agents\nDORI_LEAD_TMUX=hc:t7m\n");
+  const env: Record<string, string | undefined> = { ...process.env, XDG_RUNTIME_DIR: join(dir, "run"), DORI_CONFIG: join(dir, "config.json"), DORI_ENV_FILE: join(dir, "dori.env") };
+  delete env["DORI_LEAD_TMUX"];
+  delete env["DORI_LEAD_PANE"];
+  // When
+  const child = Bun.spawn(["bun", join(import.meta.dir, "../src/hc-lead-core.ts")], { env, stdout: "pipe", stderr: "pipe" });
+  const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  // Then
+  expect({ code, out: out.trim(), err: err.trim() }).toEqual({ code: 0, out: "agents hc:t11f", err: "" });
 });
 
 test("the hc core name uses the dori.env parser: whitespace, quotes and the first value", () => {

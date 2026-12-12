@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { envFileEntries, envFilePath, configPath, expandHome, loadEnvFile } from "./config-env.ts";
 import { defaultConfig } from "./config-defaults.ts";
 import { Registry, statusOf } from "./registry.ts";
+import { isHerdrPane } from "./herdr.ts";
 import { hcCoreRunning, run } from "./run.ts";
 import { HC_ADDRESS } from "./runtime/types.ts";
 
@@ -14,17 +15,19 @@ export const hcCoreSocket = (core: string, env: Readonly<Record<string, string |
 if (import.meta.main) {
   const file = Bun.file(envFilePath());
   const core = hcCore((await file.exists()) ? await file.text() : "");
-  let lead = "";
   await loadEnvFile(envFilePath());
-  lead = process.env["DORI_LEAD_TMUX"]?.trim() || process.env["DORI_LEAD_PANE"]?.trim() || "";
-  if (!lead) {
+  // as findLead: DORI_LEAD_PANE, else leadPane; DORI_LEAD_TMUX only over an aoe lead, so one left from an earlier lead
+  // does not override a herdr or hc leadPane
+  let pane = process.env["DORI_LEAD_PANE"]?.trim() || "";
+  if (!pane) {
     try {
       const config = (await Bun.file(configPath()).json()) as { leadPane?: unknown };
-      lead = typeof config.leadPane === "string" ? config.leadPane : "";
+      pane = typeof config.leadPane === "string" ? config.leadPane : "";
     } catch {
-      lead = "";
+      pane = "";
     }
   }
+  const lead = (isHerdrPane(pane) ? "" : process.env["DORI_LEAD_TMUX"]?.trim()) || pane;
   const mode = process.argv[2];
   const target = mode === "terminal" ? process.argv[3] : undefined;
   if (mode === "terminal" && (!target || !HC_ADDRESS.test(target))) throw new Error("dori: invalid hc terminal");
