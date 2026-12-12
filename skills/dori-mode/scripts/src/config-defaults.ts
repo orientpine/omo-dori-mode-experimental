@@ -27,7 +27,7 @@ export const defaultConfig = (home = homedir()): DoriConfig => ({
   bridges: [],
   bridgeCommandPrefix: DEFAULT_BRIDGE_PREFIX,
   watchLog: join(home, ".dori", "state", "lanes.log"),
-  update: { repo: resolve(import.meta.dir, "../../../.."), branch: "main", services: [], readyTimeoutSec: 60, alertPane: "" },
+  update: { repo: resolve(import.meta.dir, "../../../.."), branch: "main", services: [], readyTimeoutSec: 60, alertPane: "", follow: [] },
   laneWorkspace: "",
   workspaces: [],
   ignorePanes: [],

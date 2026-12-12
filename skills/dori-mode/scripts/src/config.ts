@@ -10,6 +10,7 @@ import { heavyDynamicProblem, heavyQueueProblem } from "./config-heavy.ts";
 import { ConfigError } from "./config-validation.ts";
 import { configPath, expandHome } from "./config-env.ts";
 import { parseBridges } from "./config-alert-bridge.ts";
+import { followProblem } from "./update-follow.ts";
 
 export * from "./config-heavy.ts";
 export * from "./config-discord.ts";
@@ -139,6 +140,8 @@ export const loadConfig = async (path = configPath(), home = homedir(), warn: (l
   const leadPane = envLead ?? merged.leadPane;
   // https://github.com/sisyphuslabs/dori-superagent/pull/284: dori.sh and doriterm read the lead as written.
   if (leadRuntime === "hc" && leadPane && (typeof leadPane !== "string" || !leadPane.startsWith("hc:"))) throw new ConfigError(`${path}: with leadRuntime "hc" write the lead as hc:<terminal>, not ${JSON.stringify(leadPane)}: the attach helpers read it as written`);
+  const followBad = followProblem(raw.update?.follow);
+  if (followBad) throw new ConfigError(`${path}: ${followBad}`);
   const repo = raw.update?.repo ? expandHome(raw.update.repo, home) : (await run(["git", "-C", import.meta.dir, "rev-parse", "--show-toplevel"])).out || base.update.repo;
   return {
     ...merged,
@@ -146,7 +149,7 @@ export const loadConfig = async (path = configPath(), home = homedir(), warn: (l
     stateDir,
     heavyHoldDir,
     watchLog: expandHome(raw.watchLog ?? join(stateDir, "lanes.log"), home),
-    update: { ...merged.update, repo, alertPane: raw.update?.alertPane ?? leadPane, services: merged.update.services.map((s) => ({ ...s, paths: s.paths ?? ["skills/dori-mode/scripts/src/"], log: expandHome(s.log ?? "", home), ready: s.ready ?? "" })) },
+    update: { ...merged.update, repo, alertPane: raw.update?.alertPane ?? leadPane, services: merged.update.services.map((s) => ({ ...s, paths: s.paths ?? ["skills/dori-mode/scripts/src/"], log: expandHome(s.log ?? "", home), ready: s.ready ?? "" })), follow: merged.update.follow.map((f) => ({ repo: expandHome(f.repo, home), branch: f.branch ?? "main", check: f.check ?? [], checkTimeoutSec: f.checkTimeoutSec ?? 900 })) },
     defaultCwd: expandHome(merged.defaultCwd, home),
     handover: { ...merged.handover, inbox: expandHome(merged.handover.inbox, home) },
     sessionsDir: expandHome(merged.sessionsDir, home),

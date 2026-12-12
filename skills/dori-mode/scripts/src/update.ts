@@ -5,6 +5,7 @@ import { takeLock } from "./file-lock.ts";
 import { pidAlive } from "./heavy-slot.ts";
 import { configKeys, knownConfigKeys } from "./config-keys.ts";
 import type { Clock, Runner } from "./run.ts";
+import { followAll } from "./update-follow.ts";
 import { restartService } from "./update-ready.ts";
 import { watchLog } from "./watch-log.ts";
 
@@ -48,9 +49,36 @@ const waitForLock = async (deps: UpdateDeps, file: string): Promise<boolean> => 
   }
 };
 
+// alert: true when the line reached update.alertPane
+export type Report = { readonly emit: (line: string) => void; readonly alert: (line: string) => Promise<boolean> };
+const reporter = (deps: UpdateDeps, options: UpdateOptions): Report => {
+  const { config } = deps;
+  const emit = (line: string): void => {
+    deps.print(options.dryRun ? `DRY_RUN ${line}` : line);
+    if (!options.dryRun) watchLog(config.watchLog, deps.clock, { source: "update", line });
+  };
+  const alert = async (line: string): Promise<boolean> => {
+    if (options.dryRun || !config.update.alertPane) return false;
+    try {
+      const sent = await deps.send(config.update.alertPane, `[ALERT] dori update: ${line}`);
+      if (!sent) emit(`UPDATE_FAIL alert did not reach ${config.update.alertPane}`);
+      return sent;
+    } catch (sendError) {
+      if (!(sendError instanceof Error)) throw sendError;
+      emit(`UPDATE_FAIL alert: ${sendError.message}`);
+      return false;
+    }
+  };
+  return { emit, alert };
+};
+
 export const applyUpdate = async (deps: UpdateDeps, options: UpdateOptions): Promise<boolean> => {
   const { config } = deps;
-  if (options.dryRun) return applyLocked(deps, options, false);
+  const report = reporter(deps, options);
+  if (options.dryRun) {
+    const own = await applyLocked(deps, options, report, false);
+    return (await followAll(deps, options, report)) && own;
+  }
   mkdirSync(config.stateDir, { recursive: true });
   const lock = join(config.stateDir, "update.lock");
   let waited: boolean;
@@ -58,21 +86,21 @@ export const applyUpdate = async (deps: UpdateDeps, options: UpdateOptions): Pro
     waited = await waitForLock(deps, lock);
   } catch (error) {
     if (!(error instanceof UpdateError)) throw error;
-    return applyLocked(deps, options, false, error);
+    return applyLocked(deps, options, report, false, error);
   }
+  let own: boolean;
   try {
-    return await applyLocked(deps, options, waited);
+    own = await applyLocked(deps, options, report, waited);
   } finally {
     rmSync(lock, { force: true });
   }
+  // after update.lock is released: follow checks take minutes, and a run waiting for update.lock (the path unit a pull
+  // set off) would time out behind them
+  return (await followAll(deps, options, report)) && own;
 };
 
-const applyLocked = async (deps: UpdateDeps, options: UpdateOptions, waited: boolean, lockError?: UpdateError): Promise<boolean> => {
+const applyLocked = async (deps: UpdateDeps, options: UpdateOptions, { emit, alert }: Report, waited: boolean, lockError?: UpdateError): Promise<boolean> => {
   const { config } = deps;
-  const emit = (line: string): void => {
-    deps.print(options.dryRun ? `DRY_RUN ${line}` : line);
-    if (!options.dryRun) watchLog(config.watchLog, deps.clock, { source: "update", line });
-  };
   const git = async (args: readonly string[]): Promise<string> => {
     const result = await deps.git(["git", "-C", config.update.repo, ...args], { timeoutMs: 60_000 });
     if (result.code !== 0) throw new UpdateError(`git ${args[0]}: ${result.err || result.out || `exit ${result.code}`}`);
@@ -156,14 +184,7 @@ const applyLocked = async (deps: UpdateDeps, options: UpdateOptions, waited: boo
     if (!(error instanceof Error)) throw error;
     const line = `UPDATE_FAIL ${error.message}`;
     emit(line);
-    if (!options.dryRun && config.update.alertPane) {
-      try {
-        if (!(await deps.send(config.update.alertPane, `[ALERT] dori update: ${line}`))) emit(`UPDATE_FAIL alert did not reach ${config.update.alertPane}`);
-      } catch (sendError) {
-        if (!(sendError instanceof Error)) throw sendError;
-        emit(`UPDATE_FAIL alert: ${sendError.message}`);
-      }
-    }
+    await alert(line);
     return false;
   }
 };
