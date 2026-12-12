@@ -19,6 +19,8 @@ export const servicesProblem = (value: unknown, where: string): string | undefin
     const unit = typeof s["unit"] === "string" && s["unit"] !== "";
     const terminal = typeof s["terminal"] === "string" && /^[\w.-]+=\S+$/.test(s["terminal"]);
     if (unit === terminal) return `${where}[${i}] needs exactly one of unit (a systemd user unit) or terminal (an hc label, e.g. dori.role=duty-loop)`;
+    // a terminal restart is ready when the same argv runs again under a new pid: it reads no log
+    if (terminal && (s["log"] !== undefined || s["ready"] !== undefined)) return `${where}[${i}] is a terminal: log and ready are for a unit only`;
     const paths = s["paths"];
     if (paths !== undefined && !(Array.isArray(paths) && paths.every((p) => typeof p === "string"))) return `${where}[${i}].paths must be a list of path prefixes`;
   }
@@ -135,7 +137,9 @@ const followOne = async (deps: UpdateDeps, follow: UpdateFollow, base: string, h
         const signalled = result.code === 124 || result.code === 137;
         const late = deps.clock.now() - started >= follow.checkTimeoutSec * 1000;
         const why = signalled && late ? `timed out after ${follow.checkTimeoutSec}s`
-          : signalled ? "killed by a signal before its time limit" : failLine(`${result.out}\n${result.err}`);
+          // the runner's own "killed by SIG… (timeout)" line is no output of the check
+          : signalled ? ["killed by a signal before its time limit", failLine(`${result.out}\n${result.err}`.replace(/^killed by SIG\w+ \(timeout\)$/m, ""))].filter(Boolean).join(": ")
+          : failLine(`${result.out}\n${result.err}`);
         const line = `FOLLOW_HELD ${repo} ${next.slice(0, 7)} failed '${safe(argv.join(" "))}' (exit ${result.code}${why ? `: ${why}` : ""}); ${head.slice(0, 7)} stays`;
         writeFileSync(held, `${next}\n${line}`);
         report.emit(line);
@@ -169,6 +173,8 @@ const restart = async (deps: UpdateDeps, follow: UpdateFollow, base: string, due
   const file = `${base}.restart`;
   const pending: Record<string, string> = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
   const name = (s: UpdateService): string => s.unit || s.terminal;
+  // a service taken out of the config (or renamed) is no longer anyone's to restart
+  for (const key of Object.keys(pending)) if (!follow.services.some((s) => name(s) === key)) delete pending[key];
   const services = follow.services.filter((s) => due.includes(s) || Object.hasOwn(pending, name(s)));
   for (const service of services) {
     let reason: string | undefined;

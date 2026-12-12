@@ -59,7 +59,8 @@ export const restartTerminal = async (deps: TerminalRestartDeps, service: Update
       await deps.clock.sleep(Math.min(250, remaining));
     }
   };
-  const stopped = await wait((f) => isShell(f) || f?.pid !== before.pid, "still running");
+  // only the shell back in front takes the typed argv: never another program that took the loop's place
+  const stopped = await wait((f) => isShell(f), "still running");
   if (stopped) return stopped;
   await start(exec, id, before.argv.map(shellQuote).join(" "));
   return wait((f) => f !== undefined && f.pid !== before.pid && f.argv.join("\0") === before.argv.join("\0"), "not running again");

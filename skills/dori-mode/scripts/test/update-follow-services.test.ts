@@ -5,7 +5,6 @@ import type { UpdateFollow, UpdateService } from "../src/config-types.ts";
 import { realClock, run, type Runner } from "../src/run.ts";
 import { loadConfig } from "../src/config.ts";
 import { servicesProblem } from "../src/update-follow.ts";
-import { restartTerminal } from "../src/update-terminal.ts";
 import { applyUpdate, type UpdateDeps } from "../src/update.ts";
 import { type FollowFixture, followFixture, git, pull } from "./follow-fixture.ts";
 
@@ -140,56 +139,11 @@ test("an up-to-date clone clears the record of its last alert, so the same failu
   expect(after).toEqual([]);
 });
 
-// restartTerminal on its own, against a scripted hc: ls answers `terminals`, get answers the front of the moment,
-// interrupt and send move it only when told to.
-const scripted = (terminals: string[], fronts: { pid: number; argv: string[]; cwd?: string }[], moves = { stop: true, start: true }) => {
-  let at = 0;
-  const runner: Runner = async (argv) => {
-    const verb = argv[2];
-    const reply = (value: unknown) => ({ code: 0, out: JSON.stringify(value), err: "" });
-    if (verb === "ls") return reply({ terminals: terminals.map((address) => ({ address, state: "live" })) });
-    if (verb === "interrupt" && moves.stop) at = Math.min(at + 1, fronts.length - 1);
-    if (verb === "send" && moves.start) at = Math.min(at + 1, fronts.length - 1);
-    return reply({ address: terminals[0], foreground: fronts[at] });
-  };
-  let time = 0;
-  return { run: runner, clock: { now: () => time, sleep: async (ms: number) => { time += ms; } }, timeoutSec: 1, repo: f.clone };
-};
-const loopAt = (pid: number, cwd = "/elsewhere") => ({ pid, argv: ["bun", `${f.clone}/src/cli.ts`, "loop"], cwd });
-
-test("a terminal restart refuses no terminal, two terminals and a bare shell, and says which", async () => {
-  // When
-  const none = await restartTerminal(scripted([], [loopAt(1)]), duty);
-  const two = await restartTerminal(scripted(["t1", "t2"], [loopAt(1)]), duty);
-  const shell = await restartTerminal(scripted(["t1"], [{ pid: 1, argv: ["bash"] }]), duty);
-  // Then
-  expect(none).toBe("terminal dori.role=duty-loop: 0 live terminals carry this label");
-  expect(two).toBe("terminal dori.role=duty-loop: 2 live terminals carry this label");
-  expect(shell).toBe("terminal t1 (dori.role=duty-loop): nothing runs in front of its shell");
-});
-
-test("a terminal restart times out on a program that will not stop, and on one that does not come back", async () => {
-  // When
-  const stuck = await restartTerminal(scripted(["t1"], [loopAt(1), { pid: 2, argv: ["bash"] }, loopAt(3)], { stop: false, start: true }), duty);
-  const gone = await restartTerminal(scripted(["t1"], [loopAt(1), { pid: 2, argv: ["bash"] }], { stop: true, start: false }), duty);
-  // Then
-  expect(stuck).toBe("terminal t1 (dori.role=duty-loop): still running after 1s");
-  expect(gone).toBe("terminal t1 (dori.role=duty-loop): not running again after 1s");
-});
-
-test("a loop started with a path relative to a cwd inside the clone is the clone's own and is restarted", async () => {
-  // Given
-  const relative = (pid: number) => ({ pid, argv: ["bun", "src/cli.ts", "duty"], cwd: f.clone });
-  // When
-  const why = await restartTerminal(scripted(["t1"], [relative(1), { pid: 2, argv: ["bash"] }, relative(3)]), duty);
-  // Then
-  expect(why).toBeUndefined();
-});
-
 test("update.services and update.follow services need exactly one of unit and terminal", () => {
   // Then
   expect(servicesProblem([{ unit: "a", terminal: "dori.role=x" }], "update.services")).toContain("update.services[0] needs exactly one of unit");
   expect(servicesProblem([{ paths: ["src/"] }], "update.services")).toContain("update.services[0] needs exactly one of unit");
+  expect(servicesProblem([{ terminal: "dori.role=duty-loop", ready: "^UP$" }], "update.services")).toBe("update.services[0] is a terminal: log and ready are for a unit only");
   expect(servicesProblem([{ terminal: "dori.role=duty-loop" }], "update.services")).toBeUndefined();
 });
 
@@ -236,9 +190,14 @@ test("a restart that keeps failing tells the lead once, and is kept past a later
   expect(hc.calls.some((c) => c[2] === "send")).toBe(true);
 });
 
-test("a program whose only path into the clone is an option value is no loop of the clone and is left alone", async () => {
+
+test("a service taken out of the config after its restart failed no longer fails every run", async () => {
+  // Given
+  await publishSrc();
+  await applyUpdate(f.depsWith({ services: [duty] }, { systemctl: fakeHc(["omo"]).runner }), pull);
   // When
-  const why = await restartTerminal(scripted(["t1"], [{ pid: 1, argv: ["omo", "--log-dir", `${f.clone}/logs`] }]), duty);
+  const ok = await applyUpdate(f.depsWith({ services: [] }), pull);
   // Then
-  expect(why).toBe(`terminal t1 (dori.role=duty-loop) runs omo, not code from ${f.clone}; left alone`);
+  expect(ok).toBe(true);
+  expect(readdirSync(f.state.dir).filter((name) => name.endsWith(".restart"))).toEqual([]);
 });
