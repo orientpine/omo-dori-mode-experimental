@@ -106,6 +106,11 @@ The fields of `scorecard` are `scorecard.timeZone`, `scorecard.lanesLog`, `score
 | `update.services.ready` | `""` | regex for a new complete log line after restart; empty checks `systemctl --user is-active` only |
 | `update.readyTimeoutSec` | `60` | bounded restart and readiness timeout per service |
 | `update.alertPane` | `leadPane` | restart and update failure alerts, sent through the configured backend |
+| `update.follow` | `[]` | other clones `dori update --pull` keeps on their upstream branch, each only after its checks pass |
+| `update.follow.repo` | required | the followed clone; `~` is expanded |
+| `update.follow.branch` | `"main"` | the only branch followed; on any other branch or a detached HEAD the clone is left alone (`FOLLOW_SKIPPED`) |
+| `update.follow.check` | `[]` | argv lists run in order in a throwaway worktree of the new commit, e.g. `[["bun", "install", "--frozen-lockfile"], ["bun", "run", "ci"]]`; empty fast-forwards unchecked |
+| `update.follow.checkTimeoutSec` | `900` | time limit of each check |
 
 A new config key: run `dori update` on every Dori on the host (or read its CONFIG_NEW_KEY lines) and set the key in each config.json that needs it.
 
@@ -186,6 +191,8 @@ One update runs at a time per `stateDir`: a run first takes `<stateDir>/update.l
 On a new HEAD it diffs the saved SHA against HEAD. Every service with a matching `update.services.paths` prefix is restarted once. It notes the service log's byte size before restarting and waits only for a new complete line matching `ready`, not an old ready line. With an empty `ready`, it checks user-unit activity instead. Each attempt prints and logs `RESTARTED <unit> <sha7>` or `RESTART_FAIL <unit> <reason>`; it attempts every affected service and then records the HEAD even when readiness failed. `UPDATED <old7>..<new7> changed=<n> restarted=<units>` lists successful restarts.
 
 Keys this code knows but the saved code did not, and which are not set in the raw config file, print and log `CONFIG_NEW_KEY <key> unset in <config path> (default used)`. The known keys are saved for the next run. A restart failure sends `[ALERT] dori update: RESTART_FAIL ...` to `update.alertPane`, including new-key notices; without a restart failure the key notices do not trigger an alert. Git failures (including rejected pulls) print and log `UPDATE_FAIL` with stderr and alert the same pane, preserving the previously applied SHA.
+
+With `--pull`, each `update.follow` clone is then followed under the same lock: `git fetch`, and when its branch's upstream moved ahead, a throwaway worktree of the new commit at `<stateDir>/follow-<repo>-check` runs every `check` argv (without the `DORI_*` and `HC_*` variables of this Dori's environment). All pass: the clone is fast-forwarded (`git merge --ff-only`) and the run logs `FOLLOWED <repo> <old7>..<new7> checks=<n>`. One fails: the clone stays at its commit, the run logs `FOLLOW_HELD <repo> <new7> failed '<argv>' (exit <n>: <first failing test, else error line>); <old7> stays` (backticks and `$(` are rewritten, since `dori send` refuses to type them), sends it once to `update.alertPane` and exits 1; that commit is not checked or alerted again (`<stateDir>/follow-<repo>.held`) until the upstream moves on. A fetch or git failure logs and alerts `FOLLOW_FAIL <repo> <reason>`. A followed clone restarts no service: processes started from it keep the code they loaded until they are restarted; a command run from it after the fast-forward runs the new code.
 
 It sends no update summary to the lead or the owner (owner Q740, 2026-12-04): the printed lines, the watch log and the `[ALERT]` above are its whole report.
 

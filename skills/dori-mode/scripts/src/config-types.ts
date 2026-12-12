@@ -13,12 +13,19 @@ export type UpdateService = {
   readonly log: string;
   readonly ready: string;
 };
+export type UpdateFollow = {
+  readonly repo: string;
+  readonly branch: string;
+  readonly check: readonly (readonly string[])[];
+  readonly checkTimeoutSec: number;
+};
 export type UpdateConfig = {
   readonly repo: string;
   readonly branch: string;
   readonly services: readonly UpdateService[];
   readonly readyTimeoutSec: number;
   readonly alertPane: string;
+  readonly follow: readonly UpdateFollow[];
 };
 
 export type ArgvTemplate = readonly string[];
