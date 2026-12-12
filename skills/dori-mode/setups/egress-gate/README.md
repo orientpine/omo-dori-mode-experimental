@@ -336,7 +336,9 @@ too), and the receipt and answer are recorded either way. A press counts while t
 Discord's window allows it and is neither recorded nor delivered.
 A non-owner gets a private refusal. The socket worker runs as the intake UID, exclusively creates its fork-answer
 file and invokes intake's `handoffFromEnv`; it cannot issue proof. The answered `ask-<qid>.json` records
-`delivery: "ok"` on worker confirmation or `"failed"` when confirmation fails. A receipt proves the pick,
+`delivery: "ok"` on worker confirmation or `"failed"` when confirmation fails (`GATE_ASK delivery-failed <qid>`:
+the press is recorded, only the hand-off failed). The worker unit's `PATH` is the intake's own
+(`<bun_dir>:<intake_home>/.local/bin:/usr/local/bin:/usr/bin:/bin`), so `dori send` finds `hc`. A receipt proves the pick,
 not delivery. There is no automatic resend; check the private card, receipt and lead queue before manual
 recovery, including if the gate stopped before writing a delivery result. Ordinary intake cards stay direct.
 
@@ -347,7 +349,9 @@ per option, same order and count, options all different (anything else is `inval
 line `-# [release-ask] meanings: 1=go 2=later 3=no` follows the options and the fold keeps the marker
 (`✅ **QG12** [release-ask] <text>\n→ **1. <option>**`). Nothing else is posted: no follow-up, no reply. The owner's
 first press (the same rules as any gate card: owner, fresh, unedited, once) adds `release_ask: true`, `index`
-(0-based option) and `meaning` to its card receipt; a non-owner press writes no receipt.
+(0-based option) and `meaning` to its card receipt; a non-owner press writes no receipt. A `text` naming `ROOT-RUN`
+is refused with `400 root-run-needs-go-meaning` unless `meanings` holds a `go`: root.run accepts only a release-ask
+receipt meaning go, so such a card without one could never be run.
 
 The release host reads it as a **signed receipt**, so it needs no connection to the gate: a UID in
 `owner_proof.receipt_clients` calls `GET /_gate/ask-receipt?message=<card message id>` on the Discord loopback
