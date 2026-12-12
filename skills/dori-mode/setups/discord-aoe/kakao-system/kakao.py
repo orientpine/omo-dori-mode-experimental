@@ -39,7 +39,7 @@ MAX_UPLOAD_FILES = 30
 # already be over.
 LOCK_BUSY = 200
 KILL_GRACE = 5
-DEADLINED = ('read up _ </proc/uptime; left=$(($0 - ${up%.*} - 1)); [ "$left" -gt 0 ] || exit ' + str(LOCK_BUSY) + '; timeout -k '
+DEADLINED = ('read up _ </proc/uptime && [ -n "$up" ] || exit ' + str(LOCK_BUSY) + '; left=$(($0 - ${up%.*} - 1)); [ "$left" -gt 0 ] || exit ' + str(LOCK_BUSY) + '; timeout -k '
              + str(KILL_GRACE) + ' "$left" "$@" & t=$!; wait "$t"; rc=$?; env kill -s KILL -- "-$t" 2>/dev/null; exit "$rc"')
 TOTALS = {("message", "send"): 20, ("message", "upload"): 580}
 DEFAULT_TOTAL = 100

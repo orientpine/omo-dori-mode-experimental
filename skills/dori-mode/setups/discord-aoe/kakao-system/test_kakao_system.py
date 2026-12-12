@@ -128,7 +128,8 @@ class ServerTests(unittest.TestCase):
                 code = server.main(["message", "list", "100"], io.BytesIO(), cli=cli, lock=lock, home=self.home)
         finally:
             server.DEFAULT_TOTAL = old
-            os.killpg(holder.pid, signal.SIGKILL)
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(holder.pid, signal.SIGKILL)
             holder.wait()
             holder.stdout.close()
         self.assertEqual(code, 200)
