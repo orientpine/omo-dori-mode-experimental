@@ -84,12 +84,15 @@ export const applyUpdate = async (deps: UpdateDeps, options: UpdateOptions): Pro
     if (!(error instanceof UpdateError)) throw error;
     return applyLocked(deps, options, report, false, error);
   }
+  let own: boolean;
   try {
-    const own = await applyLocked(deps, options, report, waited);
-    return (await followAll(deps, options, report)) && own;
+    own = await applyLocked(deps, options, report, waited);
   } finally {
     rmSync(lock, { force: true });
   }
+  // after update.lock is released: follow checks take minutes, and a run waiting for update.lock (the path unit a pull
+  // set off) would time out behind them
+  return (await followAll(deps, options, report)) && own;
 };
 
 const applyLocked = async (deps: UpdateDeps, options: UpdateOptions, { emit, alert }: Report, waited: boolean, lockError?: UpdateError): Promise<boolean> => {

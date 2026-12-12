@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { defaultConfig, loadConfig } from "../src/config.ts";
 import type { UpdateFollow } from "../src/config-types.ts";
@@ -79,8 +79,50 @@ test("a new upstream commit whose checks pass is fast-forwarded, logged once, an
   expect(lines).toContain(`FOLLOWED ${clone} ${before.slice(0, 7)}..${next.slice(0, 7)} checks=1`);
   expect(alerts).toEqual([]);
   expect(checkRuns()).toBe(1);
-  expect(existsSync(join(state.dir, `follow-${clone.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "")}-check`))).toBe(false);
+  expect(readdirSync(state.dir).filter((name) => name.endsWith("-check") || name.endsWith(".lock"))).toEqual([]);
   expect((await git("-C", clone, "worktree", "list")).split("\n")).toHaveLength(1);
+});
+
+test("checks run after update.lock is released, so a run waiting for it is not held up by them", async () => {
+  // Given
+  const next = await publish("two");
+  // When
+  const ok = await applyUpdate(depsWith({ check: [["sh", "-c", `test ! -e ../update.lock && test -e ${clone}/.git/dori-follow.lock`]] }), pull);
+  // Then
+  expect(ok).toBe(true);
+  expect(await git("-C", clone, "rev-parse", "HEAD")).toBe(next);
+});
+
+test("a run that finds another one following leaves the clone to it, and a dry run only prints its plan", async () => {
+  // Given
+  const before = await git("-C", clone, "rev-parse", "HEAD");
+  await publish("two");
+  writeFileSync(join(clone, ".git", "dori-follow.lock"), JSON.stringify({ pid: process.pid, at: "x" }));
+  // When
+  const busy = await applyUpdate(depsWith({}), pull);
+  const dry = await applyUpdate(depsWith({}), { pull: true, dryRun: true });
+  // Then
+  expect([busy, dry]).toEqual([true, true]);
+  expect(lines.some((line) => line.startsWith(`FOLLOW_BUSY ${clone} `))).toBe(true);
+  expect(lines).toContain(`DRY_RUN follow ${clone}: fetch, 1 check(s), merge --ff-only (not executed)`);
+  expect(await git("-C", clone, "rev-parse", "HEAD")).toBe(before);
+  expect(checkRuns()).toBe(0);
+});
+
+test("a clone that cannot fast-forward or has tracked changes alerts FOLLOW_FAIL once, runs no check, and stays", async () => {
+  // Given
+  await publish("two");
+  writeFileSync(join(clone, "one"), "edited");
+  // When
+  const dirty = [await applyUpdate(depsWith({}), pull), await applyUpdate(depsWith({}), pull)];
+  await git("-C", clone, "commit", "-qam", "local");
+  const diverged = await applyUpdate(depsWith({}), pull);
+  // Then
+  expect([...dirty, diverged]).toEqual([false, false, false]);
+  expect(alerts).toHaveLength(2);
+  expect(alerts[0]).toContain(`FOLLOW_FAIL ${clone} tracked files changed in the clone, nothing checked: M one`);
+  expect(alerts[1]).toContain("is not a fast-forward of");
+  expect(checkRuns()).toBe(0);
 });
 
 test("a commit whose check fails leaves the clone where it was, alerts the lead once, and is not checked again", async () => {
@@ -125,18 +167,32 @@ test("after a held commit, the next upstream commit that passes is followed", as
   expect(alerts).toHaveLength(1);
 });
 
-test("a check does not see this Dori's DORI_ and HC_ variables", async () => {
+test("a check gets PATH and HOME but none of this Dori's variables, the hc core's or any other token", async () => {
   // Given
-  process.env["DORI_FOLLOW_TEST_TOKEN"] = "secret";
+  const secrets = ["DORI_FOLLOW_TEST_TOKEN", "HC_FOLLOW_TEST_SESSION", "GH_FOLLOW_TEST_TOKEN"];
+  for (const name of secrets) process.env[name] = "secret";
   await publish("two");
   try {
     // When
-    const ok = await applyUpdate(depsWith({ check: [["sh", "-c", "test -z \"$DORI_FOLLOW_TEST_TOKEN\""]] }), pull);
+    const script = `${secrets.map((name) => `test -z "$${name}"`).join(" && ")} && test -n "$PATH" && test -n "$HOME"`;
+    const ok = await applyUpdate(depsWith({ check: [["sh", "-c", script]] }), pull);
     // Then
     expect(ok).toBe(true);
   } finally {
-    delete process.env["DORI_FOLLOW_TEST_TOKEN"];
+    for (const name of secrets) delete process.env[name];
   }
+});
+
+test("checks run in order in one worktree and the first failure stops the rest", async () => {
+  // Given
+  await publish("two");
+  const checks = [["sh", "-c", "touch built"], ["sh", "-c", "test -f built && exit 3"], ["sh", "-c", "echo ran >> ../checks.log"]];
+  // When
+  const ok = await applyUpdate(depsWith({ check: checks }), pull);
+  // Then
+  expect(ok).toBe(false);
+  expect(alerts[0]).toContain("failed 'sh -c test -f built && exit 3' (exit 3)");
+  expect(checkRuns()).toBe(0);
 });
 
 test("a clone off its branch is not fetched or moved, and a run without --pull follows nothing", async () => {
@@ -146,11 +202,14 @@ test("a clone off its branch is not fetched or moved, and a run without --pull f
   await git("-C", clone, "checkout", "-q", "--detach");
   // When
   const detached = await applyUpdate(depsWith({}), pull);
+  await git("-C", clone, "checkout", "-q", "-b", "wip");
+  const named = await applyUpdate(depsWith({}), pull);
   await git("-C", clone, "checkout", "-q", "main");
   const noPull = await applyUpdate(depsWith({}), { pull: false, dryRun: false });
   // Then
-  expect([detached, noPull]).toEqual([true, true]);
+  expect([detached, named, noPull]).toEqual([true, true, true]);
   expect(lines).toContain(`FOLLOW_SKIPPED ${clone} off-branch detached: only main is followed`);
+  expect(lines).toContain(`FOLLOW_SKIPPED ${clone} off-branch wip: only main is followed`);
   expect(await git("-C", clone, "rev-parse", "HEAD")).toBe(before);
   expect(checkRuns()).toBe(0);
 });
