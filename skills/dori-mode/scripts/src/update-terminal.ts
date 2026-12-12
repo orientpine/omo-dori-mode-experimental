@@ -1,3 +1,5 @@
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import type { UpdateService } from "./config-types.ts";
 import { shellQuote } from "./herdr.ts";
 import { execOf, type Clock, type Runner } from "./run.ts";
@@ -6,14 +8,20 @@ import { start } from "./runtime/hc/sessions.ts";
 
 export type TerminalRestartDeps = { readonly run: Runner; readonly clock: Clock; readonly timeoutSec: number; readonly repo: string };
 
-type Front = { readonly pid: number; readonly argv: readonly string[] } | undefined;
+type Front = { readonly pid: number; readonly argv: readonly string[]; readonly cwd: string } | undefined;
 
 const front = (terminal: Record<string, unknown>): Front => {
   const fg = terminal["foreground"];
   if (fg === null || typeof fg !== "object") return undefined;
-  const { pid, argv } = fg as Record<string, unknown>;
+  const { pid, argv, cwd } = fg as Record<string, unknown>;
   if (typeof pid !== "number" || !Array.isArray(argv) || !argv.every((a) => typeof a === "string")) return undefined;
-  return { pid, argv };
+  return { pid, argv, cwd: typeof cwd === "string" ? cwd : "/" };
+};
+const real = (path: string): string => { try { return realpathSync(path); } catch { return path; } };
+// a path argument (absolute, or relative to the program's cwd, through symlinks) inside the clone
+const runsFrom = (f: NonNullable<Front>, repo: string): boolean => {
+  const roots = [repo, real(repo)].map((r) => `${r.replace(/\/$/, "")}/`);
+  return f.argv.slice(1).some((arg) => (arg.includes("/") || /\.[cm]?[jt]s$/.test(arg)) && [resolve(f.cwd, arg), real(resolve(f.cwd, arg))].some((p) => roots.some((r) => p.startsWith(r))));
 };
 const SHELLS = new Set(["bash", "sh", "zsh", "fish", "dash"]);
 const isShell = (f: Front): boolean => f === undefined || SHELLS.has((f.argv[0] ?? "").split("/").pop()?.replace(/^-/, "") ?? "");
@@ -22,7 +30,8 @@ const isShell = (f: Front): boolean => f === undefined || SHELLS.has((f.argv[0] 
  * Restarts the long-running program of one hc terminal (update.services `terminal`, a `label=value` selector such as
  * `dori.role=duty-loop`): only a program that runs code from the followed clone itself (an argv path under `repo`), so
  * a lead's or a lane's agent, a shell or herdr is never touched. It is interrupted, its shell is waited for, the same
- * argv is typed into that shell again, and it is ready once that argv runs under a new pid.
+ * argv is typed into that shell again, and it is ready once that argv runs under a new pid. Only the argv is typed again:
+ * an environment prefix or a redirect on the line that first started it is not kept.
  * Returns why it failed, or undefined.
  */
 export const restartTerminal = async (deps: TerminalRestartDeps, service: UpdateService): Promise<string | undefined> => {
@@ -36,7 +45,7 @@ export const restartTerminal = async (deps: TerminalRestartDeps, service: Update
   const id = String(live[0]?.["address"]);
   const before = front(await hcCall(exec, ["get", id]));
   if (before === undefined || isShell(before)) return `terminal ${id} (${selector}): nothing runs in front of its shell`;
-  if (!before.argv.some((arg) => arg.startsWith(`${deps.repo}/`))) return `terminal ${id} (${selector}) runs ${before.argv[0]}, not code from ${deps.repo}; left alone`;
+  if (!runsFrom(before, deps.repo)) return `terminal ${id} (${selector}) runs ${before.argv[0]}, not code from ${deps.repo}; left alone`;
   await hcCall(exec, ["interrupt", id]);
   const wait = async (done: (f: Front) => boolean, what: string): Promise<string | undefined> => {
     for (;;) {

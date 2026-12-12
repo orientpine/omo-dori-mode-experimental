@@ -140,6 +140,8 @@ export const loadConfig = async (path = configPath(), home = homedir(), warn: (l
   const leadPane = envLead ?? merged.leadPane;
   // https://github.com/sisyphuslabs/dori-superagent/pull/284: dori.sh and doriterm read the lead as written.
   if (leadRuntime === "hc" && leadPane && (typeof leadPane !== "string" || !leadPane.startsWith("hc:"))) throw new ConfigError(`${path}: with leadRuntime "hc" write the lead as hc:<terminal>, not ${JSON.stringify(leadPane)}: the attach helpers read it as written`);
+  // a follow entry with no check would fast-forward blind: it is left out with one line, never followed
+  const unchecked = (i: number, repo: string): [] => { warn(`CONFIG_FOLLOW_UNCHECKED update.follow[${i}] (${repo}) has no check, so it is not followed: set update.follow[${i}].check (${path})`); return []; };
   const service = (s: Partial<UpdateService>, paths: readonly string[]): UpdateService => ({ unit: s.unit ?? "", terminal: s.terminal ?? "", paths: s.paths ?? paths, log: expandHome(s.log ?? "", home), ready: s.ready ?? "" });
   const followBad = servicesProblem(raw.update?.services, "update.services") ?? followProblem(raw.update?.follow);
   if (followBad) throw new ConfigError(`${path}: ${followBad}`);
@@ -150,7 +152,7 @@ export const loadConfig = async (path = configPath(), home = homedir(), warn: (l
     stateDir,
     heavyHoldDir,
     watchLog: expandHome(raw.watchLog ?? join(stateDir, "lanes.log"), home),
-    update: { ...merged.update, repo, alertPane: raw.update?.alertPane ?? leadPane, services: merged.update.services.map((s) => service(s, ["skills/dori-mode/scripts/src/"])), follow: merged.update.follow.map((f) => ({ repo: expandHome(f.repo, home), branch: f.branch ?? "main", check: f.check ?? [], checkTimeoutSec: f.checkTimeoutSec ?? 900, services: (f.services ?? []).map((s) => service(s, ["src/"])) })) },
+    update: { ...merged.update, repo, alertPane: raw.update?.alertPane ?? leadPane, services: merged.update.services.map((s) => service(s, ["skills/dori-mode/scripts/src/"])), follow: merged.update.follow.flatMap((f, i) => f.check?.length ? [{ repo: expandHome(f.repo, home), branch: f.branch ?? "main", check: f.check, checkTimeoutSec: f.checkTimeoutSec ?? 900, services: (f.services ?? []).map((s) => service(s, ["src/"])) }] : unchecked(i, f.repo)) },
     defaultCwd: expandHome(merged.defaultCwd, home),
     handover: { ...merged.handover, inbox: expandHome(merged.handover.inbox, home) },
     sessionsDir: expandHome(merged.sessionsDir, home),

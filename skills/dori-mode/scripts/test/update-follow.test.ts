@@ -202,6 +202,6 @@ test("update.follow entries get their defaults and a home-relative repo, and a b
   const config = await loadConfig(file, "/home/ana");
   // Then
   expect(config.update.follow).toEqual([{ repo: "/home/ana/upstream", branch: "main", check: [["bun", "run", "ci"]], checkTimeoutSec: 900, services: [{ unit: "", terminal: "dori.role=duty-loop", paths: ["src/"], log: "", ready: "" }] }]);
-  expect(followProblem([{ repo: "~/x", check: ["bun run ci"] }])).toBe("update.follow[0].check must be a non-empty list of argv lists, e.g. [[\"bun\", \"run\", \"ci\"]]");
+  expect(followProblem([{ repo: "~/x", check: ["bun run ci"] }])).toBe("update.follow[0].check must be a list of argv lists, e.g. [[\"bun\", \"run\", \"ci\"]]");
   expect(followProblem([{}])).toBe("update.follow[0].repo must be a clone path");
 });
