@@ -10,7 +10,6 @@ import { withState } from "./fakes.ts";
 
 // A real upstream (bare), a real followed clone and real checks: the fast-forward and the hold are git's own answers.
 let state: ReturnType<typeof withState>;
-let origin: string;
 let clone: string;
 let own: string;
 let work: string;
@@ -42,16 +41,11 @@ const depsWith = (follow: Partial<UpdateFollow>): UpdateDeps => ({
   send: async (pane, text) => { alerts.push(`${pane} ${text}`); return true; },
   print: (line) => lines.push(line),
 });
-// update.repo, this Dori's own clone, is another clone of the same upstream with no services: its pull goes first and
-// restarts nothing, as on a host whose own clone and followed clone are separate checkouts.
-const settle = async (): Promise<void> => {
-  writeFileSync(join(state.dir, "update.json"), JSON.stringify({ applied: await git("-C", own, "rev-parse", "HEAD"), keys: [] }));
-};
 const checkRuns = (): number => existsSync(join(state.dir, "checks.log")) ? readFileSync(join(state.dir, "checks.log"), "utf8").split("\n").filter(Boolean).length : 0;
 
 beforeEach(async () => {
   state = withState();
-  origin = join(state.dir, "origin.git");
+  const origin = join(state.dir, "origin.git");
   clone = join(state.dir, "clone");
   own = join(state.dir, "own");
   work = join(state.dir, "work");
@@ -62,8 +56,9 @@ beforeEach(async () => {
   await git("-C", work, "checkout", "-q", "-b", "main");
   await publish("one");
   await git("clone", "-q", origin, clone);
+  // update.repo, this Dori's own clone of the same upstream with no services: its pull goes first and restarts nothing
   await git("clone", "-q", origin, own);
-  await settle();
+  writeFileSync(join(state.dir, "update.json"), JSON.stringify({ applied: await git("-C", own, "rev-parse", "HEAD"), keys: [] }));
 });
 afterEach(() => state.done());
 
@@ -132,8 +127,8 @@ test("a commit whose check fails leaves the clone where it was, alerts the lead 
   // When
   const first = await applyUpdate(depsWith({}), pull);
   const second = await applyUpdate(depsWith({}), pull);
-  // Then
-  expect([first, second]).toEqual([false, false]);
+  // Then: only the run that found the failure fails
+  expect([first, second]).toEqual([false, true]);
   expect(await git("-C", clone, "rev-parse", "HEAD")).toBe(before);
   expect(alerts).toHaveLength(1);
   expect(alerts[0]).toStartWith(`lead [ALERT] dori update: FOLLOW_HELD ${clone} ${bad.slice(0, 7)} failed 'sh -c`);
@@ -152,6 +147,33 @@ test("a held alert names the first failing test and holds no backtick or $( that
   expect(alerts).toHaveLength(1);
   expect(alerts[0]).toContain("(exit 1: (fail) the '$ (x)' test)");
   expect(alerts[0]).not.toMatch(/`|\$\(/);
+});
+
+test("a clone switched or moved while its checks run is not fast-forwarded", async () => {
+  // Given
+  const before = await git("-C", clone, "rev-parse", "HEAD");
+  await publish("two");
+  // When
+  const switched = await applyUpdate(depsWith({ check: [["git", "-C", clone, "checkout", "-q", "-b", "wip"]] }), pull);
+  await git("-C", clone, "checkout", "-q", "main");
+  const moved = await applyUpdate(depsWith({ check: [["git", "-C", clone, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "mid"]] }), pull);
+  // Then
+  expect([switched, moved]).toEqual([true, false]);
+  expect(lines).toContain(`FOLLOW_SKIPPED ${clone} off-branch wip: only main is followed`);
+  expect(alerts.at(-1)).toContain(`HEAD moved from ${before.slice(0, 7)} to`);
+  expect(await git("-C", clone, "rev-parse", "main~1")).toBe(before);
+});
+
+test("an alert that did not reach the lead is sent again by the next run", async () => {
+  // Given
+  await publish("two");
+  writeFileSync(join(clone, "one"), "edited");
+  let reached = false;
+  const flaky = { ...depsWith({}), send: async (pane: string, text: string) => { alerts.push(`${pane} ${text}`); const was = reached; reached = true; return was; } };
+  // When
+  for (let run = 0; run < 3; run++) await applyUpdate(flaky, pull);
+  // Then: the first try failed, the second reached the lead, the third had nothing new
+  expect(alerts).toHaveLength(2);
 });
 
 test("after a held commit, the next upstream commit that passes is followed", async () => {

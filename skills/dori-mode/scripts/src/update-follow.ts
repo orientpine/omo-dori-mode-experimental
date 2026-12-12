@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import type { UpdateFollow } from "./config-types.ts";
 import { takeLock } from "./file-lock.ts";
 import { pidAlive } from "./heavy-slot.ts";
-import type { UpdateDeps, UpdateOptions } from "./update.ts";
+import type { Report, UpdateDeps, UpdateOptions } from "./update.ts";
 
 class FollowError extends Error {}
 
@@ -24,10 +24,10 @@ export const followProblem = (value: unknown): string | undefined => {
   return undefined;
 };
 
-type Report = { readonly emit: (line: string) => void; readonly alert: (line: string) => Promise<void> };
-
-// A check runs another project's own code (its suite, bun install's lifecycle scripts): it gets only what a build needs,
-// never the rest of the update unit's environment (dori.env tokens, hc core, GH_TOKEN, API keys, SSH_AUTH_SOCK).
+// A check runs another project's own code (its suite, bun install's lifecycle scripts): it gets only the variables a build
+// needs, never the rest of the update unit's environment (dori.env tokens, HC_SESSION, GH_TOKEN, API keys, SSH_AUTH_SOCK).
+// Only variables are filtered: the check still runs as this user, so files under HOME and the sockets under
+// XDG_RUNTIME_DIR stay reachable. Follow only an upstream trusted as much as this Dori's own code.
 const CHECK_VARS = new Set(["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDIR", "LANG", "TZ", "BUN_INSTALL", "CI"]);
 const checkEnv = (): Record<string, undefined> =>
   Object.fromEntries(Object.keys(process.env).filter((name) => !CHECK_VARS.has(name) && !name.startsWith("LC_") && !name.startsWith("XDG_")).map((name) => [name, undefined]));
@@ -65,7 +65,7 @@ const followOne = async (deps: UpdateDeps, follow: UpdateFollow, base: string, r
   await git(["fetch", "--quiet"]);
   const head = await git(["rev-parse", "HEAD"]);
   const next = await git(["rev-parse", "@{upstream}"]);
-  if (head === next) { deps.print(`FOLLOW_UP_TO_DATE ${repo} ${head.slice(0, 7)}`); return true; }
+  if (head === next) { deps.print(`FOLLOW_UP_TO_DATE ${repo} ${head.slice(0, 7)}`); rmSync(`${base}.alerted`, { force: true }); return true; }
   const ahead = await run(["git", "-C", repo, "merge-base", "--is-ancestor", head, next]);
   if (ahead.code !== 0) throw new FollowError(`${next.slice(0, 7)} is not a fast-forward of ${head.slice(0, 7)}`);
   // a tracked change would make the fast-forward fail after minutes of checks; untracked files do not stop it
@@ -73,8 +73,9 @@ const followOne = async (deps: UpdateDeps, follow: UpdateFollow, base: string, r
   if (dirty) throw new FollowError(`tracked files changed in the clone, nothing checked: ${dirty.split("\n").slice(0, 3).join(", ")}`);
   const held = `${base}.held`;
   if (existsSync(held) && readFileSync(held, "utf8").trim() === next) {
+    // reported by the run that found it: a held commit is not a new failure of every later run (and of the timer unit)
     deps.print(`FOLLOW_HELD ${repo} ${next.slice(0, 7)} already failed its checks; ${head.slice(0, 7)} stays`);
-    return false;
+    return true;
   }
   if (follow.check.length > 0) {
     const dir = `${base}-check`;
@@ -98,7 +99,8 @@ const followOne = async (deps: UpdateDeps, follow: UpdateFollow, base: string, r
         const result = await deps.git(timed, { cwd: dir, timeoutMs: (follow.checkTimeoutSec + 30) * 1000, env: checkEnv() });
         if (result.code === 0) continue;
         writeFileSync(held, `${next}\n`);
-        const why = result.code === 124 ? `timed out after ${follow.checkTimeoutSec}s` : failLine(`${result.out}\n${result.err}`);
+        // timeout exits 124, or 137 when the check ignored SIGTERM and --kill-after killed it
+        const why = result.code === 124 || result.code === 137 ? `timed out after ${follow.checkTimeoutSec}s` : failLine(`${result.out}\n${result.err}`);
         const line = `FOLLOW_HELD ${repo} ${next.slice(0, 7)} failed '${safe(argv.join(" "))}' (exit ${result.code}${why ? `: ${why}` : ""}); ${head.slice(0, 7)} stays`;
         report.emit(line);
         await report.alert(line);
@@ -115,6 +117,7 @@ const followOne = async (deps: UpdateDeps, follow: UpdateFollow, base: string, r
   if (now !== head) throw new FollowError(`HEAD moved from ${head.slice(0, 7)} to ${now.slice(0, 7)} while the checks ran; nothing merged`);
   await git(["merge", "--ff-only", "--quiet", next]);
   rmSync(held, { force: true });
+  rmSync(`${base}.alerted`, { force: true });
   report.emit(`FOLLOWED ${repo} ${head.slice(0, 7)}..${next.slice(0, 7)} checks=${follow.check.length}`);
   return true;
 };
@@ -133,11 +136,13 @@ export const followAll = async (deps: UpdateDeps, options: UpdateOptions, report
     const slug = follow.repo.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
     const base = resolve(deps.config.stateDir, `follow-${slug}-${Bun.hash(follow.repo).toString(16).slice(0, 8)}`);
     const alerted = `${base}.alerted`;
-    // the same failure every 10 minutes reaches the lead once; a different line, or a success in between, alerts again
+    // the same failure every 10 minutes reaches the lead once; a different line, or a success in between, alerts again,
+    // and an alert that did not reach the lead is sent again by the next run
     const once: Report = { emit: report.emit, alert: async (line) => {
-      if (existsSync(alerted) && readFileSync(alerted, "utf8") === line) return;
-      writeFileSync(alerted, line);
-      await report.alert(line);
+      if (existsSync(alerted) && readFileSync(alerted, "utf8") === line) return true;
+      const sent = await report.alert(line);
+      if (sent) writeFileSync(alerted, line);
+      return sent;
     } };
     let lock = "";
     try {
@@ -149,8 +154,7 @@ export const followAll = async (deps: UpdateDeps, options: UpdateOptions, report
       const busy = takeLock(file, pidAlive, new Date(deps.clock.now()).toISOString(), "dori update follow");
       if (busy) { deps.print(`FOLLOW_BUSY ${follow.repo} ${busy}`); continue; }
       lock = file;
-      if (await followOne(deps, follow, base, once)) rmSync(alerted, { force: true });
-      else ok = false;
+      if (!(await followOne(deps, follow, base, once))) ok = false;
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       const line = `FOLLOW_FAIL ${follow.repo} ${safe(error.message)}`;

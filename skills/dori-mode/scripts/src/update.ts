@@ -49,20 +49,24 @@ const waitForLock = async (deps: UpdateDeps, file: string): Promise<boolean> => 
   }
 };
 
-type Report = { readonly emit: (line: string) => void; readonly alert: (line: string) => Promise<void> };
+// alert: true when the line reached update.alertPane
+export type Report = { readonly emit: (line: string) => void; readonly alert: (line: string) => Promise<boolean> };
 const reporter = (deps: UpdateDeps, options: UpdateOptions): Report => {
   const { config } = deps;
   const emit = (line: string): void => {
     deps.print(options.dryRun ? `DRY_RUN ${line}` : line);
     if (!options.dryRun) watchLog(config.watchLog, deps.clock, { source: "update", line });
   };
-  const alert = async (line: string): Promise<void> => {
-    if (options.dryRun || !config.update.alertPane) return;
+  const alert = async (line: string): Promise<boolean> => {
+    if (options.dryRun || !config.update.alertPane) return false;
     try {
-      if (!(await deps.send(config.update.alertPane, `[ALERT] dori update: ${line}`))) emit(`UPDATE_FAIL alert did not reach ${config.update.alertPane}`);
+      const sent = await deps.send(config.update.alertPane, `[ALERT] dori update: ${line}`);
+      if (!sent) emit(`UPDATE_FAIL alert did not reach ${config.update.alertPane}`);
+      return sent;
     } catch (sendError) {
       if (!(sendError instanceof Error)) throw sendError;
       emit(`UPDATE_FAIL alert: ${sendError.message}`);
+      return false;
     }
   };
   return { emit, alert };
