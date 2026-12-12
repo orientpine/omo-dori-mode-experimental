@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import signal
 import subprocess
 import sys
 import tarfile
@@ -61,16 +62,31 @@ class ServerTests(unittest.TestCase):
         for args in (["message", "send", "100", "hi"], ["chat", "list", "--all"], ["message", "list", "100", "-n", "5"],
                      ["member", "list", "100"], ["message", "mark-read", "100", "7"], ["whoami"]):
             self.assertEqual(self.call(*args), 0)
-            wait, deadline = ("14", "1015") if args[:2] == ["message", "send"] else ("94", "1095")
+            wait, deadline = ("14", "1015") if args[:2] == ["message", "send"] else ("94", "1095")  # start 1000.5
             self.assertEqual(self.calls[-1][0], ["flock", "-w", wait, "-E", "200", "/x/kakao.lock", "sh", "-c",
                                                  server.DEADLINED, deadline, "/x/agent-messenger", "kakaotalk", *args])
             self.assertEqual(self.calls[-1][1]["HOME"], self.home)
 
     def test_every_budget_with_its_lock_wait_ends_before_the_vault_gives_up_on_the_call(self):
         vault = load("kakao_vault_limits", "kakao-vault.py")
-        self.assertLess(server.TOTALS[("message", "send")], vault.KAKAO_TIMEOUT)
-        self.assertLess(server.TOTALS[("message", "upload")], vault.UPLOAD_TIMEOUT)
-        self.assertLess(server.DEFAULT_TOTAL, vault.READ_TIMEOUT)
+        self.assertLess(server.TOTALS[("message", "send")] + 1, vault.KAKAO_TIMEOUT)
+        self.assertLess(server.TOTALS[("message", "upload")] + 1, vault.UPLOAD_TIMEOUT)
+        self.assertLess(server.DEFAULT_TOTAL + 1, vault.READ_TIMEOUT)
+
+    def test_a_budget_spent_before_the_lock_runs_nothing(self):
+        clock = iter([1000.0, 1016.0])
+        with contextlib.redirect_stderr(io.StringIO()):
+            code = server.main(["message", "send", "100", "hi"], io.BytesIO(), cli="/x/agent-messenger",
+                               lock="/x/kakao.lock", home=self.home, runner=self.runner, clock=lambda: next(clock))
+        self.assertEqual(code, 124)
+        self.assertFalse(self.calls)
+
+    def test_the_wrapper_runs_nothing_once_its_deadline_passed(self):
+        ran = os.path.join(self.home, "ran")
+        up = int(float(Path("/proc/uptime").read_text().split()[0]))
+        code = subprocess.run(["sh", "-c", server.DEADLINED, str(up), "touch", ran]).returncode
+        self.assertEqual(code, 200)
+        self.assertFalse(os.path.exists(ran))
 
     def test_a_busy_lock_or_a_timeout_is_named(self):
         for rc, word in ((200, "KAKAO_LOCK_BUSY"), (124, "KAKAO_TIMEOUT"), (137, "KAKAO_TIMEOUT")):
@@ -87,7 +103,7 @@ class ServerTests(unittest.TestCase):
         Path(cli).write_text("#!/bin/sh\n(trap '' TERM; sleep 30) &\nwait\n")
         os.chmod(cli, 0o755)
         old = server.DEFAULT_TOTAL
-        server.DEFAULT_TOTAL = 8
+        server.DEFAULT_TOTAL = 10
         try:
             with contextlib.redirect_stderr(io.StringIO()):
                 code = server.main(["message", "list", "100"], io.BytesIO(), cli=cli, lock=lock, home=self.home)
@@ -102,7 +118,8 @@ class ServerTests(unittest.TestCase):
         cli = os.path.join(self.home, "agent-messenger")
         Path(cli).write_text(f"#!/bin/sh\ntouch {ran}\n")
         os.chmod(cli, 0o755)
-        holder = subprocess.Popen(["flock", lock, "sh", "-c", "echo held; exec sleep 30"], stdout=subprocess.PIPE, text=True)
+        holder = subprocess.Popen(["flock", lock, "sh", "-c", "echo held; exec sleep 30"], stdout=subprocess.PIPE, text=True,
+                                  start_new_session=True)
         old = server.DEFAULT_TOTAL
         try:
             self.assertEqual(holder.stdout.readline().strip(), "held")
@@ -111,7 +128,7 @@ class ServerTests(unittest.TestCase):
                 code = server.main(["message", "list", "100"], io.BytesIO(), cli=cli, lock=lock, home=self.home)
         finally:
             server.DEFAULT_TOTAL = old
-            holder.kill()
+            os.killpg(holder.pid, signal.SIGKILL)
             holder.wait()
             holder.stdout.close()
         self.assertEqual(code, 200)
