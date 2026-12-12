@@ -94,7 +94,8 @@ export const USAGE_MIDDLE = `  review <owner/repo#N> [--dir CHECKOUT] [--model M
                                        on stdout
   heavy-worker [--caller ACCOUNT]      a helper's forced command for the queue host's key (SSH_ORIGINAL_COMMAND "run
                                        <label> <name> [arg ...]", "exec ..." when heavyQueue.exec is
-                                       true, or "sweep"); job files live in heavyQueue.jobDir and
+                                       true, "sweep", or "status": one read-only WORKER_STATUS line, load,
+                                       cpus, memory and home disk); job files live in heavyQueue.jobDir and
                                        are deleted after each run
   can-launch                           exit 0 if the host has room for a new lane, else print why and exit 4
   state-git [init|commit|log [N]|restore <time|sha> [--file PATH ...]|loop|check|push-check] [--dir DIR ...]

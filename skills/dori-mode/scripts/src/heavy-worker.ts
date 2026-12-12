@@ -1,10 +1,12 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, statfsSync } from "node:fs";
+import { availableParallelism, homedir, loadavg } from "node:os";
 import { basename, join } from "node:path";
 
 import { newJobDir, onStop, packTo, RESULT_ENTRIES, requestProblem, runJob, stopWithCaller, sweepJobDirs, unpackFrom } from "./heavy-job.ts";
 import type { HeavyCtx } from "./heavy-queue.ts";
 import { admitOnce, pidAlive, releaseSlot } from "./heavy-slot.ts";
 import { heavyExec } from "./heavy-spread.ts";
+import { readMeminfo } from "./heavy-mem.ts";
 import { stopRuns } from "./heavy-stop.ts";
 import { defaultTools } from "./heavy-tools.ts";
 
@@ -13,8 +15,14 @@ import { defaultTools } from "./heavy-tools.ts";
 // (an rl job only when this host's heavyQueue.rl allows rl jobs) when this host's heavy slots admit it now, "sweep" deletes job folders left by killed runs. Verdict
 // lines on stderr (WORKER_ADMIT / WORKER_BUSY / WORKER_REFUSED) come before anything is read from stdin; after
 // WORKER_ADMIT stdin is the inputs as tar, stdout the result as tar, and the job's folder is gone when it exits.
+// "status" only reads: one WORKER_STATUS line on stdout (load, cpus, memory, the home disk), so the queue host can measure
+// a helper through this key.
 export const heavyWorker = async (ctx: HeavyCtx, command: string, caller?: string): Promise<number> => {
   const [verb, ...rest] = command.trim().split(/\s+/);
+  if (verb === "status") {
+    console.log(statusLine());
+    return 0;
+  }
   // the heavy log lives here; a refusal on a host that never ran a heavy job still logs and says WORKER_REFUSED
   mkdirSync(ctx.deps.dir, { recursive: true });
   const refuse = (label: string, why: string): number => {
@@ -69,4 +77,12 @@ export const heavyWorker = async (ctx: HeavyCtx, command: string, caller?: strin
     releaseSlot(t.slot);
     forget();
   }
+};
+
+const statusLine = (): string => {
+  const m = readMeminfo();
+  const d = statfsSync(homedir());
+  const kb = (blocks: number) => Math.floor((blocks * d.bsize) / 1024);
+  const load = loadavg().map((l) => l.toFixed(2)).join(",");
+  return `WORKER_STATUS load=${load} cpus=${availableParallelism()} mem_total_kb=${m?.totalKb ?? "-"} mem_avail_kb=${m?.availKb ?? "-"} disk_total_kb=${kb(d.blocks)} disk_free_kb=${kb(d.bavail)}`;
 };

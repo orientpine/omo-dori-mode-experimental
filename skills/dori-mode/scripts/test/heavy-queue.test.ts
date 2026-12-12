@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -162,6 +162,21 @@ test("the worker refuses an rl job where heavyQueue.rl is false, an unknown job 
   for (const request of ["run t train", "run --rl t upper", "run t upper --rl"]) expect(await heavyWorker(noRl, request)).toBe(3);
   for (const request of ["run t nojob", "run t upper $(id)", "exec sh"]) expect(await heavyWorker(ctx, request)).toBe(3);
   expect(existsSync(join(state.dir, "heavy", "slot.1"))).toBe(false);
+});
+
+test("the worker's status only reads: one line of load, cpus, memory and disk, and no slot or log", async () => {
+  const ctx = ctxWith({});
+  const out: string[] = [];
+  const spy = spyOn(console, "log").mockImplementation((l: string) => void out.push(l));
+  try {
+    expect(await heavyWorker(ctx, "status")).toBe(0);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(out).toHaveLength(1);
+  expect(out[0]).toMatch(/^WORKER_STATUS load=[\d.]+,[\d.]+,[\d.]+ cpus=\d+ mem_total_kb=\d+ mem_avail_kb=\d+ disk_total_kb=\d+ disk_free_kb=\d+$/);
+  expect(existsSync(join(state.dir, "heavy", "slot.1"))).toBe(false);
+  expect(logs).toEqual([]);
 });
 
 test("a host cut off from the queue host runs the job itself, but holds an rl job when it runs none", async () => {
