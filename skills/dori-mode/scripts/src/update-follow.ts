@@ -72,9 +72,12 @@ const followOne = async (deps: UpdateDeps, follow: UpdateFollow, base: string, r
   const dirty = await git(["status", "--porcelain", "--untracked-files=no"]);
   if (dirty) throw new FollowError(`tracked files changed in the clone, nothing checked: ${dirty.split("\n").slice(0, 3).join(", ")}`);
   const held = `${base}.held`;
-  if (existsSync(held) && readFileSync(held, "utf8").trim() === next) {
-    // reported by the run that found it: a held commit is not a new failure of every later run (and of the timer unit)
+  const [heldSha, heldLine] = existsSync(held) ? readFileSync(held, "utf8").split("\n") : [];
+  if (heldSha === next) {
+    // reported by the run that found it: a held commit is not a new failure of every later run (and of the timer unit);
+    // its alert goes out again only if it never reached the lead (once.alert skips a delivered line)
     deps.print(`FOLLOW_HELD ${repo} ${next.slice(0, 7)} already failed its checks; ${head.slice(0, 7)} stays`);
+    if (heldLine) await report.alert(heldLine);
     return true;
   }
   if (follow.check.length > 0) {
@@ -98,10 +101,10 @@ const followOne = async (deps: UpdateDeps, follow: UpdateFollow, base: string, r
         const timed = ["timeout", "--kill-after=10", String(follow.checkTimeoutSec), ...argv];
         const result = await deps.git(timed, { cwd: dir, timeoutMs: (follow.checkTimeoutSec + 30) * 1000, env: checkEnv() });
         if (result.code === 0) continue;
-        writeFileSync(held, `${next}\n`);
         // timeout exits 124, or 137 when the check ignored SIGTERM and --kill-after killed it
         const why = result.code === 124 || result.code === 137 ? `timed out after ${follow.checkTimeoutSec}s` : failLine(`${result.out}\n${result.err}`);
         const line = `FOLLOW_HELD ${repo} ${next.slice(0, 7)} failed '${safe(argv.join(" "))}' (exit ${result.code}${why ? `: ${why}` : ""}); ${head.slice(0, 7)} stays`;
+        writeFileSync(held, `${next}\n${line}`);
         report.emit(line);
         await report.alert(line);
         return false;

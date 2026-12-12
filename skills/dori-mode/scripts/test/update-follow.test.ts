@@ -164,16 +164,17 @@ test("a clone switched or moved while its checks run is not fast-forwarded", asy
   expect(await git("-C", clone, "rev-parse", "main~1")).toBe(before);
 });
 
-test("an alert that did not reach the lead is sent again by the next run", async () => {
+test("a held alert that did not reach the lead is sent again by the next run, without checking again", async () => {
   // Given
-  await publish("two");
-  writeFileSync(join(clone, "one"), "edited");
+  await publish("two", true);
   let reached = false;
   const flaky = { ...depsWith({}), send: async (pane: string, text: string) => { alerts.push(`${pane} ${text}`); const was = reached; reached = true; return was; } };
   // When
   for (let run = 0; run < 3; run++) await applyUpdate(flaky, pull);
   // Then: the first try failed, the second reached the lead, the third had nothing new
   expect(alerts).toHaveLength(2);
+  expect(alerts[1]).toBe(alerts[0]);
+  expect(checkRuns()).toBe(1);
 });
 
 test("after a held commit, the next upstream commit that passes is followed", async () => {
