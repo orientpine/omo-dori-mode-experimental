@@ -68,7 +68,7 @@ const failLine = (text: string): string => {
  * commit, and fast-forward the clone only when every check passed. A failing commit leaves the clone where it was,
  * alerts once and is not checked again until the upstream moves on.
  */
-const followOne = async (deps: UpdateDeps, follow: UpdateFollow, base: string, held: string, report: Report): Promise<boolean> => {
+const followOne = async (deps: UpdateDeps, follow: UpdateFollow, base: string, held: string, report: Report, alert: Report["alert"]): Promise<boolean> => {
   const { repo } = follow;
   const run = (argv: readonly string[], timeoutMs = 60_000) => deps.git(argv, { timeoutMs });
   const git = async (args: readonly string[]): Promise<string> => {
@@ -92,8 +92,7 @@ const followOne = async (deps: UpdateDeps, follow: UpdateFollow, base: string, h
     deps.print(`FOLLOW_UP_TO_DATE ${repo} ${head.slice(0, 7)}`);
     rmSync(`${base}.alerted`, { force: true });
     // a restart that failed after the last fast-forward is tried again until it takes
-    const pending = new Set(existsSync(`${base}.restart`) ? readFileSync(`${base}.restart`, "utf8").split("\n").filter(Boolean) : []);
-    return restart(deps, follow, base, follow.services.filter((s) => pending.has(s.unit || s.terminal)), head, report);
+    return restart(deps, follow, base, [], head, report, alert);
   }
   const ahead = await run(["git", "-C", repo, "merge-base", "--is-ancestor", head, next]);
   if (ahead.code !== 0) throw new FollowError(`${next.slice(0, 7)} is not a fast-forward of ${head.slice(0, 7)}`);
@@ -106,7 +105,7 @@ const followOne = async (deps: UpdateDeps, follow: UpdateFollow, base: string, h
     // its alert goes out again only if it never reached the lead (once.alert skips a delivered line)
     deps.print(`FOLLOW_HELD ${repo} ${next.slice(0, 7)} already failed its checks; ${head.slice(0, 7)} stays`);
     if (heldLine) await report.alert(heldLine);
-    return true;
+    return restart(deps, follow, base, [], head, report, alert);
   }
   if (follow.check.length > 0) {
     const dir = `${base}-check`;
@@ -136,7 +135,7 @@ const followOne = async (deps: UpdateDeps, follow: UpdateFollow, base: string, h
         const signalled = result.code === 124 || result.code === 137;
         const late = deps.clock.now() - started >= follow.checkTimeoutSec * 1000;
         const why = signalled && late ? `timed out after ${follow.checkTimeoutSec}s`
-          : signalled ? "killed by a signal before its time limit (out of memory?)" : failLine(`${result.out}\n${result.err}`);
+          : signalled ? "killed by a signal before its time limit" : failLine(`${result.out}\n${result.err}`);
         const line = `FOLLOW_HELD ${repo} ${next.slice(0, 7)} failed '${safe(argv.join(" "))}' (exit ${result.code}${why ? `: ${why}` : ""}); ${head.slice(0, 7)} stays`;
         writeFileSync(held, `${next}\n${line}`);
         report.emit(line);
@@ -160,12 +159,17 @@ const followOne = async (deps: UpdateDeps, follow: UpdateFollow, base: string, h
   // changed, as update.services does for the Dori's own clone
   const changed = (await git(["diff", "--name-only", head, next])).split("\n").filter(Boolean);
   const due = follow.services.filter((s) => s.paths.some((prefix) => changed.some((name) => name.startsWith(prefix))));
-  return restart(deps, follow, base, due, next, report);
+  return restart(deps, follow, base, due, next, report, alert);
 };
 
-// Restarts these services of a followed clone; the names of those that failed stay in <base>.restart for the next run.
-const restart = async (deps: UpdateDeps, follow: UpdateFollow, base: string, services: readonly UpdateService[], at: string, report: Report): Promise<boolean> => {
-  const failed: string[] = [];
+// Restarts these services of a followed clone and those whose restart failed before (<base>.restart: each such
+// service with the failure line its lead was last told, so a failure that stays the same is told once, and one whose
+// alert did not arrive is told again by the next run).
+const restart = async (deps: UpdateDeps, follow: UpdateFollow, base: string, due: readonly UpdateService[], at: string, report: Report, alert: Report["alert"]): Promise<boolean> => {
+  const file = `${base}.restart`;
+  const pending: Record<string, string> = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+  const name = (s: UpdateService): string => s.unit || s.terminal;
+  const services = follow.services.filter((s) => due.includes(s) || Object.hasOwn(pending, name(s)));
   for (const service of services) {
     let reason: string | undefined;
     try {
@@ -174,16 +178,14 @@ const restart = async (deps: UpdateDeps, follow: UpdateFollow, base: string, ser
       if (!(error instanceof Error)) throw error;
       reason = error.message;
     }
-    const name = service.unit || service.terminal;
-    if (!reason) { report.emit(`RESTARTED ${name} ${at.slice(0, 7)}`); continue; }
-    const line = `RESTART_FAIL ${name} ${safe(reason)}`;
+    if (!reason) { report.emit(`RESTARTED ${name(service)} ${at.slice(0, 7)}`); delete pending[name(service)]; continue; }
+    const line = `RESTART_FAIL ${name(service)} ${safe(reason)}`;
     report.emit(line);
-    await report.alert(line);
-    failed.push(name);
+    if (pending[name(service)] !== line) pending[name(service)] = (await alert(line)) ? line : "";
   }
-  if (failed.length > 0) writeFileSync(`${base}.restart`, `${failed.join("\n")}\n`);
-  else rmSync(`${base}.restart`, { force: true });
-  return failed.length === 0;
+  if (Object.keys(pending).length > 0) writeFileSync(file, `${JSON.stringify(pending)}\n`);
+  else rmSync(file, { force: true });
+  return Object.keys(pending).length === 0;
 };
 
 /** Every update.follow clone, after the Dori's own clone; only `--pull` follows (the path unit applies, it never fetches). */
@@ -225,7 +227,7 @@ export const followAll = async (deps: UpdateDeps, options: UpdateOptions, report
         if (!existsSync(held)) writeFileSync(held, readFileSync(`${base}.held`));
         rmSync(`${base}.held`, { force: true });
       }
-      if (!(await followOne(deps, follow, base, held, once))) ok = false;
+      if (!(await followOne(deps, follow, base, held, once, report.alert))) ok = false;
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       const line = `FOLLOW_FAIL ${follow.repo} ${safe(error.message)}`;

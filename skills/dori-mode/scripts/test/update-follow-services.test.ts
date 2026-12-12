@@ -85,7 +85,7 @@ test("a check past its time limit is held as timed out; one killed before it is 
   await applyUpdate(f.depsWith({ check: [["sh", "-c", "kill -9 $$"]] }, { clock: realClock }), pull);
   // Then
   expect(f.alerts[0]).toContain("failed 'sh -c sleep 5' (exit 124: timed out after 1s)");
-  expect(f.alerts[1]).toContain("killed by a signal before its time limit (out of memory?))");
+  expect(f.alerts[1]).toContain("killed by a signal before its time limit); ");
 });
 
 test("one failing follow entry does not stop the next one, and the run still fails", async () => {
@@ -218,4 +218,27 @@ test("a follow entry without a check is left out with one CONFIG_FOLLOW_UNCHECKE
   // Then
   expect(config.update.follow).toEqual([]);
   expect(warned.some((line) => line.startsWith("CONFIG_FOLLOW_UNCHECKED update.follow[0] (~/upstream) has no check"))).toBe(true);
+});
+
+test("a restart that keeps failing tells the lead once, and is kept past a later commit that changes nothing it runs", async () => {
+  // Given
+  const lead = fakeHc(["omo"]);
+  await publishSrc();
+  // When
+  await applyUpdate(f.depsWith({ services: [duty] }, { systemctl: lead.runner }), pull);
+  await applyUpdate(f.depsWith({ services: [duty] }, { systemctl: lead.runner }), pull);
+  await f.publish("docs-only");
+  await applyUpdate(f.depsWith({ services: [duty] }, { systemctl: lead.runner }), pull);
+  const hc = fakeHc(["bun", `${f.clone}/src/cli.ts`, "duty"]);
+  await applyUpdate(f.depsWith({ services: [duty] }, { systemctl: hc.runner }), pull);
+  // Then
+  expect(f.alerts.filter((a) => a.includes("RESTART_FAIL"))).toHaveLength(1);
+  expect(hc.calls.some((c) => c[2] === "send")).toBe(true);
+});
+
+test("a program whose only path into the clone is an option value is no loop of the clone and is left alone", async () => {
+  // When
+  const why = await restartTerminal(scripted(["t1"], [{ pid: 1, argv: ["omo", "--log-dir", `${f.clone}/logs`] }]), duty);
+  // Then
+  expect(why).toBe(`terminal t1 (dori.role=duty-loop) runs omo, not code from ${f.clone}; left alone`);
 });

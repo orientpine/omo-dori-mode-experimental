@@ -18,10 +18,14 @@ const front = (terminal: Record<string, unknown>): Front => {
   return { pid, argv, cwd: typeof cwd === "string" ? cwd : "/" };
 };
 const real = (path: string): string => { try { return realpathSync(path); } catch { return path; } };
-// a path argument (absolute, or relative to the program's cwd, through symlinks) inside the clone
+// the program's script, its first argument that is no option, is a source file inside the clone (absolute, or relative
+// to the program's cwd, through symlinks): only a loop that runs the clone's own code is restarted
+const SOURCE = /\.(?:[cm]?[jt]s|py|sh)$/;
 const runsFrom = (f: NonNullable<Front>, repo: string): boolean => {
+  const script = f.argv.slice(1).find((arg) => !arg.startsWith("-"));
+  if (script === undefined || !SOURCE.test(script)) return false;
   const roots = [repo, real(repo)].map((r) => `${r.replace(/\/$/, "")}/`);
-  return f.argv.slice(1).some((arg) => (arg.includes("/") || /\.[cm]?[jt]s$/.test(arg)) && [resolve(f.cwd, arg), real(resolve(f.cwd, arg))].some((p) => roots.some((r) => p.startsWith(r))));
+  return [resolve(f.cwd, script), real(resolve(f.cwd, script))].some((path) => roots.some((root) => path.startsWith(root)));
 };
 const SHELLS = new Set(["bash", "sh", "zsh", "fish", "dash"]);
 const isShell = (f: Front): boolean => f === undefined || SHELLS.has((f.argv[0] ?? "").split("/").pop()?.replace(/^-/, "") ?? "");
