@@ -66,12 +66,13 @@ test("attach.sh attaches an hc lead in the Dori's own core, so the owner can typ
   const user = (await Bun.$`id -un`.text()).trim();
   for (const [core, envText, expectedLead] of [
     ["default", "", "t4"],
-    ["agents", "HC_SESSION=agents\nDORI_LEAD_TMUX=hc:t7\n", "t7"],
+    // a DORI_LEAD_TMUX left from an earlier lead does not override an hc leadPane (2026-12-12, hc:t7m over hc:t11f)
+    ["agents", "HC_SESSION=agents\nDORI_LEAD_TMUX=hc:t7\n", "t4"],
     ["agents", "HC_SESSION=agents\nDORI_LEAD_PANE=hc:t7\n", "t7"],
-    ["agents", "HC_SESSION=agents\nDORI_LEAD_TMUX=hc:t7\nDORI_LEAD_PANE=hc:t8\n", "t7"],
+    ["agents", "HC_SESSION=agents\nDORI_LEAD_TMUX=hc:t7\nDORI_LEAD_PANE=hc:t8\n", "t8"],
   ]) {
-    // Given: the config's lead is hc:t4, the account's dori.env chooses a named core (or none: the default core), and the
-    // caller's HC_SESSION names another core
+    // Given: the config's lead is hc:t4 (DORI_LEAD_PANE in dori.env overrides it), the account's dori.env chooses a named
+    // core (or none: the default core), and the caller's HC_SESSION names another core
     const dir = scratch();
     mkdirSync(join(dir, `.${user}`), { recursive: true });
     writeFileSync(join(dir, `.${user}`, "config.json"), JSON.stringify({ leadPane: "hc:t4" }, null, 2));
