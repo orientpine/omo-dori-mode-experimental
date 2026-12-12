@@ -1842,6 +1842,9 @@ class Gate:
                                    or not all(isinstance(m, str) and m in ASK_MEANINGS for m in meanings)
                                    or len(set(options)) != len(options)):
             raise Refused("invalid-ask", 400)
+        # root.run accepts only a release-ask receipt meaning go; without one the owner's press could never run it (QG654).
+        if "ROOT-RUN" in text and "go" not in (meanings or []):
+            raise Refused("root-run-needs-go-meaning", 400)
         path = self.state / ("ask-" + qid + ".json")
         # No per-minute card limit (lead decision 2026-12-09); one card per question id stays.
         if path.exists() or qid in self.ask_busy:
@@ -1971,6 +1974,9 @@ class Gate:
             try:
                 await self.answer_worker(card)
                 delivery = "ok"
+            except (OSError, Refused, TimeoutError):
+                # The press is already recorded above; only the hand-off to the intake failed.
+                print(f"GATE_ASK delivery-failed {qid}", file=sys.stderr, flush=True)
             finally:
                 card["delivery"] = delivery
                 private_write(path, json_bytes(card))

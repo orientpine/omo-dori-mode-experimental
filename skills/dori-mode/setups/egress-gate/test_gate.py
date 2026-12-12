@@ -2124,6 +2124,55 @@ class GateTests(unittest.IsolatedAsyncioTestCase):
         status, raw = await self.request("GET", f"/_gate/ask-receipt?message={CARD}", port="discord", proof=False, raw=b"")
         self.assertEqual((status, json.loads(raw)), (404, {"error": "receipt-unknown"}))
 
+    async def test_a_root_run_card_is_a_release_ask_so_the_owners_go_leaves_its_receipt(self):
+        # QG654 (2026-12-12): a ROOT-RUN card posted without meanings recorded the owner's press as a plain card answer,
+        # so root.run and /_gate/ask-receipt (release_ask rows only) found no press. Refused at posting instead.
+        channel = "20"
+        self.bot_id = "7"
+        self.service.ask_ready = True
+        key = self.state / "receipt-key.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(key)], check=True, capture_output=True)
+        self.config["owner_proof"].update(ask_clients=[os.getuid()], receipt_clients=[os.getuid()], intake_picks=True,
+                                          ask_app_id=self.bot_id, ask_channels=[channel], release_receipt_key=str(key))
+        text = "Tidy root once. ROOT-RUN path=/home/u/tidy.sh sha256=" + "a" * 64
+        request = dict(channel_id=channel, qid="QG901", text=text, options=["Run it", "Cancel"])
+
+        async def post(payload):
+            status, raw = await self.request("POST", "/_gate/ask", port="discord", proof=False, data=payload)
+            return status, json.loads(raw)
+        with patch.object(self.service, "answer_worker", return_value=b"OK\n"):
+            for wrong in ({}, {"meanings": ["later", "no"]}):
+                self.assertEqual(await post({**request, **wrong}), (400, {"error": "root-run-needs-go-meaning"}), wrong)
+            self.assertFalse(self.card_answers)
+            self.assertFalse((self.state / "ask-QG901.json").exists())
+            self.assertEqual(await post({**request, "meanings": ["go", "no"]}), (200, {"message_id": CARD}))
+        msg = self.card_answers[CARD]
+        real = self.service.fetch
+
+        async def fetch(method, url, *args, **kwargs):
+            if "/interactions/" in url:
+                raise TimeoutError  # the 3 s callback is lost; the card is folded by an edit
+            return await real(method, url, *args, **kwargs)
+        press = {"id": snowflake(dt.timedelta(milliseconds=50)), "application_id": self.bot_id, "type": 3, "guild_id": "10",
+                 "channel_id": channel, "member": {"user": {"id": "1"}}, "message": msg, "token": "fixture",
+                 "data": {"component_type": 2, "custom_id": "q:QG901:0"}}
+        with (patch.object(self.service, "fetch", side_effect=fetch),
+              patch.object(self.service, "answer_worker", side_effect=gate.Refused("ask-worker-unavailable", 503)),
+              contextlib.redirect_stderr(io.StringIO()) as log):
+            await self.run_dispatches([{"op": 0, "t": "READY", "d": {"application": {"id": self.bot_id}, "user": {"id": self.bot_id}}},
+                                       {"op": 0, "t": "INTERACTION_CREATE", "d": press}])
+            await asyncio.gather(*self.service.ask_tasks)
+        # The press is recorded; only the hand-off to the intake failed, and the journal says which.
+        lines = log.getvalue().splitlines()
+        self.assertIn("GATE_PICK recorded", lines)
+        self.assertIn("GATE_ASK delivery-failed QG901", lines)
+        self.assertNotIn("GATE_ASK answer-failed", lines)
+        status, raw = await self.request("GET", f"/_gate/ask-receipt?message={CARD}", port="discord", proof=False, raw=b"")
+        self.assertEqual(status, 200)
+        receipt = json.loads(json.loads(raw)["receipt"])
+        self.assertEqual((receipt["qid"], receipt["meaning"], receipt["presser"]), ("QG901", "go", "1"))
+        self.assertEqual(json.loads((self.state / "ask-QG901.json").read_bytes())["delivery"], "failed")
+
     async def test_ask_clients_do_not_claim_an_ordinary_intake_card(self):
         self.config["owner_proof"].update(ask_clients=[os.getuid()], ask_app_id="7", intake_picks=True)
         self.open_card(CARD)
@@ -5514,6 +5563,25 @@ class IdentityTests(unittest.TestCase):
 
     def test_ipv6_proc_word_order(self):
         self.assertEqual(gate.proc_address("::1"), "00000000000000000000000001000000")
+
+
+class AnswerUnitTests(unittest.TestCase):
+    def test_the_answer_unit_runs_with_the_intake_users_path(self):
+        # 2026-12-12: every gate-owned answer hand-off exited 1, `dori send` found no `hc` (~/.local/bin) on the
+        # unit's PATH. The unit's PATH is the intake's own (dori-tools live.env).
+        user = pwd.getpwuid(os.getuid())
+        if not user.pw_uid:
+            self.skipTest("needs an unprivileged user as the intake")
+        here = Path(__file__).parent
+        with tempfile.TemporaryDirectory() as dest:
+            worker = dict(intake_user=user.pw_name, intake_home="/home/i", tools_dir="/home/i/tools", bun_dir="/home/i/.bun/bin",
+                          dori_home="/home/i/.dori-up", dori_tools_state="/home/i/state", dori_upstream_cli="/home/i/cli.ts")
+            proof = dict(ask_clients=[1], ask_socket="/run/answer.sock", ask_worker=worker)
+            Path(dest, "config.json").write_text(json.dumps({"owner_proof": proof}))
+            subprocess.run([sys.executable, "-I", str(here / "render-answer-units.py"), dest, str(here / "systemd")], check=True)
+            unit = Path(dest, "dori-gate-answer@.service").read_text().splitlines()
+        self.assertEqual([line for line in unit if line.startswith("Environment=PATH=")],
+                         ["Environment=PATH=/home/i/.bun/bin:/home/i/.local/bin:/usr/local/bin:/usr/bin:/bin"])
 
 
 class FirewallTemplateTests(unittest.TestCase):
