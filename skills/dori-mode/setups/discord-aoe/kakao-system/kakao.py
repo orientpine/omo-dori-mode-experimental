@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from typing import BinaryIO, Callable, Sequence
 
 ROOT = "/opt/dori-kakao"
@@ -26,18 +27,20 @@ UPLOAD_VALUE_OPTIONS = {"--mime", "--as", "--account", "--reply-to"}
 UPLOAD_FLAGS = {"--pretty"}
 MAX_UPLOAD_BYTES = 300 * 1024 * 1024
 MAX_UPLOAD_FILES = 30
-# The lock is held only by a command under timeout(1), which ends its whole process group at the limit, and a caller
-# waits LOCK_WAIT_S for it at most (2026-12-11: an orphaned list held the lock 4.5 hours and a send waited 1.5 hours).
-# timeout(1) waits only for its own child, so BOUNDED also SIGKILLs what is left of its group (a grandchild that ignored
-# SIGTERM) before the lock is let go; the same wrapper as kakao-watch.ts.
-BOUNDED = 'timeout -k 5 "$0" "$@" & t=$!; wait "$t"; rc=$?; env kill -s KILL -- "-$t" 2>/dev/null; exit "$rc"'
-LOCK_WAIT_S = 300
+# The lock is held only by a command under timeout(1), which ends its whole process group at its limit (2026-12-11: an
+# orphaned list held the lock 4.5 hours and a send waited 1.5 hours). timeout(1) waits only for its own child, so the
+# wrapper also SIGKILLs what is left of that group (a grandchild that ignored SIGTERM) before the lock is let go, as in
+# kakao-watch.ts. Each call has one TOTAL budget from its start, lock wait included: flock waits until KILL_GRACE + 1 s
+# before its end, and the command gets only what is left once the lock is held (none left: LOCK_BUSY, nothing run).
+# Each TOTAL stays under kakao-vault.py's own timeout for the call (send 25 s, upload 590 s, reads 110 s): the vault
+# SIGKILLs its kakao.py session then, which timeout(1)'s own group outlives, so a call the vault gave up on must
+# already be over.
 LOCK_BUSY = 200
-# Each limit stays under kakao-vault.py's own timeout for the call (send 25 s, upload 590 s, reads 110 s): the vault
-# SIGKILLs its kakao.py session at that point, which timeout(1)'s own group outlives, so a longer limit would let a
-# send the vault already reported as failed still go out.
-LIMITS = {("message", "send"): 15, ("message", "upload"): 580}
-DEFAULT_LIMIT = 60
+KILL_GRACE = 5
+DEADLINED = ('left=$(($0 - $(date +%s))); [ "$left" -gt 0 ] || exit ' + str(LOCK_BUSY) + '; timeout -k '
+             + str(KILL_GRACE) + ' "$left" "$@" & t=$!; wait "$t"; rc=$?; env kill -s KILL -- "-$t" 2>/dev/null; exit "$rc"')
+TOTALS = {("message", "send"): 20, ("message", "upload"): 580}
+DEFAULT_TOTAL = 100
 
 Runner = Callable[[Sequence[str], dict], int]
 
@@ -93,23 +96,25 @@ def run(argv: Sequence[str], env: dict) -> int:
     return subprocess.run(list(argv), env=env, check=False).returncode
 
 
-def locked(lock: str, cli: str, args: Sequence[str]) -> tuple[list[str], int]:
-    limit = LIMITS.get(tuple(args[:2]), DEFAULT_LIMIT)
-    return ["flock", "-w", str(LOCK_WAIT_S), "-E", str(LOCK_BUSY), lock,
-            "sh", "-c", BOUNDED, str(limit), cli, "kakaotalk", *args], limit
+def locked(lock: str, cli: str, args: Sequence[str], now: float) -> tuple[list[str], int]:
+    total = TOTALS.get(tuple(args[:2]), DEFAULT_TOTAL)
+    deadline = int(now) + total - KILL_GRACE
+    return ["flock", "-w", str(total - KILL_GRACE - 1), "-E", str(LOCK_BUSY), lock,
+            "sh", "-c", DEADLINED, str(deadline), cli, "kakaotalk", *args], total
 
 
 def main(args: Sequence[str], stdin: BinaryIO, *, cli: str = CLI, lock: str = LOCK, home: str = HOME,
-         runner: Runner = run) -> int:
+         runner: Runner = run, clock: Callable[[], float] = time.time) -> int:
     env = {"HOME": home, "PATH": os.path.dirname(cli) + ":/usr/bin:/bin", "LANG": "C.UTF-8"}
+    start = clock()  # the budget counts from here, so an upload's unpacking is inside it too
 
     def call(words: Sequence[str]) -> int:
-        argv, limit = locked(lock, cli, words)
+        argv, total = locked(lock, cli, words, start)
         rc = runner(argv, env)
         if rc == LOCK_BUSY:
-            print(f"KAKAO_LOCK_BUSY {lock} stayed busy for {LOCK_WAIT_S}s; nothing was run", file=sys.stderr)
+            print(f"KAKAO_LOCK_BUSY {lock} stayed busy for most of the {total}s budget; nothing was run", file=sys.stderr)
         elif rc in (124, 137):
-            print(f"KAKAO_TIMEOUT {' '.join(words[:2])} ran past its {limit}s limit or was killed", file=sys.stderr)
+            print(f"KAKAO_TIMEOUT {' '.join(words[:2])} ran past its {total}s budget or was killed", file=sys.stderr)
         return rc
 
     if len(args) == 1 and args[0] in ALONE:
