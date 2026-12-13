@@ -1,3 +1,5 @@
+> **Retired.** This repository is archived. Dori now runs on the upstream core ([sisyphuslabs/dori-superagent](https://github.com/sisyphuslabs/dori-superagent)) plus [orientpine/dori-extras](https://github.com/orientpine/dori-extras).
+
 **English** · [简体中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
 
 <p align="center">
